@@ -1,0 +1,383 @@
+"""Clean Jarvis step 535: the Doctor, one administrator-only list in the SYSTEM tab of what is wrong with this JARVIS and the next step for each.
+
+Read-only: it only reads Home Assistant's registries and states, the sensor watch's rules (step 518), the loop watch and the boot guard.
+It never changes anything, never switches anything and never writes a setting. Each line says WHAT is wrong, WHERE (the room or device,
+read live, never a fixed name) and the NEXT STEP in plain words. Nothing to fix: "all good".
+
+  missing set-up   no vision model while cameras exist; nowhere to send alerts (no notify service, no phone with the app); a room with
+                   lamps but no presence sensor while presence lighting is on; a room with a heater but no temperature sensor
+  sensors          devices unavailable, quiet for much longer than their own rhythm, or missing events (sensor_watch rules)
+  batteries        a battery under 20 percent (sensor_watch rules)
+  integrations     Home Assistant integrations that wait to retry (setup_retry) or failed to set up
+  options          a JARVIS option that is switched on while what it needs is missing (the table OPTION_NEEDS, one line each)
+  system           an announcement queue that never opened (the boot guard) and long stalls of Home Assistant's event loop (the loop watch)
+
+The command jarvis/health_doctor is administrator only (a login that is no administrator gets the usual refusal and no data). English and
+French. Nothing here names a home, a room, a person or a device.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import time
+
+_LOGGER = logging.getLogger(__name__)
+
+DATA = "jh_health_doctor"
+LOW_BATTERY_BAD = 10
+LOOP_STALL_MS = 2000       # a stall of this length or more in the last day is reported
+LOOP_WINDOW_S = 86400
+LOOP_CORE_REPEAT = 3       # step 539: a stall inside Home Assistant itself is reported only when it came this often in the last day
+BOOT_WAIT_S = 600          # the announcement queue must be open this long after the integration started
+PRESENCE_CLASSES = ("occupancy", "presence", "motion")
+SENSOR_KINDS = {"unavailable": "sensors", "quiet": "sensors", "missing": "sensors", "battery": "batteries"}
+GROUPS = ("inputs", "sensors", "batteries", "integrations", "options", "system")
+
+TEXT = {
+    "en": {
+        "g_inputs": "Missing set-up", "g_sensors": "Sensors", "g_batteries": "Batteries", "g_integrations": "Integrations",
+        "g_options": "Options", "g_system": "System",
+        "no_room": "No room", "whole": "The whole house",
+        "vision_w": "No vision model is set, so JARVIS cannot look at pictures.", "vision_where": "%(n)d camera(s)",
+        "vision_n": "Open Settings, AI Models, and choose a vision model (or switch cameras off if you do not want pictures judged).",
+        "notify_w": "JARVIS has nowhere to send alerts: no notify service is chosen and no phone with the Home Assistant app is found.",
+        "notify_n": "Install the Home Assistant app on a phone and log in, or choose a notify service in Settings, Core.",
+        "pres_w": "Presence lighting is on, but this room has lamps and no presence sensor.",
+        "pres_n": "Add a presence or motion sensor to this room (give it the room as its area), or leave the room out of presence lighting.",
+        "heat_w": "This room has a heater but no temperature sensor, so the heater is never started by temperature.",
+        "heat_n": "Add a temperature sensor to this room (put it in the room's area; it must not be the heater's own device).",
+        "unavailable": "%(device)s is unavailable (%(h)s).",
+        "unavailable_n": "Check its power or battery and its connection. If it is gone for good, remove the device in Settings, Devices.",
+        "quiet": "%(device)s has stopped reporting (%(h)s, usually every %(u)s).",
+        "quiet_n": "Wake it (press its button) and check its battery and its distance to the hub or router.",
+        "missing": "%(device)s may miss events: no change in %(d)d days while the room was busy.",
+        "missing_n": "Open and close it and watch whether Home Assistant sees it; if not, re-pair it or move it closer to the hub.",
+        "battery": "%(device)s has a low battery (%(pct)s).",
+        "battery_n": "Replace the battery soon.",
+        "retry": "%(title)s cannot connect and is waiting to retry.",
+        "retry_n": "Check that the device or service is on and reachable. Home Assistant retries by itself; if it stays, reload it in Settings, Devices and services.",
+        "error": "%(title)s failed to set up.",
+        "error_n": "Open it in Settings, Devices and services and read the error, then reload or reconfigure it.",
+        "opt_w": "%(option)s is switched on, but %(need)s.",
+        "opt_n": "Fix what is missing, or switch the option off in Settings.",
+        "o_presence": "Presence lighting", "o_presence_need": "no room has both lamps and a presence sensor",
+        "o_heating": "Presence heating", "o_heating_need": "no room has both a heater and a presence sensor",
+        "o_away": "Away pack", "o_away_need": "there is no person in Home Assistant",
+        "o_whereis": "Where is everyone", "o_whereis_need": "there is no person in Home Assistant",
+        "o_people": "People page", "o_people_need": "there is no person in Home Assistant",
+        "o_map": "Map page", "o_map_need": "there is no person in Home Assistant",
+        "o_report": "Morning report", "o_report_need": "there is no notify service and no speaker",
+        "o_private": "Private alerts through a notify service", "o_private_need": "no notify service is chosen",
+        "o_web": "Web search through SearXNG", "o_web_need": "no SearXNG address is set",
+        "o_tuya": "Tuya page", "o_tuya_need": "no Tuya integration is installed",
+        "boot_w": "The announcement queue never opened: %(n)d announcement(s) are waiting.",
+        "boot_n": "Reload the JARVIS integration in Settings, Devices and services; if it repeats, read the Home Assistant log.",
+        "loop_w": "Home Assistant's event loop stalled up to %(s).1f s (%(n)d time(s) in the last day).",
+        "loop_n": "The place named here (package and line) is the code that blocked: update or remove that integration, or JARVIS if it is JARVIS code; if it keeps happening, restart Home Assistant.",
+        "loop_x_w": "Home Assistant paused %(s).1f s while %(who)s ran (%(n)d time(s) in the last day).",
+        "loop_x_n": "Update that integration, or check the devices it talks to: a device that does not answer is a common cause.",
+        "loop_core_n": "This is part of Home Assistant itself (or a library it ships), so nothing to fix here; it should go with a Home Assistant update. If it keeps happening, restart Home Assistant.",
+        "ok": "All good: nothing to fix.", "some": "%(n)d to fix", "bad": "%(n)d urgent",
+        "h": "%(n)d h", "m": "%(n)d min", "d": "%(n)d days",
+    },
+    "fr": {
+        "g_inputs": "Réglages manquants", "g_sensors": "Capteurs", "g_batteries": "Piles", "g_integrations": "Intégrations",
+        "g_options": "Options", "g_system": "Système",
+        "no_room": "Sans pièce", "whole": "Toute la maison",
+        "vision_w": "Aucun modèle de vision n'est choisi : JARVIS ne peut pas regarder les images.", "vision_where": "%(n)d caméra(s)",
+        "vision_n": "Ouvrez Réglages, Modèles IA, et choisissez un modèle de vision (ou coupez les caméras si vous ne voulez pas d'analyse d'images).",
+        "notify_w": "JARVIS n'a nulle part où envoyer les alertes : aucun service notify n'est choisi et aucun téléphone avec l'application Home Assistant n'est trouvé.",
+        "notify_n": "Installez l'application Home Assistant sur un téléphone et connectez-vous, ou choisissez un service notify dans Réglages, Cœur.",
+        "pres_w": "L'éclairage de présence est activé, mais cette pièce a des lampes et aucun capteur de présence.",
+        "pres_n": "Ajoutez un capteur de présence ou de mouvement à cette pièce (donnez-lui la pièce comme zone), ou laissez la pièce hors de l'éclairage de présence.",
+        "heat_w": "Cette pièce a un radiateur mais aucun capteur de température : le radiateur ne démarre jamais selon la température.",
+        "heat_n": "Ajoutez un capteur de température à cette pièce (dans la zone de la pièce ; ce ne doit pas être l'appareil du radiateur).",
+        "unavailable": "%(device)s est indisponible (%(h)s).",
+        "unavailable_n": "Vérifiez son alimentation ou sa pile et sa connexion. S'il est perdu, supprimez l'appareil dans Réglages, Appareils.",
+        "quiet": "%(device)s ne donne plus de nouvelles (%(h)s, d'habitude toutes les %(u)s).",
+        "quiet_n": "Réveillez-le (appuyez sur son bouton) et vérifiez sa pile et sa distance à la passerelle ou au routeur.",
+        "missing": "%(device)s rate peut-être des événements : aucun changement en %(d)d jours alors que la pièce était active.",
+        "missing_n": "Ouvrez et fermez-le et regardez si Home Assistant le voit ; sinon, réappairez-le ou rapprochez-le de la passerelle.",
+        "battery": "%(device)s a une pile faible (%(pct)s).",
+        "battery_n": "Remplacez la pile bientôt.",
+        "retry": "%(title)s ne peut pas se connecter et réessaiera.",
+        "retry_n": "Vérifiez que l'appareil ou le service est allumé et joignable. Home Assistant réessaie seul ; si cela dure, rechargez-le dans Réglages, Appareils et services.",
+        "error": "%(title)s n'a pas pu démarrer.",
+        "error_n": "Ouvrez-le dans Réglages, Appareils et services et lisez l'erreur, puis rechargez-le ou reconfigurez-le.",
+        "opt_w": "%(option)s est activé, mais %(need)s.",
+        "opt_n": "Corrigez ce qui manque, ou désactivez l'option dans Réglages.",
+        "o_presence": "L'éclairage de présence", "o_presence_need": "aucune pièce n'a à la fois des lampes et un capteur de présence",
+        "o_heating": "Le chauffage de présence", "o_heating_need": "aucune pièce n'a à la fois un radiateur et un capteur de présence",
+        "o_away": "Le pack absence", "o_away_need": "il n'y a aucune personne dans Home Assistant",
+        "o_whereis": "Où est chacun", "o_whereis_need": "il n'y a aucune personne dans Home Assistant",
+        "o_people": "La page Personnes", "o_people_need": "il n'y a aucune personne dans Home Assistant",
+        "o_map": "La page Carte", "o_map_need": "il n'y a aucune personne dans Home Assistant",
+        "o_report": "Le rapport du matin", "o_report_need": "il n'y a ni service notify ni haut-parleur",
+        "o_private": "Les alertes privées par un service notify", "o_private_need": "aucun service notify n'est choisi",
+        "o_web": "La recherche web par SearXNG", "o_web_need": "aucune adresse SearXNG n'est définie",
+        "o_tuya": "La page Tuya", "o_tuya_need": "aucune intégration Tuya n'est installée",
+        "boot_w": "La file d'annonces ne s'est jamais ouverte : %(n)d annonce(s) attendent.",
+        "boot_n": "Rechargez l'intégration JARVIS dans Réglages, Appareils et services ; si cela se répète, lisez le journal de Home Assistant.",
+        "loop_w": "La boucle d'événements de Home Assistant a calé jusqu'à %(s).1f s (%(n)d fois sur le dernier jour).",
+        "loop_n": "L'endroit nommé ici (paquet et ligne) est le code qui a bloqué : mettez à jour ou retirez cette intégration, ou JARVIS si c'est du code JARVIS ; si cela continue, redémarrez Home Assistant.",
+        "loop_x_w": "Home Assistant s'est arrêté %(s).1f s pendant que %(who)s tournait (%(n)d fois sur le dernier jour).",
+        "loop_x_n": "Mettez à jour cette intégration, ou vérifiez les appareils auxquels elle parle : un appareil qui ne répond pas en est une cause fréquente.",
+        "loop_core_n": "Cela fait partie de Home Assistant lui-même (ou d'une bibliothèque qu'il fournit), donc rien à corriger ici ; une mise à jour de Home Assistant devrait le résoudre. Si cela continue, redémarrez Home Assistant.",
+        "ok": "Tout va bien : rien à corriger.", "some": "%(n)d à corriger", "bad": "%(n)d urgent(s)",
+        "h": "%(n)d h", "m": "%(n)d min", "d": "%(n)d jours",
+    },
+}
+
+
+def _t(lang) -> dict:
+    return TEXT["fr" if str(lang or "en").lower().startswith("fr") else "en"]
+
+
+def _span(seconds, t) -> str:
+    s = max(0, float(seconds or 0))
+    if s >= 86400 * 2:
+        return t["d"] % {"n": int(s // 86400)}
+    if s >= 3600:
+        return t["h"] % {"n": int(s // 3600)}
+    return t["m"] % {"n": max(1, int(s // 60))}
+
+
+# ---- options and what they need: ONE line each (key, text id, test(ctx) -> True when the need is met) -------------------------------------
+def _has_room(ctx, *kinds) -> bool:
+    return any(all(r.get(k, 0) > 0 for k in kinds) for r in ctx.get("rooms", []))
+
+
+def _needs_notify(ctx) -> bool:
+    return bool(ctx.get("notify_service") or ctx.get("mobile_notify"))
+
+
+OPTION_NEEDS = (
+    ("jh_opt_presence", "presence", lambda c: _has_room(c, "lights", "presence")),
+    ("jh_opt_heating", "heating", lambda c: _has_room(c, "heaters", "presence")),
+    ("jh_opt_away", "away", lambda c: c.get("persons", 0) > 0),
+    ("jh_opt_whereis", "whereis", lambda c: c.get("persons", 0) > 0),
+    ("jh_opt_people", "people", lambda c: c.get("persons", 0) > 0),
+    ("jh_opt_map", "map", lambda c: c.get("persons", 0) > 0),
+    ("jh_opt_report", "report", lambda c: _needs_notify(c) or c.get("speakers", 0) > 0),
+    ("jh_opt_tuya", "tuya", lambda c: bool(c.get("tuya"))),
+)
+
+
+def diagnose(ctx: dict, lang: str = "en") -> list:
+    """ctx (see read_house) -> [{"id", "group", "level", "what", "where", "next"}], urgent first, then by group and place. Pure."""
+    t = _t(lang)
+    out = []
+
+    def add(fid, group, level, what, where, nxt):
+        out.append({"id": fid, "group": group, "level": level, "what": what, "where": where or t["whole"], "next": nxt})
+
+    opts = ctx.get("options", {})
+    if ctx.get("cameras", 0) > 0 and not str(opts.get("vision_model") or "").strip():
+        add("vision", "inputs", "warn", t["vision_w"], t["vision_where"] % {"n": ctx["cameras"]}, t["vision_n"])
+    if not _needs_notify(ctx):
+        add("notify", "inputs", "warn", t["notify_w"], "", t["notify_n"])
+    for r in ctx.get("rooms", []):
+        name = r.get("name") or t["no_room"]
+        if opts.get("jh_opt_presence") is True and r.get("lights", 0) > 0 and r.get("presence", 0) == 0:
+            add("presence:" + str(r.get("area_id")), "inputs", "warn", t["pres_w"], name, t["pres_n"])
+        if r.get("heaters", 0) > 0 and r.get("temps", 0) == 0:
+            add("heat:" + str(r.get("area_id")), "inputs", "warn", t["heat_w"], name, t["heat_n"])
+    for f in ctx.get("sensor_findings", []):
+        k = f.get("kind")
+        if k not in SENSOR_KINDS:
+            continue
+        place = " / ".join(x for x in (f.get("room") or t["no_room"], f.get("device")) if x)
+        dev = f.get("device") or "?"
+        if k == "unavailable":
+            what = t["unavailable"] % {"device": dev, "h": _span(f.get("seconds"), t)}
+            level = "bad" if f.get("urgent") else "warn"
+        elif k == "quiet":
+            what = t["quiet"] % {"device": dev, "h": _span(f.get("seconds"), t), "u": _span(f.get("usual"), t)}
+            level = "warn"
+        elif k == "missing":
+            what = t["missing"] % {"device": dev, "d": int(f.get("days") or 3)}
+            level = "warn"
+        else:
+            pct = ("%d%%" % f["pct"]) if f.get("pct") is not None else "low"
+            what = t["battery"] % {"device": dev, "pct": pct}
+            level = "bad" if f.get("pct") is not None and f["pct"] < LOW_BATTERY_BAD else "warn"
+        add("%s:%s" % (k, f.get("id")), SENSOR_KINDS[k], level, what, place, t[k + "_n"])
+    for e in ctx.get("entries", []):
+        if e.get("state") == "setup_retry":
+            add("retry:" + str(e.get("entry_id")), "integrations", "warn", t["retry"] % {"title": e.get("title") or e.get("domain")},
+                e.get("domain") or "", t["retry_n"])
+        elif e.get("state") in ("setup_error", "migration_error"):
+            add("error:" + str(e.get("entry_id")), "integrations", "bad", t["error"] % {"title": e.get("title") or e.get("domain")},
+                e.get("domain") or "", t["error_n"])
+    for key, short, met in OPTION_NEEDS:
+        if opts.get(key) is True and not met(ctx):
+            add("option:" + key, "options", "warn", t["opt_w"] % {"option": t["o_" + short], "need": t["o_" + short + "_need"]}, t["o_" + short], t["opt_n"])
+    if opts.get("jh_notify_private") == "notify_service" and not ctx.get("notify_service"):
+        add("option:jh_notify_private", "options", "warn", t["opt_w"] % {"option": t["o_private"], "need": t["o_private_need"]}, t["o_private"], t["opt_n"])
+    if opts.get("jh_web_rescue") is True and opts.get("search_backend") == "searxng" and not str(opts.get("searxng_url") or "").strip():
+        add("option:jh_web_rescue", "options", "warn", t["opt_w"] % {"option": t["o_web"], "need": t["o_web_need"]}, t["o_web"], t["opt_n"])
+    boot = ctx.get("boot") or {}
+    if boot.get("exists") and not boot.get("ready") and boot.get("age", 0) > BOOT_WAIT_S:
+        add("boot", "system", "warn", t["boot_w"] % {"n": boot.get("pending", 0)}, "JARVIS", t["boot_n"])
+    loop = ctx.get("loop") or {}
+    recent = [r for r in loop.get("recent", []) if r.get("ms", 0) >= LOOP_STALL_MS]
+    if recent:
+        # step 539: the count is the number of stalls of that length at the SAME place in the last day (the line in the log says "since
+        # start" and "in the last day" too); a stall inside Home Assistant itself (or a library it ships) is no finding unless it
+        # keeps coming back (the Marketplace list loading is never reported: it blocks Home Assistant's own code and cannot be fixed here)
+        per = {}
+        for r in recent:
+            per[r.get("where")] = per.get(r.get("where"), 0) + 1
+        keep = [r for r in recent if not (r.get("kind") == "core" and (r.get("via") == "marketplace" or per[r.get("where")] < LOOP_CORE_REPEAT))]
+        if keep:   # the Marketplace list loading blocks Home Assistant itself: never reported
+            worst = max(keep, key=lambda r: r["ms"])
+            if worst.get("inner") and worst.get("via"):
+                # jh-loop-blame-542 (step 542): another integration's call into Home Assistant ran JARVIS listeners; the stall is that integration's (a
+                # custom integration counts from LOOP_STALL_MS like before, a core one only when repeated, as in 539); no JARVIS wording
+                add("loop", "system", "warn", t["loop_x_w"] % {"s": worst["ms"] / 1000.0, "who": worst["via"], "n": per[worst.get("where")]},
+                    worst.get("site") or worst.get("where") or "", t["loop_x_n"])
+            else:
+                add("loop", "system", "warn", t["loop_w"] % {"s": worst["ms"] / 1000.0, "n": per[worst.get("where")]}, worst.get("where") or "",
+                    t["loop_core_n"] if worst.get("kind") == "core" else t["loop_n"])
+    order = {g: i for i, g in enumerate(GROUPS)}
+    out.sort(key=lambda x: (0 if x["level"] == "bad" else 1, order.get(x["group"], 9), x["where"].casefold(), x["id"]))
+    for x in out:
+        x["group_name"] = t["g_" + x["group"]]
+    return out
+
+
+def summary(findings: list, lang: str = "en") -> str:
+    t = _t(lang)
+    if not findings:
+        return t["ok"]
+    bad = sum(1 for f in findings if f["level"] == "bad")
+    text = t["some"] % {"n": len(findings)}
+    return text + (", " + t["bad"] % {"n": bad}) if bad else text
+
+
+# ---- reading the house (read-only) -----------------------------------------------------------------------------------------------------------
+def _opt(hass, key, default=None):
+    try:
+        from .optional_pages import _opt as o
+        return o(hass, key, default)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def read_house(hass) -> dict:
+    """The snapshot diagnose() needs, from Home Assistant's registries, states and services. Reads only. Runs on the loop (no recorder)."""
+    from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er, label_registry as lr
+    ereg, dreg, areg, lreg = er.async_get(hass), dr.async_get(hass), ar.async_get(hass), lr.async_get(hass)
+    names = {x.label_id: re.sub(r"[\s_]+", " ", x.name).strip().casefold() for x in lreg.async_list_labels()}
+
+    def labels(obj):
+        return {names.get(x, "") for x in (getattr(obj, "labels", None) or ())}
+
+    rooms, heater_devs, cameras, persons, speakers = {}, set(), 0, 0, 0
+    temps = []
+    for ent in ereg.entities.values():
+        st = hass.states.get(ent.entity_id)
+        if ent.disabled_by or st is None:
+            continue
+        dev = dreg.async_get(ent.device_id) if ent.device_id else None
+        if ent.domain == "camera":
+            cameras += 1
+        elif ent.domain == "person":
+            persons += 1
+        elif ent.domain == "media_player":
+            speakers += 1
+        aid = ent.area_id or (dev.area_id if dev else None)
+        if not aid or areg.async_get_area(aid) is None:
+            continue
+        r = rooms.setdefault(aid, {"area_id": aid, "name": areg.async_get_area(aid).name, "lights": 0, "presence": 0, "heaters": 0, "temps": 0})
+        dc = st.attributes.get("device_class")
+        lab = labels(ent) | (labels(dev) if dev else set())
+        if ent.domain == "light":
+            r["lights"] += 1
+        elif ent.domain == "binary_sensor" and dc in PRESENCE_CLASSES:
+            r["presence"] += 1
+        elif ent.domain in ("switch", "climate") and "heater" in lab and "self-regulating heater" not in lab:
+            if ent.device_id:
+                heater_devs.add(ent.device_id)
+        elif ent.domain == "sensor" and dc == "temperature":
+            temps.append((aid, ent.device_id))
+    for aid, did in temps:
+        if did not in heater_devs:
+            rooms[aid]["temps"] += 1
+    try:   # step 539: a room counts only when the room heating would drive a heater there (the rule's own selection, minus Manual heater)
+        from . import heating_rooms
+        driven = set(heating_rooms.heater_rooms(heating_rooms.read_home(hass), temperature_needed=True))
+        for aid, r in rooms.items():
+            r["heaters"] = 1 if aid in driven else 0
+    except Exception as exc:  # noqa: BLE001 - no heating helper: no heater finding rather than a wrong one
+        _LOGGER.debug("JARVIS: doctor could not read the heaters: %s", type(exc).__name__)
+    entries = [{"entry_id": e.entry_id, "title": e.title, "domain": e.domain, "state": getattr(e.state, "value", str(e.state))}
+               for e in hass.config_entries.async_entries()]
+    notify = (hass.services.async_services() or {}).get("notify", {}) or {}
+    keys = ("jh_opt_presence", "jh_opt_heating", "jh_opt_away", "jh_opt_whereis", "jh_opt_people", "jh_opt_map", "jh_opt_report", "jh_opt_tuya",
+            "jh_web_rescue")
+    options = {k: _opt(hass, k, False) is True for k in keys}
+    for k, d in (("vision_model", ""), ("jh_notify_private", ""), ("search_backend", ""), ("searxng_url", "")):
+        options[k] = _opt(hass, k, d)
+    domain = "jarvis"
+    try:
+        from .const import DOMAIN as domain  # noqa: N811
+    except Exception:  # noqa: BLE001
+        pass
+    buf = (hass.data.get(domain) or {}).get("_alert_buffer") if isinstance(hass.data.get(domain), dict) else None
+    started = None
+    try:
+        from . import websocket as ws
+        started = getattr(ws, "_STARTUP_TS", None)
+    except Exception:  # noqa: BLE001
+        pass
+    loop = {}
+    try:
+        from . import loop_watch
+        loop = loop_watch.stats(hass)
+        cut = time.time() - LOOP_WINDOW_S
+        rows = loop.get("day") if isinstance(loop.get("day"), list) else loop.get("recent", [])   # step 539: every stall of the last day
+        loop = {"recent": [r for r in rows if r.get("at", 0) >= cut], "where": [p.get("where") for p in loop.get("places", [])]}
+    except Exception:  # noqa: BLE001
+        pass
+    return {"rooms": list(rooms.values()), "cameras": cameras, "persons": persons, "speakers": speakers, "options": options, "entries": entries,
+            "notify_service": str(_opt(hass, "notify_service", "") or "").strip(),
+            "mobile_notify": any(s.startswith("mobile_app_") for s in notify),
+            "tuya": any(e["domain"] in ("tuya", "tuya_local") for e in entries),
+            "boot": {"exists": buf is not None, "ready": bool(getattr(buf, "ready", True)),
+                     "pending": buf.pending() if buf is not None else 0, "age": time.time() - started if started else 0},
+            "loop": loop, "sensor_findings": []}
+
+
+async def run(hass, lang="en") -> dict:
+    """The Doctor's whole answer: [findings], the summary line and the time. Read-only."""
+    ctx = read_house(hass)
+    try:
+        from . import sensor_watch
+        now = time.time()
+        devices, rooms = await sensor_watch.db_job(hass, sensor_watch.gather, hass, now)
+        ctx["sensor_findings"] = sensor_watch.collect(devices, rooms, now)
+        ctx["sensors_checked"] = True
+    except Exception as exc:  # noqa: BLE001 - the rest of the Doctor still answers
+        _LOGGER.debug("JARVIS: doctor could not read the sensors: %s", type(exc).__name__)
+        ctx["sensors_checked"] = False
+    found = diagnose(ctx, lang)
+    return {"findings": found, "summary": summary(found, lang), "bad": sum(1 for f in found if f["level"] == "bad"),
+            "sensors_checked": ctx["sensors_checked"], "at": time.time()}
+
+
+def register(hass) -> None:
+    """The administrator-only command. Safe to call twice."""
+    if hass.data.get(DATA):
+        return
+    hass.data[DATA] = True
+    import voluptuous as vol
+    from homeassistant.components import websocket_api
+
+    @websocket_api.require_admin
+    @websocket_api.websocket_command({vol.Required("type"): "jarvis/health_doctor", vol.Optional("lang"): str})
+    @websocket_api.async_response
+    async def ws_doctor(hass_, connection, msg):
+        connection.send_result(msg["id"], await run(hass_, msg.get("lang", "en")))
+
+    websocket_api.async_register_command(hass, ws_doctor)

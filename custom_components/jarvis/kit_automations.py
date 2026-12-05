@@ -1,0 +1,330 @@
+"""Clean Jarvis steps 188-189: JARVIS options that make ordinary Home Assistant automations.
+
+Presence lighting (presence_lighting.py) and the away pack (away_pack.py) are not hidden code: switching them on makes normal
+automations in automations.yaml, the same file and format Home Assistant's own automation editor writes, so every rule shows in
+Settings > Automations & scenes, can be opened, edited, switched off or deleted there, and carries a label that says JARVIS made
+it. JARVIS writes an automation only when its id is not in the file yet: an automation that is already there (one you edited, or
+one with that id you made yourself) is never touched again. One JARVIS made and you deleted is not made again (each option keeps
+that memory itself).
+
+Nothing here names a home, a person, a room or a device.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+
+_LOGGER = logging.getLogger(__name__)
+
+FILE = "automations.yaml"
+_LOCK = "jh_kit_automations_lock"
+
+
+def _lock(hass):
+    lock = hass.data.get(_LOCK)
+    if lock is None:
+        lock = hass.data[_LOCK] = asyncio.Lock()
+    return lock
+
+
+def path(hass) -> str:
+    return hass.config.path(FILE)
+
+
+def read_file(p: str) -> list:
+    """The automations in the file (a list), [] when there is no file or it is empty. Raises ValueError when the file is not a
+    list (a hand-made layout JARVIS must not rewrite). Runs in the executor."""
+    if not os.path.exists(p):
+        return []
+    from homeassistant.util.yaml import load_yaml
+    data = load_yaml(p)
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        raise ValueError("%s is not a list of automations" % FILE)
+    return data
+
+
+def write_file(p: str, data: list) -> None:
+    """Written the way Home Assistant's automation editor writes it (its yaml dump, atomic). Runs in the executor."""
+    from homeassistant.util.file import write_utf8_file_atomic
+    from homeassistant.util.yaml import dump
+    write_utf8_file_atomic(p, dump(data))
+
+
+def ids_in(data) -> set:
+    return {str(a.get("id")) for a in (data or []) if isinstance(a, dict) and a.get("id") is not None}
+
+
+def merge(data: list, configs: list) -> tuple:
+    """(new list, ids added): configs whose id is not in data yet are appended; the rest of the file stays as it is."""
+    have = ids_in(data)
+    added = [c for c in configs if str(c.get("id")) not in have]
+    return list(data or []) + added, [str(c["id"]) for c in added]
+
+
+def rename_aliases(data: list, renames: dict) -> list:
+    """Step 269b: automations JARVIS made, found by id, whose alias is still the one it gave (old) take the new one; the room
+    name in the description follows too. renames: {id: (old alias, new alias, old room, new room)}. Returns the ids changed
+    (data is changed in place). An alias you changed yourself stays."""
+    done = []
+    for a in data or []:
+        if not isinstance(a, dict):
+            continue
+        r = (renames or {}).get(str(a.get("id")))
+        if not r or a.get("alias") != r[0]:
+            continue
+        a["alias"] = r[1]
+        d = a.get("description")
+        if isinstance(d, str) and r[2] and (" for %s;" % r[2]) in d:
+            a["description"] = d.replace(" for %s;" % r[2], " for %s;" % r[3])
+        done.append(str(a["id"]))
+    return done
+
+
+async def follow_aliases(hass, renames: dict) -> list:
+    """Step 269b: rename_aliases on automations.yaml, then reload automations (as the editor does)."""
+    if not renames:
+        return []
+    async with _lock(hass):
+        p = path(hass)
+        data = await hass.async_add_executor_job(read_file, p)
+        done = rename_aliases(data, renames)
+        if not done:
+            return []
+        await hass.async_add_executor_job(write_file, p, data)
+    await hass.services.async_call("automation", "reload", {}, blocking=True)
+    return done
+
+
+async def existing_ids(hass) -> set:
+    try:
+        return ids_in(await hass.async_add_executor_job(read_file, path(hass)))
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("JARVIS: %s not readable: %s", FILE, exc)
+        return set()
+
+
+async def ensure(hass, configs: list) -> list:
+    """Append the automations whose id is missing, then reload automations (as the editor does). Returns the ids added."""
+    if not configs:
+        return []
+    async with _lock(hass):
+        p = path(hass)
+        data = await hass.async_add_executor_job(read_file, p)
+        new, added = merge(data, configs)
+        if not added:
+            return []
+        await hass.async_add_executor_job(write_file, p, new)
+    await hass.services.async_call("automation", "reload", {}, blocking=True)
+    return added
+
+
+def entity_id_for(hass, automation_id: str):
+    """The automation entity of an automation id (its unique id), or None (not loaded yet, or deleted)."""
+    try:
+        from homeassistant.helpers import entity_registry as er
+        return er.async_get(hass).async_get_entity_id("automation", "automation", str(automation_id))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def ensure_label(hass, name: str, icon: str | None = None, color: str | None = None, description: str | None = None):
+    """The id of the label called name (matched case-insensitively), made when missing. None when labels cannot be read."""
+    try:
+        from homeassistant.helpers import label_registry as lr
+        reg = lr.async_get(hass)
+        want = str(name).strip().casefold()
+        for lab in list(reg.async_list_labels()):
+            if str(getattr(lab, "name", "")).strip().casefold() == want or str(getattr(lab, "label_id", "")) == want:
+                return lab.label_id
+        kw = {k: v for k, v in (("icon", icon), ("color", color), ("description", description)) if v}
+        return reg.async_create(name, **kw).label_id
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("JARVIS: label %r not made: %s", name, exc)
+        return None
+
+
+def add_label(hass, entity_id: str, label_id: str) -> bool:
+    """Put a label on an entity (kept with its other labels). False when the entity is not in the registry."""
+    if not entity_id or not label_id:
+        return False
+    try:
+        from homeassistant.helpers import entity_registry as er
+        reg = er.async_get(hass)
+        entry = reg.async_get(entity_id)
+        if entry is None:
+            return False
+        labels = set(getattr(entry, "labels", None) or ())
+        if label_id not in labels:
+            reg.async_update_entity(entity_id, labels=labels | {label_id})
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("JARVIS: label not set on %s: %s", entity_id, exc)
+        return False
+
+
+async def set_on(hass, automation_ids, on: bool) -> list:
+    """Switch these automations on or off with Home Assistant's own automation.turn_on / turn_off (what the toggle in Settings
+    does). Returns the entity ids switched; ids that are not loaded are skipped."""
+    done = []
+    for aid in automation_ids or ():
+        eid = entity_id_for(hass, aid)
+        if not eid:
+            continue
+        st = hass.states.get(eid)
+        if st is not None and st.state == ("on" if on else "off"):
+            continue
+        try:
+            await hass.services.async_call("automation", "turn_on" if on else "turn_off", {"entity_id": eid}, blocking=True)
+            done.append(eid)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("JARVIS: %s not switched: %s", eid, exc)
+    return done
+
+
+async def check_admin(hass, call) -> None:
+    """JARVIS's action services for automations: an automation or script (no login) and administrators may call them; another
+    login gets Home Assistant's Unauthorized (they reach other people's lamps and phones). Step 313 (review 1.0.0, major 4): a
+    call with no login that comes from JARVIS's conversation / AI path (voice with no login, the AI's own tools) is refused too;
+    only automations and scripts call with no login."""
+    from homeassistant.exceptions import Unauthorized
+    uid = getattr(getattr(call, "context", None), "user_id", None)
+    if not uid:
+        try:
+            from .jarvis_identity import in_ai_request
+            ai = in_ai_request()
+        except Exception:  # noqa: BLE001
+            ai = True   # fail closed
+        if ai:
+            raise Unauthorized(context=call.context)
+        return
+    user = await hass.auth.async_get_user(uid)
+    if user is None or not getattr(user, "is_admin", False):
+        raise Unauthorized(context=call.context)
+
+
+# ---- steps 198-200: helpers made the way Settings > Devices & services > Helpers makes them, and one switch routine
+async def ensure_helper(hass, domain: str, object_id: str, data: dict):
+    """The entity id of a UI helper (input_text, input_number, input_datetime, ...). An existing one with that entity id (yours,
+    or made before) is used as it is and never changed; else it is made through Home Assistant's own helper collection, the one
+    behind the Helpers page (a normal helper: rename, change or delete it there). None when it cannot be made."""
+    eid = "%s.%s" % (domain, object_id)
+    if hass.states.get(eid) is not None:
+        return eid
+    try:
+        from homeassistant.helpers import entity_registry as er
+        if er.async_get(hass).async_get(eid) is not None:
+            return eid
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from .optional_cleanup import _from_ws
+        coll = _from_ws(hass, domain + "/create")
+        if coll is None:
+            _LOGGER.warning("JARVIS: the %s helpers were not found, so %s was not made; make it in Settings > Helpers", domain, eid)
+            return None
+        await coll.async_create_item(dict(data))
+        return eid
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("JARVIS: helper %s not made: %s", eid, exc)
+        return None
+
+
+class Pack:
+    """One JARVIS option that makes a set of automations (steps 198-200, like the away pack of step 189): made once by id, labelled,
+    switched off (not deleted) with the option, switched back on with it; what you deleted is made again only after off and on."""
+
+    def __init__(self, key: str, store_key: str, label: str, icon: str, state_key: str):
+        self.key, self.store_key, self.label, self.icon, self.state_key = key, store_key, label, icon, state_key
+
+    def st(self, hass) -> dict:
+        return hass.data.setdefault(self.state_key, {})
+
+    def enabled(self, hass) -> bool:
+        try:
+            from .optional_pages import _opt
+            return _opt(hass, self.key, False) is True
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def mem(self, hass) -> dict:
+        st = self.st(hass)
+        if st.get("mem") is None:
+            from homeassistant.helpers.storage import Store
+            st["store"] = Store(hass, 1, self.store_key, private=True)
+            try:
+                st["mem"] = dict(await st["store"].async_load() or {})
+            except Exception:  # noqa: BLE001
+                st["mem"] = {}
+            st["mem"].setdefault("created", [])
+            st["mem"].setdefault("disabled", [])
+        return st["mem"]
+
+    async def save(self, hass) -> None:
+        st = self.st(hass)
+        try:
+            await st["store"].async_save(st["mem"])
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("JARVIS %s: memory not saved: %s", self.key, exc)
+
+    async def sync(self, hass, make_configs, before=None) -> dict:
+        """make_configs(hass) -> the automations wanted now (a coroutine function); before(hass): helpers/labels first."""
+        mem = await self.mem(hass)
+        if not self.enabled(hass):
+            switched = await set_on(hass, mem["created"], False)
+            if switched:
+                mem["disabled"] = sorted(set(mem["disabled"]) | set(mem["created"]))
+                await self.save(hass)
+            status = {"state": "off"}
+        else:
+            if mem["disabled"]:
+                await set_on(hass, mem["disabled"], True)
+                mem["disabled"] = []
+            if before is not None:
+                await before(hass)
+            existing = await existing_ids(hass)
+            todo = [c for c in await make_configs(hass) if c["id"] not in existing and c["id"] not in mem["created"]]
+            added = await ensure(hass, todo) if todo else []
+            if added:
+                label = ensure_label(hass, self.label, icon=self.icon, description="Made by JARVIS: " + self.label)
+                for aid in added:
+                    add_label(hass, entity_id_for(hass, aid), label)
+                mem["created"] = sorted(set(mem["created"]) | set(added))
+            await self.save(hass)
+            status = {"state": "on", "made": added, "count": len(mem["created"])}
+        self.st(hass)["status"] = status
+        return status
+
+    async def switch(self, hass, on: bool, make_configs, before=None) -> None:
+        if on:
+            mem = await self.mem(hass)
+            existing = await existing_ids(hass)
+            mem["created"] = [i for i in mem["created"] if i in existing]
+            await self.save(hass)
+        hass.async_create_task(self.sync(hass, make_configs, before))
+
+    async def setup(self, hass, entry, make_configs, before=None) -> None:
+        """At JARVIS start: a run once Home Assistant is running (nothing while the option is off)."""
+        await self.mem(hass)
+        if not self.enabled(hass):
+            return
+        if getattr(hass, "is_running", True):
+            hass.async_create_background_task(self.sync(hass, make_configs, before), "jarvis " + self.key)
+            return
+        from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+        from homeassistant.core import callback
+
+        @callback
+        def _started(_e=None):   # jh-listener-536: a @callback runs in the event loop (a plain lambda ran in a worker thread, where
+            hass.async_create_task(self.sync(hass, make_configs, before))   # hass.async_create_task is an error since 2026.12)
+
+        unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
+
+        def _safe():
+            try:
+                unsub()
+            except Exception:  # noqa: BLE001 - already fired
+                pass
+        entry.async_on_unload(_safe)
