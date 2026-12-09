@@ -104,8 +104,6 @@ const T = {
     pick: "Pick a chat", offline: "Connecting…", tooBig: "That photo is too large.", nudge: "Nudge",
     nudged: (n) => `${n} sent a nudge`, youNudged: "You sent a nudge", tooSoon: "Wait a few seconds before nudging again.",
     notMember: "This login is not linked to a person, so it has no chats.", left: "This person has left.",
-    aiTitle: "AI contacts", aiHint: "Link a login to a conversation agent. Whoever writes to that login in a chat with them gets the agent's answer, and in the house group it answers when named. Off for everyone until you pick an agent.",
-    aiNone: "Not linked", aiNoPeople: "There is nobody to link yet.", aiNoAgents: "No conversation agent is set up in Home Assistant yet.", aiClose: "Close",
     send: "Send", attach: "Send a photo", dropHere: "Drop files here", removePic: "Remove picture", notPicture: "Only pictures can be sent", back: "Back", menu: "Menu", muted: "Muted", members: (n) => `${n} people`,
     online: "online", offline: "offline", idle: (w) => (w ? `idle · last active ${w}` : "idle"), lastSeen: (w) => `last seen ${w}`, at: (d, t) => `${d} at ${t}`, hideOnline: "Hide my online status",
     showOnline: "Show my online status",
@@ -133,8 +131,6 @@ const T = {
     former: "Oud-lid", pick: "Kies een chat", offline: "Verbinden…", tooBig: "Die foto is te groot.", nudge: "Por",
     nudged: (n) => `${n} gaf een por`, youNudged: "Je gaf een por", tooSoon: "Wacht een paar seconden voor je weer port.",
     notMember: "Deze login hoort niet bij een persoon en heeft dus geen chats.", left: "Deze persoon is vertrokken.",
-    aiTitle: "AI-contacten", aiHint: "Koppel een login aan een gesprekspartner (agent). Wie in een chat naar die login schrijft, krijgt het antwoord van de agent, en in de huisgroep antwoordt hij als hij bij naam wordt genoemd. Voor niemand aan tot je een agent kiest.",
-    aiNone: "Niet gekoppeld", aiNoPeople: "Er is nog niemand om te koppelen.", aiNoAgents: "In Home Assistant is nog geen gesprekspartner ingesteld.", aiClose: "Sluiten",
     send: "Versturen", attach: "Foto versturen", dropHere: "Zet bestanden hier neer", removePic: "Foto weghalen", notPicture: "Alleen foto's kunnen worden verstuurd", back: "Terug", menu: "Menu", muted: "Gedempt", members: (n) => `${n} personen`,
     online: "online", offline: "offline", idle: (w) => (w ? `inactief · laatst actief ${w}` : "inactief"), lastSeen: (w) => `laatst gezien ${w}`, at: (d, t) => `${d} om ${t}`, hideOnline: "Mijn online-status verbergen",
     showOnline: "Mijn online-status tonen",
@@ -435,14 +431,6 @@ header .av .dot { width:11px; height:11px; border-color:var(--app-header-backgro
 .pickrow .pt { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pickrow input { width:20px; height:20px; accent-color:var(--accent); flex-shrink:0; }
 .dialog .btns button:disabled { opacity:.4; cursor:default; }
-.dialog .box.ai { width:min(420px, 100%); max-width:420px; max-height:86%; display:flex; flex-direction:column; box-sizing:border-box; }
-.aihint { font-size:13px; color:var(--secondary-text-color); margin:0 0 8px; }
-.airows { overflow-y:auto; margin:0 -4px; padding:0 4px; }
-.airow { display:flex; align-items:center; gap:10px; padding:6px 0; flex-wrap:wrap; }
-.airow .an { flex:1 1 120px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.airow select { flex:1 1 160px; min-width:0; max-width:100%; min-height:36px; font:inherit; color:var(--primary-text-color);
-  background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:6px; padding:4px 6px; }
-@media (max-width:480px) { .airow .an { flex-basis:100%; } .airow select { flex-basis:100%; min-height:44px; } }
 .infoline { display:flex; justify-content:space-between; gap:12px; padding:3px 0; font-size:14px; }
 .infoline span:last-child { color:var(--secondary-text-color); text-align:right; }
 .infowho { font-weight:500; margin-top:10px; }
@@ -621,7 +609,7 @@ class HouseholdChatPanel extends HTMLElement {
     }
     this._me = data.me;
     this._hideOnline = !!data.hide_online;
-    this._admin = !!data.admin;   // step 573: the AI contacts settings are for admins
+    this._admin = !!data.admin;
     this._jarvis = data.jarvis || null;
     this._reactions = data.reactions || ["\u{1F44D}", "\u2764\uFE0F", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"];
     this._groupTitle = data.group_title;
@@ -1197,7 +1185,6 @@ class HouseholdChatPanel extends HTMLElement {
           await this._hass.callWS({ type: "household_chat/settings", hide_online: !this._hideOnline });
           this._hideOnline = !this._hideOnline;
         }],
-        ...(this._admin ? [[this.t.aiTitle, () => this._openAi()]] : []),   // step 573
       ], rect.right - host.left - 230, rect.bottom - host.top);
       e.stopPropagation();
     });
@@ -2269,55 +2256,6 @@ class HouseholdChatPanel extends HTMLElement {
   }
 
   // ---------- small menus and questions
-  // ---------- step 573: AI contacts (admins): one row per person with a dropdown of the conversation agents Home Assistant has
-  async _openAi() {
-    if (!this._conv || this._conv.querySelector(".dialog .box.ai")) return;
-    const d = el("div", "dialog");
-    const box = el("div", "box ai");
-    box.appendChild(el("div", "pickhead", this.t.aiTitle));
-    box.appendChild(el("p", "aihint", this.t.aiHint));
-    const rows = el("div", "airows");
-    box.appendChild(rows);
-    const btns = el("div", "btns");
-    const close = el("button", "", this.t.aiClose);
-    close.type = "button";
-    close.addEventListener("click", () => d.remove());
-    btns.appendChild(close);
-    box.appendChild(btns);
-    d.appendChild(box);
-    this._conv.appendChild(d);
-    const paint = (data) => {
-      rows.textContent = "";
-      if (!data.agents.length) rows.appendChild(el("div", "aihint", this.t.aiNoAgents));
-      else if (!data.people.length) rows.appendChild(el("div", "aihint", this.t.aiNoPeople));
-      for (const p of data.people) {
-        if (!data.agents.length) break;
-        const row = el("div", "airow");
-        row.appendChild(el("div", "an", p.name));
-        const sel = el("select");
-        sel.setAttribute("aria-label", p.name);
-        const none = el("option", "", this.t.aiNone);
-        none.value = "";
-        sel.appendChild(none);
-        for (const a of data.agents) {
-          const o = el("option", "", a.name);
-          o.value = a.id;
-          sel.appendChild(o);
-        }
-        sel.value = p.agent || "";
-        sel.addEventListener("change", async () => {
-          sel.disabled = true;
-          try { paint(await this._hass.callWS({ type: "household_chat/ai_set", user: p.id, agent: sel.value || null })); }
-          catch (err) { this._toast(String((err && err.message) || err)); sel.value = p.agent || ""; sel.disabled = false; }
-        });
-        row.appendChild(sel);
-        rows.appendChild(row);
-      }
-    };
-    try { paint(await this._hass.callWS({ type: "household_chat/ai_get" })); }
-    catch (err) { d.remove(); this._toast(String((err && err.message) || err)); }
-  }
-
   _menu(items, x, y) {
     const old = this._conv.querySelector(".menu");
     if (old) old.remove();

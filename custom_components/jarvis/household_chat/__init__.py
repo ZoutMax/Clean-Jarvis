@@ -601,6 +601,10 @@ class ChatHub:
             if self.was_reachable.get(p["id"]) is False and now:
                 await self.deliver_all(p["id"])   # does nothing when announce already delivered everything
             self.was_reachable[p["id"]] = now
+        try:
+            await self.ai_autolink()   # step 573: logins named like a conversation agent follow the agents HA has now
+        except Exception as exc:  # noqa: BLE001 - never breaks the recheck
+            _LOGGER.warning("Household Chat: AI auto-link failed: %s", type(exc).__name__)
 
     async def page_change(self, user: str, opened: bool) -> None:
         if not opened and not self.online(user):   # the page closed or is no longer in use: last seen now
@@ -950,6 +954,37 @@ class ChatHub:
                 out.append({"id": ent.entity_id, "name": str(name)})
         out.sort(key=lambda a: a["name"].casefold())
         return out
+
+    @staticmethod
+    def _ai_key(name: str) -> str:
+        """Name for matching: lower case, without a trailing ' conversation' / ' assistant' word."""
+        key = " ".join(str(name or "").casefold().split())
+        for word in (" conversation", " assistant"):
+            if key.endswith(word):
+                key = key[: -len(word)].rstrip()
+                break
+        return key
+
+    async def ai_autolink(self) -> None:
+        """A login whose display name equals one conversation agent's name (see _ai_key) answers with that agent. Exact matches
+        only; JARVIS's own login and the hidden group login never; two or more agents with the name = no link. Nothing is named
+        here: it follows the logins and agents Home Assistant has now. An existing link of the same login is left alone."""
+        by_name: dict[str, list[str]] = {}
+        for a in self.ai_agents():
+            key = self._ai_key(a["name"])
+            if key:
+                by_name.setdefault(key, []).append(a["id"])
+        if not by_name:
+            return
+        real = {u.id for u in await self.hass.auth.async_get_users() if u.is_active and not u.system_generated}
+        jarvis = self.jarvis_login()
+        links = await self.ai_links()
+        for p in await self.people():
+            if p["id"] not in real or p["id"] == jarvis:
+                continue
+            found = by_name.get(self._ai_key(p["name"]), [])
+            if len(found) == 1 and links.get(p["id"]) != found[0]:
+                await self._ai_set(p["id"], found[0])
 
     async def _ai_set(self, user: str, agent: str | None) -> None:
         await self._db(self.store.set_ai_link, user, agent)
@@ -2012,7 +2047,7 @@ def _register_post_service(hass: HomeAssistant) -> None:
 
 
 COMMANDS = (ws_bootstrap, ws_history, ws_send, ws_edit, ws_react, ws_hide, ws_nudge, ws_read, ws_typing, ws_delete,
-            ws_clear, ws_mute, ws_settings, ws_subscribe, ws_view, ws_devices)
+            ws_clear, ws_mute, ws_settings, ws_subscribe, ws_view, ws_devices, ws_ai_get, ws_ai_set)
 
 
 # ---- jh-calls-559 (step 559): the call commands and what they need (see ChatHub, "jh-calls-559", for how a call works)
@@ -2339,6 +2374,7 @@ async def async_start(hass: HomeAssistant, store_dir: str, module_url: str, pict
 
     hub.unsubs.append(hass.bus.async_listen(EVENT_STATE_CHANGED, phone_changed, event_filter=phone_sensor))
     hub.unsubs.append(async_track_time_interval(hass, hub.recheck, timedelta(minutes=1)))
+    hass.async_create_task(hub.ai_autolink())   # step 573: link at start, then every minute through recheck
     hass.data[DATA] = hub
     if not hass.data.get(REGISTERED):
         hass.data[REGISTERED] = True
