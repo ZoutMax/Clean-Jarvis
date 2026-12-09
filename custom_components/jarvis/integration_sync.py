@@ -113,6 +113,15 @@ def jh_devices(dev_reg) -> list:
     return out
 
 
+def jh_entry_ids(device) -> list:
+    """The config entry ids of a device (step 571). Current cores give a device one entry, DeviceEntry.config_entry_id;
+    config_entries is deprecated (Home Assistant 2027.10) and logs a warning at every read. An older core keeps the set."""
+    one = getattr(device, "config_entry_id", None)
+    if one is not None or hasattr(device, "config_entry_id"):
+        return [one] if one else []
+    return list(getattr(device, "config_entries", None) or ())
+
+
 def _find_device_by_tuya_id(dev_reg, tuya_device_id: str):
     """Return the HA device whose tuya-domain identifiers match tuya_device_id, or None."""
     for device in jh_devices(dev_reg):
@@ -248,7 +257,7 @@ def _sync_suggested_area_and_names(dev_reg, area_reg, summary: dict,
 
         # step 260: a copied app name is cleared (it froze the name)
         nbu = getattr(device, "name_by_user", None)
-        if nbu and tapo_entry_ids and set(getattr(device, "config_entries", None) or ()) & tapo_entry_ids:
+        if nbu and tapo_entry_ids and set(jh_entry_ids(device)) & tapo_entry_ids:
             if str(nbu).strip() == str(getattr(device, "name", None) or "").strip():
                 try:
                     dev_reg.async_update_device(device.id, name_by_user=None)

@@ -47,6 +47,7 @@ Everything follows Home Assistant's registries; nothing names one home.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import itertools
@@ -1011,24 +1012,25 @@ def _label_ids(obj) -> set:
     return {str(x) for x in (getattr(obj, "labels", None) or ())}
 
 
-async def read_home(hass) -> Home:
-    """The live picture from Home Assistant's registries and states."""
-    from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
-    private_entries = set()
-    for dom in ("mobile_app",):   # the Home Assistant app: a phone or tablet is somebody's, never on a shared page
-        try:
-            private_entries |= {e.entry_id for e in hass.config_entries.async_entries(dom)}
-        except Exception:  # noqa: BLE001
-            pass
+def _entry_ids(d):
+    """The config entries of a device: config_entry_id on current cores (config_entries is deprecated and slow, step 571)."""
+    one = getattr(d, "config_entry_id", None)
+    if one is not None or hasattr(d, "config_entry_id"):
+        return [one] if one else []
+    return list(getattr(d, "config_entries", None) or ())
+
+
+def _build_registry_view(dev_list, ent_list, private_entries):
+    """Step 572 (runs in a worker thread): the device and entity dictionaries of read_home, and the label-marked heaters."""
     devices = {}
-    for d in __import__(__package__ + ".integration_sync", fromlist=["jh_devices"]).jh_devices(dr.async_get(hass)):   # step 206: supported iteration
+    for d in dev_list:
         entry_type = getattr(d, "entry_type", None)
         devices[d.id] = {"name": d.name, "name_by_user": d.name_by_user, "area_id": d.area_id,
                          "entry_type": getattr(entry_type, "value", entry_type),
-                         "private": bool(set(getattr(d, "config_entries", None) or ()) & private_entries),
+                         "private": bool(set(_entry_ids(d)) & private_entries),
                          "labels": _label_ids(d)}
     entities, heaters = [], set()
-    for e in er.async_get(hass).entities.values():
+    for e in ent_list:
         labels = _label_ids(e)
         caps = getattr(e, "capabilities", None)
         entities.append({"id": getattr(e, "id", None), "entity_id": e.entity_id, "device_id": e.device_id, "area_id": e.area_id,
@@ -1039,17 +1041,39 @@ async def read_home(hass) -> Home:
         dev_labels = (devices.get(e.device_id) or {}).get("labels") or set()
         if {"heater", "manual_heater"} & (labels | dev_labels):
             heaters.add(e.entity_id)
+    return devices, entities, heaters
+
+
+def _build_states(state_list) -> dict:
+    """Step 572 (runs in a worker thread): every state as a plain dictionary."""
+    return {s.entity_id: {"state": s.state, "attributes": dict(s.attributes), "last_changed": s.last_changed.isoformat()}
+            for s in state_list}
+
+
+async def read_home(hass) -> Home:
+    """The live picture from Home Assistant's registries and states."""
+    from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+    private_entries = set()
+    for dom in ("mobile_app",):   # the Home Assistant app: a phone or tablet is somebody's, never on a shared page
+        try:
+            private_entries |= {e.entry_id for e in hass.config_entries.async_entries(dom)}
+        except Exception:  # noqa: BLE001
+            pass
+    # step 572: the registries are only listed here (cheap); the dictionaries are built in a worker thread, so a big home never
+    # stalls the event loop (a 0.7 s stall was still logged after step 571)
+    dev_list = __import__(__package__ + ".integration_sync", fromlist=["jh_devices"]).jh_devices(dr.async_get(hass))   # step 206: supported iteration
+    ent_list = list(er.async_get(hass).entities.values())
+    devices, entities, heaters = await hass.async_add_executor_job(_build_registry_view, dev_list, ent_list, private_entries)
     try:   # the heaters JARVIS itself counts (label, name, twin plugs)
         from .conversation import _jh_heater_ids
-        heaters |= set(_jh_heater_ids(hass))
+        heaters |= set(await hass.async_add_executor_job(_jh_heater_ids, hass))   # step 571: a long sweep, off the event loop
     except Exception:  # noqa: BLE001
         pass
-    states = {s.entity_id: {"state": s.state, "attributes": dict(s.attributes), "last_changed": s.last_changed.isoformat()}
-              for s in hass.states.async_all()}
+    states = await hass.async_add_executor_job(_build_states, hass.states.async_all())   # step 572: off the event loop
     # health / wearable readings are private like a phone (agent._jh_health_ids); unreadable: every sensor (fails closed)
     try:
         from .agent import _jh_health_ids
-        private = set(_jh_health_ids(hass))
+        private = set(await hass.async_add_executor_job(_jh_health_ids, hass))   # step 571: a long sweep, off the event loop
     except Exception:  # noqa: BLE001
         private = {e for e in states if e.split(".", 1)[0] in ("sensor", "binary_sensor")}
     areas = [{"area_id": a.id, "name": a.name, "icon": getattr(a, "icon", None)} for a in ar.async_get(hass).async_list_areas()]

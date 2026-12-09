@@ -286,23 +286,29 @@ def _jh_dev_get(dev_reg, device_id):
 _ECACHE: dict = {}   # step 539: while a run is going, the config entries of every device, read once (id(device) -> (device, entries))
 
 
+def _jh_entry_ids(d) -> list:
+    """Step 571: DeviceEntry.config_entry_id on current cores (config_entries is deprecated), the set on an older core."""
+    from .integration_sync import jh_entry_ids
+    return jh_entry_ids(d)
+
+
 def _entries(d) -> set:
     """The config entry ids of a device. Step 539: on the live home the loop watch caught this read blocking the event loop for 2.2 s,
     nine times (it ran per device in every pass over the registry: snapshot, owned devices, each account); during a run the entries
     of all devices are now read once, in a worker thread, and every pass uses that copy."""
     cache = _ECACHE.get("c")
     if cache is None:
-        return set(getattr(d, "config_entries", None) or ())
+        return set(_jh_entry_ids(d))
     hit = cache.get(id(d))
     if hit is None or hit[0] is not d:
-        hit = (d, frozenset(getattr(d, "config_entries", None) or ()))
+        hit = (d, frozenset(_jh_entry_ids(d)))
         cache[id(d)] = hit
     return set(hit[1])
 
 
 def _prime(devices) -> dict:
     """Runs in a worker thread: {id(device): (device, entries)} for the devices taken on the loop (immutable entries)."""
-    return {id(d): (d, frozenset(getattr(d, "config_entries", None) or ())) for d in devices}
+    return {id(d): (d, frozenset(_jh_entry_ids(d))) for d in devices}
 
 
 def _by_identifier(dev_reg, domain) -> dict:

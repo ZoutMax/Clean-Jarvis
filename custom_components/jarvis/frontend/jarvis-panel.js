@@ -4937,7 +4937,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       phone: { key: "jh_opt_phone", title: "My phone", sub: "Everyone sees the sensors of their own phones and tablets, nobody else's.",
                url: "jarvis-my-phone", icon: "mdi:cellphone", admin: false, card: "phone-page-card", files: ["phone-page-card.js"],
                view: { title: "My phone", path: "phone", type: "panel", cards: [{ type: "custom:phone-page-card" }] } },
-      chat: { key: "jh_opt_chat", title: "Household Chat", sub: "WhatsApp-style chat for everyone who logs in, with JARVIS as a contact. Only the people in a chat can read it. The switch alone adds or removes the Chat page.", chat: true },
+      chat: { key: "jh_opt_chat", title: "Household Chat", sub: "WhatsApp-style chat for everyone who logs in, with JARVIS as a contact. Only the people in a chat can read it. The switch alone adds or removes the Chat page. Admins link a login to an AI agent in the Chat menu (AI contacts).", chat: true },
       overview: { key: "jh_opt_overview", title: "Home overview", sub: "Home Assistant's own Home page for everyone, with cameras only for admins and each phone or tablet only for admins and its own login. JARVIS keeps it up to date; views you edit yourself are left alone.",
                   url: "jarvis-overview", icon: "mdi:home-variant", admin: false, adopt: '"home-overview"', adoptView: 'home-overview', files: [], view: null },   // jh-r23-adopt (step 165)
       history: { key: "jh_opt_history", title: "Saved history views", sub: "Everyone saves their own History selections and opens them again from a list; nobody else sees them.",
@@ -13174,7 +13174,7 @@ ${this._renderExcludedEntities(d)}
         this._jhMjpegKickT = null;
         if (this._activeCam !== cam || this._camMode !== "stream" || this._currentTab !== "dashboard" || document.hidden) return;
         this._jhMjpegKickAt = Date.now();
-        img.src = `/api/camera_proxy_stream/${src}?${tok ? `token=${encodeURIComponent(tok)}&` : ""}_jh=${Date.now()}`;
+        img.src = `/api/camera_proxy_stream/${encodeURIComponent(src)}?${tok ? `token=${encodeURIComponent(tok)}&` : ""}_jh=${Date.now()}`;
         this._armCamWatchdog(cam, img, "stream", this._jhStreamWait());   // jh-cam-wait-236
       };
       const wait = (this._jhMjpegKickAt || 0) + 1000 - Date.now();   // at most one new stream a second
@@ -13387,8 +13387,8 @@ ${this._renderExcludedEntities(d)}
       const _jhHeavy = this._jhLowLagHeavy(src);   // jh-r36-feed-lowlag (step 181): a heavy main stream is not opened again
       const _jhPin = this._jhCamPin();   // jh-cam-pin-497: AUTO / MJPEG / STILLS
       if (!_jhHeavy && _jhPin !== "stills") img.src = tok
-        ? `/api/camera_proxy_stream/${src}?token=${encodeURIComponent(tok)}`
-        : `/api/camera_proxy_stream/${src}`;
+        ? `/api/camera_proxy_stream/${encodeURIComponent(src)}?token=${encodeURIComponent(tok)}`
+        : `/api/camera_proxy_stream/${encodeURIComponent(src)}`;
       // A camera that already escalated to the JARVIS tier will fail both
       // proxy tiers again — skip the blank-flash and go straight there.
       if (this._camModeByEntity[entity] === "jarvis") {
@@ -15715,7 +15715,7 @@ ${this._renderExcludedEntities(d)}
     if (mode === "stream" && this._jhLowLagHeavy(src)) mode = "still";   // jh-r36-dark-lowlag (step 181): a heavy stream stays off
     this._camMode = mode;
     if (mode === "stream") {
-      const url = tok ? `/api/camera_proxy_stream/${src}?token=${encodeURIComponent(tok)}` : `/api/camera_proxy_stream/${src}`;
+      const url = tok ? `/api/camera_proxy_stream/${encodeURIComponent(src)}?token=${encodeURIComponent(tok)}` : `/api/camera_proxy_stream/${encodeURIComponent(src)}`;
       if (img.getAttribute("src") !== url) img.src = url;
     } else {
       const still = () => { this._jhStillSet(img, src, tok); };   // jh-r36-still-lowlag (step 181): sized, no backlog

@@ -409,7 +409,7 @@ def register(hass) -> None:
     @websocket_api.async_response
     async def ws_get(hass_, connection, msg):
         d = await hass_.async_add_executor_job(load, hass_)
-        day, hour = schedule(hass_)
+        day, hour = await hass_.async_add_executor_job(schedule, hass_)   # step 571: reads the weekly review file
         res = view(d, msg.get("lang", "en"), day)
         res["day"], res["hour"] = day, hour
         connection.send_result(msg["id"], res)
@@ -446,7 +446,7 @@ def register(hass) -> None:
     async def tick(_now=None):
         try:
             d = await hass.async_add_executor_job(load, hass)
-            day, hour = schedule(hass)
+            day, hour = await hass.async_add_executor_job(schedule, hass)   # step 571: reads the weekly review file
             if due(d["settings"], d["last_run"], day, hour, _local(time.time())):
                 await run(hass)
         except Exception as exc:  # noqa: BLE001

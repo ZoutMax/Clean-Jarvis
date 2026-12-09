@@ -168,7 +168,8 @@ def person_phones(hass, person, entries=None) -> list:
             dreg = dr.async_get(hass)
             for dev_id in devices:
                 dev = dreg.async_get(dev_id)
-                dev_entries |= set(getattr(dev, "config_entries", None) or ())
+                from .integration_sync import jh_entry_ids   # step 571
+                dev_entries |= set(jh_entry_ids(dev))
         except Exception:  # noqa: BLE001
             pass
     out = []

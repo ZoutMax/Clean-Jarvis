@@ -29,9 +29,15 @@ or a device model in radar_models - is only called stuck after radar_stuck_minut
 only counts once "Where is each person" has not changed for elsewhere_seconds (180).
 
 Light memory (services jarvis.light_memory_save / light_memory_restore / light_memory_forget): JARVIS's private store, kept over
-restarts, dropped after keep_hours (12) or when a lamp of that room is switched by hand after it was saved. Restored lamps that are
+restarts, dropped after keep_hours (12; step 556: the memory of a room that emptied after room_keep_hours, 1) or when a lamp of
+that room is switched by hand after it was saved. Restored lamps that are
 unavailable are skipped. The away pack (step 189) saves every room when the last resident leaves and restores the dark rooms when
 someone comes home.
+
+Step 556: a lamp with the label "Stays on when dark" goes on at dusk while someone is home (automation "Lamps that stay on when
+dark", made once with the option), is not switched off with its empty room while the sun is down, and is not counted as "a lamp
+is already on". Rooms whose automation was made before step 556 keep their rule until that automation is deleted and the option
+is switched off and on.
 
 Hand changes are told apart here, in one place: a change by a login (app, dashboard, voice, JARVIS on someone's behalf) or one
 with no context at all (a device button or a vendor app) is by hand; not by hand are automations and scripts (a parent context),
@@ -60,6 +66,7 @@ DEFAULT_OFF = 5
 MIN_OFF, MAX_OFF = 1, 240
 DEFAULT_PAUSE = 30
 KEEP_HOURS = 12
+ROOM_KEEP_HOURS = 1        # step 556: a memory saved when a ROOM emptied is only brought back this long (other memories: keep_hours)
 STUCK_MINUTES = 30         # step 340: a presence sensor "on" this long with no other activity in its room counts as stuck (room empty)
 ARRIVE_SECONDS = 60        # step 340: the light memory is restored only when the presence change is at most this old
 SUN_ELEVATION = 3
@@ -84,6 +91,8 @@ OFF_AFTER_RE = r"lights?[ _]off[ _]after[ _]([0-9]+)[ _]min"   # area label "Lig
 LINK_PREFIX = "presence from "             # lamp label "Presence from <Room>": the lamp follows that room, not its own
 ENTRY_LABEL = "Entry door"                 # step 503: label (entity or area) on the door(s) people leave and enter the home by
 LEFT_WINDOW_S = 1800                       # step 503: an entry door moved this long before the last resident's phone left = really left
+STAY_LABEL = "Stays on when dark"         # step 556: a lamp with this label stays on while the sun is down and someone is home
+STAY_ID = "jarvis_presence_stay_on_dark"   # step 556: the one automation that switches those lamps on
 ID_PREFIX = "jarvis_presence_lights_"
 PRESENCE_CLASSES = ("occupancy", "presence", "motion")
 STORE_KEY = "jarvis.presence_lighting"
@@ -396,7 +405,8 @@ _T_LAMPS = ("{%- set skip = label_entities(lamp_skip_label) -%}"
             "{%- set lents = (ents | reject('in', lk.away) | list) + lk.here -%}"
             "{%- set lamps = states.light | selectattr('entity_id', 'in', lents) | rejectattr('entity_id', 'in', skip)"
             " | rejectattr('state', 'in', ['unavailable', 'unknown']) | list -%}"
-            "{%- set anyon = lamps | selectattr('state', 'eq', 'on') | list | count > 0 -%}")
+            "{%- set stay = label_entities(stay_label | default('Stays on when dark')) -%}"   # step 556
+            "{%- set anyon = lamps | rejectattr('entity_id', 'in', stay) | selectattr('state', 'eq', 'on') | list | count > 0 -%}")
 _T_NIGHT = ("{%- set nm = namespace(v=false) -%}"
             "{%- for s in states.input_boolean if s.state == 'on' and s.entity_id in ents and s.entity_id in label_entities(night_label) -%}"
             "{%- set nm.v = true -%}{%- endfor -%}"
@@ -420,7 +430,8 @@ _T_OFFM = ("{%- set om = namespace(v=off_minutes | float(5)) -%}"
            "{%- for l in labels(area) -%}{%- set mm = (l ~ ' ' ~ (label_name(l) or '')) | lower | regex_findall('" + OFF_AFTER_RE + "') -%}"
            "{%- if mm %}{% set om.v = mm[0] | float(5) %}{% endif -%}{%- endfor -%}{%- set off_m = om.v -%}")
 _T_LONG = ("{%- set lo = namespace(l=[]) -%}"
-           "{%- for l in lamps if l.state == 'on' and (l.last_changed < now() - timedelta(minutes=off_m)"
+           "{%- set sdark = (state_attr('sun.sun', 'elevation') | float(90)) < (sun_elevation | float(3)) -%}"   # step 556
+           "{%- for l in lamps if l.state == 'on' and not (sdark and l.entity_id in stay) and (l.last_changed < now() - timedelta(minutes=off_m)"
            " or (as_timestamp(now()) - last >= 2 * off_m * 60 and l.context.user_id is none and l.entity_id in label_entities('Reconnecting lamp'))) -%}"   # 2026-11-25: only a lamp with the label 'Reconnecting lamp' (its connection drops and returns, so it looks just switched on) is put off this early; any other lamp switched on outside Home Assistant keeps its room's delay
            "{%- set lo.l = lo.l + [l] -%}{%- endfor -%}{%- set long_on = lo.l -%}")
 # step 430: only the sensors that report count; a room whose sensors are ALL offline is never "empty" (maybe someone is there)
@@ -475,8 +486,10 @@ def automation_config(area_id, area_name, off_minutes=DEFAULT_OFF, pause_minutes
             "is checked again one minute later. The settings are the variables below. Step 450: a room with the area label '%s' "
             "is always dark; an area label 'Lights off after N min' sets this room's off delay instead of off_minutes; a lamp "
             "with the label 'Presence from <Room>' follows that room instead of its own; a radar presence sensor (label '%s', or a "
-            "device model in radar_models) is only called stuck after radar_stuck_minutes."
-            % (name, NIGHT_LABEL, OWN_LABEL, SKIP_LABEL, DARK_LABEL, RADAR_LABEL)),
+            "device model in radar_models) is only called stuck after radar_stuck_minutes. Step 556: the memory of an emptied room is "
+            "only brought back for room_keep_hours (1); a lamp with the label '%s' stays on in the empty room while the sun is "
+            "down and does not count as a lamp that is already on."
+            % (name, NIGHT_LABEL, OWN_LABEL, SKIP_LABEL, DARK_LABEL, RADAR_LABEL, STAY_LABEL)),
         "mode": "queued",
         "max": 10,
         "max_exceeded": "silent",
@@ -485,6 +498,8 @@ def automation_config(area_id, area_name, off_minutes=DEFAULT_OFF, pause_minutes
             "off_minutes": int(off_minutes),
             "pause_minutes": int(pause_minutes),
             "keep_hours": KEEP_HOURS,
+            "room_keep_hours": ROOM_KEEP_HOURS,          # step 556
+            "stay_label": STAY_LABEL,
             "sun_elevation": SUN_ELEVATION,
             "lux_below": LUX_BELOW,
             "stuck_minutes": STUCK_MINUTES,
@@ -529,7 +544,8 @@ def automation_config(area_id, area_name, off_minutes=DEFAULT_OFF, pause_minutes
                  "sequence": [
                      {"alias": "Bring the room back as it was left (JARVIS's light memory), if it has one",
                       "action": "jarvis.light_memory_restore", "continue_on_error": True,
-                      "data": {"area_id": "{{ area }}", "pause_minutes": "{{ pause_minutes }}", "keep_hours": "{{ keep_hours }}"},
+                      "data": {"area_id": "{{ area }}", "pause_minutes": "{{ pause_minutes }}", "keep_hours": "{{ keep_hours }}",
+                               "room_keep_hours": "{{ room_keep_hours | default(1) }}"},
                       "response_variable": "memory"},
                      {"alias": "No memory: the lamps go on when it is dark and no lamp was switched by hand lately",
                       "if": [{"condition": "template",
@@ -551,6 +567,45 @@ def automation_config(area_id, area_name, off_minutes=DEFAULT_OFF, pause_minutes
 
 
 # ---- Home Assistant side
+_T_STAY = ("{%- set stay = label_entities(stay_label | default('Stays on when dark')) | select('match', 'light[.]') | select('is_state', 'off') | list -%}")
+_T_STAY_HOME = ("{%- set hrs = states.person | rejectattr('entity_id', 'in', label_entities(not_resident_label | default('Not resident'))) | list -%}"
+                "{%- set someone = hrs | count == 0 or hrs | selectattr('state', 'eq', 'home') | list | count > 0 -%}")
+_T_STAY_DARK = "{%- set sdark = (state_attr('sun.sun', 'elevation') | float(90)) < (sun_elevation | float(3)) -%}"
+TPL_STAY_HOME = _T_STAY_HOME + "{{ someone }}"
+TPL_STAY_DARK = _T_STAY_DARK + "{{ sdark }}"
+TPL_STAY_OK = _T_STAY + _T_STAY_HOME + _T_STAY_DARK + "{{ sdark and someone and stay | count > 0 }}"
+TPL_STAY_LAMPS = _T_STAY + "{{ stay }}"
+
+
+def stay_config() -> dict:
+    """Step 556: the automation for the lamps labelled STAY_LABEL, as Home Assistant's editor stores it."""
+    return {
+        "id": STAY_ID,
+        "alias": "Lamps that stay on when dark",
+        "description": (
+            "Made by JARVIS (Presence lighting); yours to edit. Lamps with the label '%s' go on when it gets dark (the sun below "
+            "sun_elevation degrees) while someone is home, and when someone comes home or Home Assistant starts in the dark. "
+            "They then stay on: the rooms' presence lighting does not switch them off while the sun is down, and switches them off "
+            "with the empty room once it is light. Switched off by hand: off until the next dusk or homecoming. Give the label to "
+            "any lamp in Settings > Entities > the lamp > Labels. People with the label 'Not resident' do not count as someone "
+            "home." % STAY_LABEL),
+        "mode": "single",
+        "max_exceeded": "silent",
+        "trigger_variables": {"stay_label": STAY_LABEL, "sun_elevation": SUN_ELEVATION, "not_resident_label": "Not resident"},
+        "triggers": [
+            {"alias": "It gets dark", "trigger": "template", "value_template": TPL_STAY_DARK},
+            {"alias": "Someone comes home", "trigger": "template", "value_template": TPL_STAY_HOME},
+            {"alias": "Home Assistant started", "trigger": "homeassistant", "event": "start"},
+        ],
+        "conditions": [
+            {"alias": "It is dark, someone is home and a labelled lamp is off", "condition": "template", "value_template": TPL_STAY_OK},
+        ],
+        "actions": [
+            {"alias": "Switch them on", "action": "light.turn_on", "target": {"entity_id": TPL_STAY_LAMPS}},
+        ],
+    }
+
+
 def _st(hass) -> dict:
     return hass.data.setdefault(_STATE, {})
 
@@ -660,7 +715,7 @@ async def async_sync(hass) -> dict:
 async def _sync(hass) -> dict:
     from . import kit_automations as ka
     mem = await _mem(hass)
-    ids = list((mem.get("created") or {}).values())
+    ids = list((mem.get("created") or {}).values()) + ([STAY_ID] if mem.get("stay_made") else [])
     if not enabled(hass):
         switched = await ka.set_on(hass, ids, False)
         if switched:
@@ -673,6 +728,15 @@ async def _sync(hass) -> dict:
         await _save(hass)
     home = read_home(hass)
     existing = await ka.existing_ids(hass)
+    if not mem.get("stay_made"):   # step 556: once; deleted by the user = not made again until the option is switched off and on
+        ka.ensure_label(hass, STAY_LABEL, icon="mdi:weather-night", description="This lamp stays on while it is dark and someone is home")
+        if STAY_ID in existing or STAY_ID in await ka.ensure(hass, [stay_config()]):
+            mem["stay_made"] = True
+            await _save(hass)
+            _aut = ka.entity_id_for(hass, STAY_ID)
+            if _aut:
+                ka.add_label(hass, _aut, ka.ensure_label(hass, AUTO_LABEL, icon="mdi:motion-sensor", description="Made by JARVIS: Presence lighting"))
+            existing = await ka.existing_ids(hass)
     todo = plan(home, mem, existing)
     notes = []
     if todo:
@@ -708,6 +772,8 @@ async def async_switch(hass, on: bool) -> None:
         mem = await _mem(hass)
         existing = await ka.existing_ids(hass)
         mem["created"] = {a: i for a, i in (mem.get("created") or {}).items() if i in existing}
+        if STAY_ID not in existing:   # step 556
+            mem["stay_made"] = False
         await _save(hass)
     hass.async_create_task(async_sync(hass))
 
@@ -777,7 +843,8 @@ def _paused(mem, aid, pause_minutes, now) -> bool:
 
 
 async def restore_memory(hass, area_ids=None, pause_minutes=DEFAULT_PAUSE, keep_hours=KEEP_HOURS, only_dark=False,
-                         source=None, sun_elevation=SUN_ELEVATION, lux_below=LUX_BELOW, context=None) -> dict:
+                         source=None, sun_elevation=SUN_ELEVATION, lux_below=LUX_BELOW, context=None,
+                         room_keep_hours=ROOM_KEEP_HOURS) -> dict:
     """Bring rooms back from their memory. only_dark (welcome home): only rooms where it is dark, no night mode, no lamp on and
     no hand change within pause_minutes. Returns {restored: [entity ids], memory: bool, paused: bool, areas: {area: what}}."""
     home = read_home(hass)
@@ -794,7 +861,9 @@ async def restore_memory(hass, area_ids=None, pause_minutes=DEFAULT_PAUSE, keep_
             continue
         if source and entry.get("source") != source:
             continue
-        if not memory_valid(entry, now, keep_hours):
+        # step 556: a room that emptied more than room_keep_hours ago gets its normal lamps, not an old look
+        if not memory_valid(entry, now, min(float(keep_hours), float(room_keep_hours))
+                            if entry.get("source", "room") == "room" else keep_hours):
             mem["memory"].pop(aid, None)
             changed = True
             out["areas"][aid] = "expired"
@@ -962,7 +1031,8 @@ async def _svc_restore(hass, call):
             return default
     return await restore_memory(hass, d.get("area_id"), num("pause_minutes", DEFAULT_PAUSE), num("keep_hours", KEEP_HOURS),
                                 bool(d.get("only_dark", False)), d.get("source") or None, num("sun_elevation", SUN_ELEVATION),
-                                num("lux_below", LUX_BELOW), context=_child(call))
+                                num("lux_below", LUX_BELOW), context=_child(call),
+                                room_keep_hours=num("room_keep_hours", ROOM_KEEP_HOURS))
 
 
 async def _svc_forget(hass, call):

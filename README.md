@@ -10,7 +10,7 @@ It runs inside your own Home Assistant, works on a PC, a tablet and a phone, and
 <img src="docs/hero.png" alt="Clean Jarvis on a PC and a phone: the live 3D view of the home and the login screen" width="100%">
 
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom%20repository-41BDF5?logo=home-assistant&logoColor=white)](#install-in-three-steps)
-[![Version](https://img.shields.io/badge/version-1.0.0-00d9ff)](https://github.com/ZoutMax/Clean-Jarvis/releases)
+[![Version](https://img.shields.io/badge/version-1.0.1-00d9ff)](https://github.com/ZoutMax/Clean-Jarvis/releases)
 [![Built on JARVIS 9.190.0](https://img.shields.io/badge/built%20on-JARVIS%209.190.0-0b7285)](https://github.com/sam3gp8/jarvis-aio)
 
 </div>

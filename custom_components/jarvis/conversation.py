@@ -1530,6 +1530,18 @@ class JarvisAgent(conversation.ConversationEntity):
         # Jarvis Home patch (2026-11-09): a lone filler word that answers no question of JARVIS is not a command
         import re as _jh_re
         _jh_asked = bool(history) and history[-1].get("role") == "assistant" and str(history[-1].get("content") or "").rstrip().endswith("?")
+        if device_id and not _is_call and self._opt("voice_guard", True):   # jh-voice-guard-571: room noise from a satellite
+            try:
+                from . import voice_guard as _jh_vg
+                _jh_vgv = _jh_vg.classify(self.hass, user_input.text, bool(_jh_asked or _jh_offer_takes(self.hass, user_input, user_input.text, history, cid)))
+            except Exception as exc:  # noqa: BLE001
+                _jh_vgv = None
+                _LOGGER.debug("JARVIS: voice guard: %s", exc)
+            if _jh_vgv:
+                jarvis_log("GATE", f"voice guard: {_jh_vgv} ({len((user_input.text or '').split())} words)")
+                _jh_ir = intent.IntentResponse(language=user_input.language)
+                _jh_ir.async_set_speech(_jh_vg.ask_text(user_input.language) if _jh_vgv == "ask" else "")
+                return conversation.ConversationResult(response=_jh_ir, conversation_id=user_input.conversation_id or cid)
         if not _jh_asked and not _jh_offer_takes(self.hass, user_input, user_input.text, history, cid) and _jh_re.fullmatch(r"\s*(?:ok(?:ay)?|oké|thank you|thanks|thx|you|bye|yeah|alright|all right|cool|hmm+|uh+|um+)[\s.!?,]*",
                                               (user_input.text or "").lower()):
             _jh_ir = intent.IntentResponse(language=user_input.language)

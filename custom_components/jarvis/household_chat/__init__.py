@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import timedelta
 import re
 import time
@@ -55,10 +56,10 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dis
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import slugify
 
-from .const import DATA, GROUP, MAX_PHOTO, MAX_TEXT, PAGE, PANEL_PATH, REGISTERED, SIGNAL
+from .const import DATA, GROUP, MAX_FILE, MAX_NAME, MAX_PHOTO, MAX_TEXT, MAX_VIDEO, MAX_VOICE, PAGE, PANEL_PATH, REGISTERED, SIGNAL
 
 PANEL_OWNED = "jarvis_household_chat_panel"   # set while JARVIS's own Chat page is registered
-from .store import REACTIONS, ChatStore, sniff
+from .store import REACTIONS, ChatStore, sniff, sniff_attach
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,6 +76,10 @@ PICTURE_NOT = re.compile(r"\b(?:turn|switch|set|put|open|close|lock|unlock|start
 PICTURE_WINDOW = 600   # seconds: a follow-up this soon after the sender's picture is still about it (step 514, was 300)
 RECENT_TURNS = 10      # step 514: messages of the chat JARVIS is given with a follow-up
 RECENT_CHARS = 2000
+AI_TIMEOUT = 90         # step 573: seconds an AI contact's agent has to answer
+AI_ERROR = {"en": "I could not answer just now. Try again in a moment.",
+            "nl": "Ik kon nu niet antwoorden. Probeer het zo nog eens.",
+            "fr": "Je n'ai pas pu repondre a l'instant. Reessaie dans un moment."}
 DRAW_RETRY_PAUSE = 8   # step 527: seconds before the second try at a drawing
 # step 527: a short or pointing message ("why that?", "and the model?", "pourquoi ?") is about the LAST lines of the chat
 FOLLOWUP = re.compile(r"\b(?:why|how come|what about|and|so|then|again|that|this|it|those|them|pourquoi|et|alors|encore|[cç]a|cela)\b", re.I)
@@ -87,7 +92,12 @@ GROUP_LOGIN = "JARVIS house group"   # hidden non-admin login JARVIS answers the
 POST_TEXT = 1000        # step 510: longest text of jarvis.chat_post
 POST_MAX = 10           # step 510: at most this many service posts per chat ...
 POST_WINDOW = 600       # ... in this many seconds
-NUDGE_GAP = 10          # seconds between two nudges from one person in one chat
+API_FRESH = 5 * 60      # step 554: a member with no phone is online while its API sign-in was used this recently ...
+API_REACHABLE = 30 * 60     # ... connected but quiet (idle) up to here, offline after
+READ_MAX = 50           # step 554: most messages per chat jarvis.chat_read returns
+SEARCH_MAX = 40         # step 561: hits shown for a search in one chat
+FORWARD_MAX = 10        # step 561: chats one message can be forwarded to at once
+NUDGE_GAP = 10        # seconds between two nudges from one person in one chat
 PHONE_FRESH = 10 * 60   # "online" needs the phone in use AND a report this recent
 PHONE_REACHABLE = 30 * 60   # an idle phone reports about every 15 min; silent longer = offline (flight mode, no signal)
 RESTORED_GRACE = 30         # phone values older than our start + this were put back by Home Assistant, not reported
@@ -284,6 +294,9 @@ class ChatHub:
         self.posted: dict[str, list] = {}         # chat -> monotonic times of JARVIS's service posts (step 510 rate limit)
         self.picture = ""                         # JARVIS's picture in the chat list (set by async_start)
         self.unsubs: list = []
+        self.ai_cache: dict[str, str] | None = None   # step 573: user -> conversation agent of the AI contacts (loaded once)
+        self.ai_threads: dict[tuple, str | None] = {}   # step 573: (chat, AI contact[, group membership]) -> the agent's conversation id
+        self.chunks: dict[str, dict] = {}         # step 563: id -> state of a chunked upload still arriving
 
     # ---- jh-chatpost-510 (step 510): JARVIS posts in the chat from automations (service jarvis.chat_post)
     async def post(self, text: str, title: str = "", target: str = "admins", persons=None) -> int:
@@ -452,7 +465,18 @@ class ChatHub:
         last = max(info.get("last_seen") or 0, info.get("phone_seen") or 0) or None
         now = time.time()
         newest = 0.0
-        for entity_id, contact in self.phones_of(user):
+        phones = self.phones_of(user)
+        if not phones and not online and user != self.jarvis_login():
+            # step 554: a member with no phone (an assistant account that talks through an API sign-in): its status
+            # follows the last use of that sign-in, so the dot shows whether it is really connected
+            used = await self.api_seen(user)
+            if used and now - used < API_FRESH:
+                online = True
+            elif used and now - used < API_REACHABLE:
+                idle, last = True, max(last or 0, used)
+            elif used:
+                last = max(last or 0, used)
+        for entity_id, contact in phones:
             st = self.hass.states.get(entity_id)
             if st is None or not contact:                   # no real report since the start: not online
                 continue
@@ -470,6 +494,67 @@ class ChatHub:
         if online:
             return {"hidden": False, "online": True, "idle": False, "last_seen": None}
         return {"hidden": False, "online": False, "idle": idle, "last_seen": last}
+
+    async def api_seen(self, user: str) -> float:
+        """Step 554: when this login's long-lived (API) sign-ins were last used; 0 when it has none or never used one."""
+        try:
+            account = await self.hass.auth.async_get_user(user)
+            times = [t.last_used_at.timestamp() for t in (account.refresh_tokens if account else {}).values()
+                     if getattr(t, "token_type", "") == "long_lived_access_token" and t.last_used_at]
+            return max(times) if times else 0.0
+        except Exception:  # noqa: BLE001 - no status is better than no chat
+            return 0.0
+
+    async def chat_of(self, user: str, to: str) -> str:
+        """Step 554: the chat a service call means: "house" (the group), or a person by name or person entity."""
+        to = (to or "").strip()
+        if to.casefold() in ("house", "home", "group", GROUP):
+            return GROUP
+        people = await self.people()
+        st = self.hass.states.get(to) if to.startswith("person.") else None
+        other = st.attributes.get("user_id") if st is not None else None
+        if not other:
+            named = [p["id"] for p in people if p["name"].casefold() == to.casefold()]
+            other = named[0] if len(named) == 1 else None
+        if not other or other == user or other not in {p["id"] for p in people}:
+            raise ChatError("unknown_chat", "Unknown person; use a person's name, a person entity or 'house'")
+        return self.direct(user, other)
+
+    async def service_send(self, user: str, to: str, text: str) -> dict:
+        """Step 554 (jarvis.chat_send): the calling login writes in one of its own chats, exactly as from the Chat page."""
+        msg = await self.send(user, await self.chat_of(user, to), text, None)
+        return {"id": msg["id"]}
+
+    async def service_read(self, user: str, to: str = "", limit: int = 20, mark_read: bool = True) -> dict:
+        """Step 554 (jarvis.chat_read): the calling login's own chats (one, or all of them): the newest messages, which of
+        them are unread, and (mark_read) marks them read as opening the chat does. Never a chat it is not a member of."""
+        people = await self.people()
+        names = {p["id"]: p["name"] for p in people}
+        if user not in names:
+            raise ChatError("not_a_member", "This login is not linked to a person, so it has no chats")
+        card = self.jarvis_card() if self.jarvis_agent() else None
+        names[JARVIS] = (card or {}).get("name") or "JARVIS"
+        if to:
+            convs = [await self.chat_of(user, to)]
+        else:
+            convs = [GROUP] + [self.direct(user, p["id"]) for p in people if p["id"] != user]
+        limit = max(1, min(int(limit or 20), READ_MAX))
+        out = []
+        for conv in convs:
+            rows = (await self.history(user, conv, None))["messages"][-limit:]
+            fresh = {m["id"] for m in (await self._db(self.store.unread_lines, conv, user, READ_MAX))["lines"]}
+            if not rows and not to:
+                continue
+            other = None if conv == GROUP else next(u for u in conv[2:].split("|") if u != user)
+            out.append({"chat": "house" if conv == GROUP else names.get(other, "?"),
+                        "unread": sum(1 for m in rows if m["id"] in fresh),
+                        "messages": [{"id": m["id"], "from": "me" if m["sender"] == user else names.get(m["sender"], "?"),
+                                      "time": m["ts"], "text": "" if m["deleted"] else (m["text"] or ""),
+                                      "photo": bool(m["photo"]) and not m["deleted"], "unread": m["id"] in fresh}
+                                     for m in rows if m["kind"] == "text"]})
+            if mark_read and rows:
+                await self.read(user, conv, rows[-1]["id"])
+        return {"chats": out}
 
     async def announce(self, user: str, only_changes: bool = False) -> None:
         """Tells every open Chat page that this person's online status may have changed."""
@@ -643,10 +728,17 @@ class ChatHub:
                 await self._mark(conv, await self.members(conv), user, delivered=last["id"])
             out.append(item)
         info = await self._db(self.store.people_info)
+        try:
+            ai = await self.ai_contacts()   # step 573
+        except Exception:  # noqa: BLE001
+            ai = {}
         for p in people:
             p.update(await self.presence(p["id"], info.get(p["id"], {})))
+            if p["id"] in ai:
+                p.update(ai=True, online=True, idle=False, hidden=False)   # an AI contact is always there
+            p["can_call"] = bool((info.get(p["id"], {}).get("call_seen") or 0) > time.time() - CALL_CAPABLE_DAYS * 86400)   # only people whose Chat page opened lately get the call buttons
         return {"me": user, "people": people, "group_title": self.hass.config.location_name or "Home", "convs": out,
-                "hide_online": bool(info.get(user, {}).get("hide_online")), "reactions": list(REACTIONS),
+                "hide_online": bool(info.get(user, {}).get("hide_online")), "admin": await self._is_admin(user), "reactions": list(REACTIONS),
                 "jarvis": self.jarvis_card() if agent else None}   # jh-identity-187: the JARVIS user's name and picture
 
     async def history(self, user: str, conv: str, before: int | None) -> dict:
@@ -667,7 +759,7 @@ class ChatHub:
         return result
 
     async def send(self, user: str, conv: str, text: str, photo: str | None, kind: str = "text",
-                   reply_to: int | None = None) -> dict:
+                   reply_to: int | None = None, attach: str | None = None, fwd: bool = False) -> dict:
         members = await self.access(user, conv, send=True)
         view = conv
         merged = self.merged(user) if conv == "j:" + user else None
@@ -684,13 +776,15 @@ class ChatHub:
                 raise ChatError("too_soon", "Wait a few seconds before nudging again")
             self.last_nudge[key] = time.monotonic()
             text, photo = "", None
-        elif not text and not photo:
+        elif not text and not photo and not attach:
             raise ChatError("empty", "Nothing to send")
         if photo and not MEDIA_RE.match(photo):
             raise ChatError("bad_photo", "Unknown photo")
+        if attach and (not MEDIA_RE.match(attach) or photo):   # step 558: a voice message, video or file
+            raise ChatError("bad_photo", "Unknown file")
         try:
             msg = await self._db(self.store.add, conv, user, kind, text, photo, members if conv == GROUP else None,
-                                 reply_to if kind == "text" else None)
+                                 reply_to if kind == "text" else None, attach, fwd)
         except ValueError as exc:
             raise ChatError("bad_message", "Unknown photo or message to reply to") from exc
         self.emit(members, {"type": "message", "conv": conv, "message": msg})
@@ -701,9 +795,11 @@ class ChatHub:
         if jl and jl != user and jl in members and self.jarvis_agent():
             await self._mark(conv, members, jl, delivered=msg["id"])
         await self.push(conv, user, msg, members - {user})
-        if kind == "text" and self._ai_answers(user) and (   # jh-identity-187 / step 208: never what the JARVIS login writes here
+        if kind == "text" and not attach and not fwd and self._ai_answers(user) and (   # jh-identity-187 / step 208: never what the JARVIS login writes here
                 conv.startswith("j:") or (conv == GROUP and self.jarvis_agent() and await self.for_jarvis_in_group(text, user))):
             self.hass.async_create_task(self._jarvis_reply(conv, members, user, msg))
+        if kind == "text" and not attach and not fwd and text:
+            await self._ai_dispatch(conv, members, user, msg)   # step 573
         return dict(msg, conv=view) if view != conv else msg
 
     async def for_jarvis_in_group(self, text: str, sender: str) -> bool:
@@ -836,6 +932,156 @@ class ChatHub:
             await self.push(conv, JARVIS, reply, members)
         if private_to:   # step 249: after the group line, the real answer in the asker's private chat (outside the group's lock)
             self.hass.async_create_task(self._answer_privately(private_to, msg["text"]))
+
+    # ---- step 573: AI contacts. An admin links a login to a conversation agent (Anthropic, Ollama, ...); when someone writes to
+    # that login in a one-to-one chat, or names it in the house group, the agent answers as that login. Off until linked.
+    async def ai_links(self) -> dict:
+        if self.ai_cache is None:
+            self.ai_cache = dict(await self._db(self.store.ai_links))
+        return self.ai_cache
+
+    def ai_agents(self) -> list[dict]:
+        """Every enabled conversation agent Home Assistant has now (nothing is listed by hand)."""
+        out = []
+        for ent in er.async_get(self.hass).entities.values():
+            if ent.domain == "conversation" and not ent.disabled:
+                st = self.hass.states.get(ent.entity_id)
+                name = (st.attributes.get("friendly_name") if st else None) or ent.name or ent.original_name or ent.entity_id
+                out.append({"id": ent.entity_id, "name": str(name)})
+        out.sort(key=lambda a: a["name"].casefold())
+        return out
+
+    async def _ai_set(self, user: str, agent: str | None) -> None:
+        await self._db(self.store.set_ai_link, user, agent)
+        links = await self.ai_links()
+        if agent:
+            links[user] = agent
+        else:
+            links.pop(user, None)
+        for key in [k for k in self.ai_threads if k[1] == user]:
+            self.ai_threads.pop(key, None)   # a new or removed link starts without the old talk
+
+    async def ai_contacts(self) -> dict:
+        """user -> agent for the links that still hold. A removed user or a removed agent drops its link for good; an agent that
+        is only unavailable keeps it (the answer then says so)."""
+        links = await self.ai_links()
+        if not links:
+            return {}
+        agents = {a["id"] for a in self.ai_agents()}
+        users = {u.id for u in await self.hass.auth.async_get_users() if u.is_active and not u.system_generated}
+        for user in [u for u, a in links.items() if u not in users or a not in agents]:
+            await self._ai_set(user, None)
+        ids = {p["id"] for p in await self.people()}
+        return {u: a for u, a in links.items() if u in ids and u != self.jarvis_login()}
+
+    async def ai_view(self, user: str) -> dict:
+        """The settings of the AI contacts, for an admin: the people that can be linked, the agents and the links."""
+        if not await self._is_admin(user):
+            raise ChatError("not_allowed", "Only an admin sets AI contacts")
+        links = await self.ai_contacts()
+        agents = self.ai_agents()
+        names = {a["id"]: a["name"] for a in agents}
+        people = [p for p in await self.people() if p["id"] not in (user, self.jarvis_login())]
+        return {"people": [{"id": p["id"], "name": p["name"], "agent": links.get(p["id"])} for p in people],
+                "agents": agents, "links": [{"user": u, "agent": a, "agent_name": names.get(a, a)} for u, a in links.items()]}
+
+    async def ai_link(self, user: str, target: str, agent: str | None) -> dict:
+        if not await self._is_admin(user):
+            raise ChatError("not_allowed", "Only an admin sets AI contacts")
+        if agent:
+            if agent not in {a["id"] for a in self.ai_agents()}:
+                raise ChatError("unknown_agent", "That conversation agent is not available")
+            if target == user or target == self.jarvis_login() or target not in {p["id"] for p in await self.people()}:
+                raise ChatError("bad_user", "That login cannot be an AI contact")
+        await self._ai_set(target, agent or None)
+        return await self.ai_view(user)
+
+    async def _is_admin(self, user: str) -> bool:
+        u = await self.hass.auth.async_get_user(user)
+        return bool(u and u.is_active and u.is_admin)
+
+    async def _ai_dispatch(self, conv: str, members: set[str], user: str, msg: dict) -> None:
+        """Starts the answers of the AI contacts this message is for: the one other member of a one-to-one chat, or in the house
+        group the linked logins the text names (by first or full name, like JARVIS when named). An AI contact is never answered."""
+        try:
+            links = await self.ai_contacts()
+            if not links or user in links:
+                return
+            if conv == GROUP:
+                names = {p["id"]: p["name"] for p in await self.people()}
+                targets = [u for u in links if u != user and u in members and self._named(msg["text"], names.get(u, ""))]
+            elif DIRECT_RE.match(conv):
+                targets = [u for u in members - {user} if u in links]
+            else:
+                return
+            for contact in targets:
+                self.hass.async_create_task(self._ai_reply(conv, members, user, msg, contact, links[contact]))
+        except Exception as exc:  # noqa: BLE001 - a broken link never breaks sending
+            _LOGGER.warning("Household Chat: AI contact not started: %s", type(exc).__name__)
+
+    @staticmethod
+    def _named(text: str, name: str) -> bool:
+        words = {name.strip().lower(), (name.split() or [""])[0].lower()} - {""}
+        low = (text or "").lower()
+        return any(re.search(r"(?:^|[^\w])@?%s\b" % re.escape(w), low) for w in words)
+
+    async def _ai_reply(self, conv: str, members: set[str], user: str, msg: dict, contact: str, agent: str) -> None:
+        """The linked agent answers as the contact: in a one-to-one chat as the person who wrote (the agent's own rules for that
+        person), in the house group as the hidden group login (everyone reads it). Only this chat's last lines go with it. A slow or
+        absent agent gives one short error line; the wait never blocks the event loop."""
+        async with self.jarvis_locks.setdefault("ai:%s:%s" % (conv, contact), asyncio.Lock()):
+            await self._mark(conv, members, contact, delivered=msg["id"], read=msg["id"])
+            done = asyncio.Event()
+
+            async def keep_typing():
+                while not done.is_set():
+                    self.emit(members, {"type": "typing", "conv": conv, "user": contact})
+                    try:
+                        await asyncio.wait_for(done.wait(), 4)
+                    except asyncio.TimeoutError:
+                        pass
+
+            typing = self.hass.async_create_task(keep_typing())
+            answer = ""
+            try:
+                asker = user if conv != GROUP else await self.group_identity()
+                if asker:
+                    from homeassistant.components import conversation
+                    key = (conv, contact)
+                    if conv == GROUP:
+                        try:
+                            epoch = await self._db(self.store.group_epoch, conv, members)
+                        except Exception:  # noqa: BLE001
+                            epoch = "x" + uuid.uuid4().hex[:11]
+                        key = (conv, contact, epoch)
+                        for old in [k for k in self.ai_threads if k[0] == conv and k[1] == contact and k[-1] != epoch]:
+                            self.ai_threads.pop(old, None)   # a thread of an earlier membership is never continued
+                    text = msg["text"]
+                    if conv == GROUP or self.ai_threads.get(key) is None:
+                        text = self._ai_text(text, await self._recent_context(conv, user, msg, True))
+                    result = await asyncio.wait_for(conversation.async_converse(
+                        self.hass, text, self.ai_threads.get(key), Context(user_id=asker), agent_id=agent), AI_TIMEOUT)
+                    self.ai_threads[key] = result.conversation_id
+                    answer = ((result.response.speech or {}).get("plain") or {}).get("speech") or ""
+            except Exception as exc:  # noqa: BLE001 - a slow or absent agent must not break the chat (a timeout included)
+                _LOGGER.warning("Household Chat: AI contact did not answer: %s", type(exc).__name__)
+            finally:
+                done.set()
+                await typing
+            answer = answer.strip() or AI_ERROR.get(reply_language(msg["text"]), AI_ERROR["en"])
+            reply = await self._db(self.store.add, conv, contact, "text", answer[:MAX_TEXT], None, None,
+                                   msg["id"] if conv == GROUP else None)
+            self.emit(members, {"type": "message", "conv": conv, "message": reply})
+            for other in members - {contact}:
+                if self.connected(other):
+                    await self._mark(conv, members, other, delivered=reply["id"])
+            await self.push(conv, contact, reply, members - {contact})
+
+    @staticmethod
+    def _ai_text(text: str, context: str) -> str:
+        if not context:
+            return text
+        return "[Earlier lines of this chat, oldest first, for context only]\n" + context + "\n[New message, answer this one]\n" + text
 
     @staticmethod
     def _draw_prompt(text: str):
@@ -1037,6 +1283,55 @@ class ChatHub:
         self.emit(members, {"type": "reaction", "conv": row["conv"], "message_id": message_id, "reactions": reactions})
         return reactions
 
+    # ---- step 561: search in a chat, forward, message info
+    async def search(self, user: str, conv: str, query: str) -> dict:
+        await self.access(user, conv)
+        query = (query or "").strip()[:100]
+        if not query:
+            return {"hits": []}
+        if conv == GROUP:
+            await self._db(self.store.join, GROUP, user)
+        return {"hits": await self._db(self.store.search, conv, user, query, SEARCH_MAX)}
+
+    async def forward(self, user: str, message_id: int, targets: list) -> dict:
+        row = await self._db(self.store.message, message_id)
+        if not row or row["deleted"] or row["kind"] != "text":
+            raise ChatError("not_found", "Message not found")
+        await self.access(user, row["conv"])
+        if user not in await self._db(self.store.readers, row["conv"], message_id, {user}):
+            raise ChatError("not_found", "Message not found")
+        targets = [c for i, c in enumerate(targets) if isinstance(c, str) and c not in targets[:i]][:FORWARD_MAX]
+        if not targets:
+            raise ChatError("empty", "Pick a chat")
+        merged = self.merged(user)
+        sent, failed = [], []
+        for conv in targets:
+            try:
+                if JARVIS_CONV_RE.match(conv) or conv == merged:   # not the chat with JARVIS the assistant
+                    raise ChatError("not_allowed", "Not a chat to forward to")
+                await self.access(user, conv, send=True)
+                photo = attach = None
+                if row["photo"]:
+                    photo = await self._db(self.store.copy_media, row["photo"], conv, user)
+                if row["attach"]:
+                    attach = await self._db(self.store.copy_media, row["attach"]["id"], conv, user)
+                if (row["photo"] and not photo) or (row["attach"] and not attach):
+                    raise ChatError("not_found", "The file is gone")
+                sent.append(await self.send(user, conv, row["text"], photo, attach=attach, fwd=True))
+            except ChatError:
+                failed.append(conv)
+        return {"sent": sent, "failed": failed}
+
+    async def info(self, user: str, message_id: int) -> dict:
+        row = await self._db(self.store.message, message_id)
+        if not row or row["deleted"] or row["kind"] != "text":
+            raise ChatError("not_found", "Message not found")
+        members = await self.access(user, row["conv"])
+        if row["sender"] != user:
+            raise ChatError("not_allowed", "Only the sender can see this")
+        who = await self._db(self.store.readers, row["conv"], message_id, members - {user})
+        return {"id": message_id, "members": await self._db(self.store.info, row["conv"], message_id, who)}
+
     async def hide(self, user: str, message_id: int) -> None:
         row = await self._db(self.store.message, message_id)
         if not row:
@@ -1083,6 +1378,9 @@ class ChatHub:
     @staticmethod
     def line(m: dict, names: dict, group: bool) -> str:
         text = ("\U0001F4F7 " + (m["text"] or "Photo")) if m["photo"] else m["text"]
+        a = m.get("attach")   # step 558: what the phone shows for a voice message, video or file (never more than the name)
+        if a:
+            text = {"voice": "Voice message", "video": "Video"}.get(a["kind"]) or "File: " + (a["name"] or "file")
         text = text if len(text) <= 120 else text[:119] + "\u2026"
         return "%s: %s" % (names.get(m["sender"], "?"), text) if group else text
 
@@ -1134,6 +1432,292 @@ class ChatHub:
             # gets them when it comes back (deliver_all)
             await self._mark(conv, await self.members(conv), user, delivered=message_id)
 
+    # ---- jh-calls-559 (step 559) BEGIN: one-to-one voice and video calls ---------------------------------------------------
+    # A call is between the two people of a direct chat (never the house group, never the chat with JARVIS). The sound and
+    # picture go straight from one browser to the other (WebRTC); the server only passes the short set-up messages (offer,
+    # answer, network candidates, camera on/off) from one of the two to the other, over the same private per-login channel as
+    # every other live update of the chat (emit; never the event bus). Nothing of a call is stored except one line in the chat
+    # when it is over ("Voice call, 3 min" / "Missed video call", message kind "call"). What is passed on is never logged.
+    #
+    # The server keeps a call only while it rings or runs, in memory: who calls whom, voice or video, ringing or active, since
+    # when, and which open Chat page of each of the two is in the call. Ringing stops by itself after RING_SECONDS. Someone
+    # who is already in a call is "busy": the caller is told, the other gets a missed-call line. A call ends when either hangs
+    # up, when the Chat page that is in the call closes or loses its connection, and when the Chat is switched off.
+    #
+    # Phone: while it rings, the callee's Home Assistant app(s) get a notification on the channel "Calls" (high priority, ttl 0,
+    # one tag per call), unless they muted that chat. Its tap opens the Chat page with ?c=<chat>&call=<id>, which shows the
+    # incoming-call screen while the call still rings. The notification is taken away when the call is answered or over.
+    #
+    # Network (ICE) servers, read from JARVIS's settings at every call, handed to the two pages by household_chat/call_config:
+    #   chat_call_stun_urls            STUN address(es), commas between them. Default: one public STUN server (STUN_DEFAULT; it
+    #                                  only tells a browser its own public address). "off" = none (calls on the home network only).
+    #   chat_call_turn_urls            optional relay (TURN) address(es) for calls outside the home network, e.g.
+    #                                  "turn:turn.example.org:3478, turns:turn.example.org:5349"
+    #   chat_call_turn_username        the relay's fixed user name ...
+    #   chat_call_turn_credential      ... and password (both empty for a relay that needs none)
+    #   chat_call_turn_endpoint        instead of a fixed name and password: the https address of the relay provider's
+    #                                  credential service, asked for short-lived credentials (answer: {"iceServers": ...}, a list
+    #                                  of servers, or one server). Asked at most once an hour.
+    #   chat_call_turn_endpoint_token  the key for that service: when set it is sent as "Authorization: Bearer <key>" with a
+    #                                  POST of {"ttl": seconds}; when empty the address is fetched with a plain GET.
+    # No relay is set up by the kit; without one a call works wherever the two devices can reach each other directly.
+    def _calls(self) -> dict:
+        if "calls" not in self.__dict__:
+            self.calls = {}                          # call id -> the call (see call_start)
+            self.unsubs.append(self._calls_stop)     # the Chat switched off: every call ends
+        return self.calls
+
+    def _call_of(self, user: str) -> dict | None:
+        return next((c for c in self._calls().values() if user in (c["caller"], c["callee"])), None)
+
+    @staticmethod
+    def _call_view(call: dict) -> dict:
+        return {"id": call["id"], "conv": call["conv"], "from": call["caller"], "to": call["callee"], "video": call["video"],
+                "answer_video": call["answer_video"], "state": call["state"], "since": call["since"],
+                "answered": call["answered"]}
+
+    def _call_emit(self, call: dict, event: str, to=None, **extra) -> None:
+        """Only ever to the two people of the call (to: one of them)."""
+        both = {call["caller"], call["callee"]}
+        self.emit(both & set(to) if to else both,
+                  {"type": "call", "event": event, "conv": call["conv"], "call": self._call_view(call), **extra})
+
+    def _call_page(self, user: str, page: int) -> None:
+        """A call belongs to an open Chat page of this login, so it ends when that page goes (call_page_gone)."""
+        if not any(k[0] == page and u == user for k, u in self.pages.items()):
+            raise ChatError("no_page", "Open the Chat page to call")
+
+    @staticmethod
+    def _call_timer_stop(call: dict) -> None:
+        timer, call["timer"] = call.get("timer"), None
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:  # noqa: BLE001 - already gone
+                pass
+
+    def _calls_stop(self) -> None:
+        calls = self.__dict__.get("calls") or {}
+        for call in list(calls.values()):
+            self._call_timer_stop(call)
+            was, call["state"] = call["state"], "ended"
+            self._call_emit(call, "ended", reason="lost", duration=0)
+            if was == "ringing":
+                self._call_unring(call)
+        calls.clear()
+
+    async def call_config(self, user: str) -> dict:
+        if user not in {p["id"] for p in await self.people()}:
+            raise ChatError("not_a_member", "This login is not linked to a person, so it has no chats")
+        return {"ice_servers": await self.ice_servers(), "ring_seconds": RING_SECONDS}
+
+    async def call_state(self, user: str) -> dict:
+        """The call this login is in right now (ringing or active), for a Chat page that opens or reconnects."""
+        await self._db(self.store.set_call_seen, user, time.time())   # this login has a Chat page that can take calls
+        call = self._call_of(user)
+        return {"call": self._call_view(call) if call else None}
+
+    async def call_start(self, user: str, page: int, conv: str, video: bool = False) -> dict:
+        members = await self.access(user, conv, send=True)   # refuses anyone who is not one of the two
+        if not DIRECT_RE.match(conv or ""):
+            raise ChatError("not_allowed", "Calls are for one-to-one chats only")
+        other = next(iter(members - {user}))
+        if self.merged(user) == conv or self.merged(other) == conv:
+            raise ChatError("not_allowed", "JARVIS cannot be called")
+        self._call_page(user, page)
+        if self._call_of(user):
+            raise ChatError("in_call", "You are already in a call")
+        last = self.__dict__.setdefault("call_last", {})
+        if time.monotonic() - last.get(user, -CALL_GAP) < CALL_GAP:
+            raise ChatError("too_soon", "Wait a few seconds before calling again")
+        last[user] = time.monotonic()
+        if self._call_of(other):
+            await self._call_line(conv, user, other, bool(video), None, False)
+            raise ChatError("busy", "This person is in another call")
+        call = {"id": uuid.uuid4().hex, "conv": conv, "caller": user, "callee": other, "video": bool(video),
+                "answer_video": False, "state": "ringing", "since": time.time(), "answered": None,
+                "pages": {user: page}, "rang": [], "timer": None}
+        self._calls()[call["id"]] = call
+        loop = getattr(self.hass, "loop", None) or asyncio.get_running_loop()
+        call["timer"] = loop.call_later(RING_SECONDS, self._call_timeout, call["id"])
+        self._call_emit(call, "incoming", to={other})
+        await self._call_ring(call)
+        return {"call": self._call_view(call)}
+
+    def _call_timeout(self, call_id: str) -> None:
+        self.hass.async_create_task(self._call_finish(call_id, "timeout"))
+
+    async def call_accept(self, user: str, page: int, call_id: str, video: bool = False) -> dict:
+        call = self._calls().get(call_id)
+        if not call or call["callee"] != user or call["state"] != "ringing":
+            raise ChatError("no_call", "This call has ended")
+        self._call_page(user, page)
+        self._call_timer_stop(call)
+        call.update(state="active", answered=time.time(), answer_video=bool(video))
+        call["pages"][user] = page
+        self._call_emit(call, "accepted")   # the caller's page starts the connection; the callee's other pages stop ringing
+        self._call_unring(call)
+        return {"call": self._call_view(call)}
+
+    async def call_signal(self, user: str, page: int, call_id: str, data: dict) -> None:
+        """Passes one set-up message of a running call to the other person. Only from the page that is in the call."""
+        call = self._calls().get(call_id)
+        if not call or user not in (call["caller"], call["callee"]):
+            raise ChatError("no_call", "This call has ended")
+        if call["state"] != "active" or call["pages"].get(user) != page:
+            raise ChatError("not_allowed", "Not in this call")
+        kind = data.get("kind") if isinstance(data, dict) else None
+        clean: dict = {"kind": kind}
+        if kind in ("offer", "answer"):
+            sdp = data.get("sdp")
+            if not isinstance(sdp, str) or not sdp or len(sdp) > CALL_SDP_MAX:
+                raise ChatError("bad_signal", "Unknown signal")
+            clean["sdp"] = sdp
+        elif kind == "candidate":
+            cand = data.get("candidate")
+            if not isinstance(cand, dict) or len(str(cand)) > 4000:
+                raise ChatError("bad_signal", "Unknown signal")
+            clean["candidate"] = {k: cand[k] for k in ("candidate", "sdpMid", "sdpMLineIndex", "usernameFragment")
+                                  if isinstance(cand.get(k), (str, int)) and not isinstance(cand.get(k), bool)}
+        elif kind == "media":
+            clean["video"] = bool(data.get("video"))
+        else:
+            raise ChatError("bad_signal", "Unknown signal")
+        other = call["callee"] if user == call["caller"] else call["caller"]
+        self._call_emit(call, "signal", to={other}, data=clean)
+
+    async def call_end(self, user: str, page: int, call_id: str) -> None:
+        """Hang up, cancel (the caller, while it rings) or decline (the callee, from any of their pages)."""
+        call = self._calls().get(call_id)
+        if not call or user not in (call["caller"], call["callee"]):
+            return   # already over
+        if call["state"] == "active" and call["pages"].get(user) != page:
+            raise ChatError("not_allowed", "Not in this call")
+        await self._call_finish(call_id, "hangup", user)
+
+    async def call_page_gone(self, page: int) -> None:
+        """A Chat page closed or lost its connection: the call it was in is over."""
+        for call in [c for c in self._calls().values() if page in c["pages"].values()]:
+            await self._call_finish(call["id"], "gone", next(u for u, p in call["pages"].items() if p == page))
+
+    async def _call_finish(self, call_id: str, why: str, by: str | None = None) -> None:
+        call = self._calls().pop(call_id, None)
+        if not call:
+            return
+        self._call_timer_stop(call)
+        ringing = call["state"] == "ringing"
+        if ringing:
+            reason = "timeout" if why == "timeout" else "declined" if by == call["callee"] else "cancelled"
+            self._call_unring(call)
+        else:
+            reason = "lost" if why == "gone" else "ended"
+        duration = max(0, int(time.time() - call["answered"])) if call["answered"] else 0
+        call["state"] = "ended"
+        self._call_emit(call, "ended", reason=reason, duration=duration)
+        await self._call_line(call["conv"], call["caller"], call["callee"], call["video"], None if ringing else duration,
+                              not ringing or reason == "declined")
+
+    async def _call_line(self, conv: str, caller: str, callee: str, video: bool, duration: int | None, seen: bool) -> None:
+        """The line a call leaves in the chat. duration None: it was missed. seen: the callee knows (they talked, or declined),
+        so it is no unread message for them; otherwise it counts as unread and goes to their phone like a message."""
+        kind = "video" if video else "voice"
+        text = "Missed %s call" % kind if duration is None else "%s call, %s" % (kind.capitalize(), call_length(duration))
+        members = {caller, callee}
+        try:
+            msg = await self._db(self.store.add, conv, caller, "call", text, None, None, None)
+        except Exception as exc:  # noqa: BLE001 - a call must end cleanly, with or without its line
+            _LOGGER.warning("Household Chat: the call line was not stored: %s", type(exc).__name__)
+            return
+        self.emit(members, {"type": "message", "conv": conv, "message": msg})
+        if seen:
+            if (await self._db(self.store.unread_lines, conv, callee, 1))["total"] <= 1:   # nothing else unread: read
+                await self._mark(conv, members, callee, delivered=msg["id"], read=msg["id"])
+            return
+        if self.connected(callee):
+            await self._mark(conv, members, callee, delivered=msg["id"])
+        await self.push(conv, caller, msg, {callee})
+
+    @staticmethod
+    def call_tag(call_id: str) -> str:
+        return "household-chat-call-" + call_id
+
+    async def _call_ring(self, call: dict) -> None:
+        """Rings the callee's phone(s): the same notify path as a message, on its own channel."""
+        callee, conv = call["callee"], call["conv"]
+        if callee in await self._db(self.store.muted_users, conv):
+            return
+        names = {p["id"]: p["name"] for p in await self.people()}
+        url = "/%s?c=%s&call=%s" % (PANEL_PATH, quote(conv, safe=""), call["id"])
+        data = {"url": url, "clickAction": url, "tag": self.call_tag(call["id"]), "group": "household-chat", "channel": "Calls",
+                "importance": "high", "priority": "high", "ttl": 0, "timeout": RING_SECONDS,
+                "vibrationPattern": CALL_VIBRATION, "notification_icon": "mdi:video" if call["video"] else "mdi:phone",
+                "push": {"interruption-level": "time-sensitive", "sound": "default"}}
+        payload = {"title": names.get(call["caller"], "?"),
+                   "message": "Incoming video call" if call["video"] else "Incoming voice call", "data": data}
+        for service in self.phones(callee):
+            call["rang"].append(service)
+            self.hass.async_create_task(self._notify(service, payload))
+
+    def _call_unring(self, call: dict) -> None:
+        rang, call["rang"] = call["rang"], []
+        for service in rang:   # answered (here or on another device) or over: the phone stops showing it
+            self.hass.async_create_task(self._notify(
+                service, {"message": "clear_notification", "data": {"tag": self.call_tag(call["id"])}}))
+
+    def _call_option(self, key: str, default=""):
+        try:
+            from .. import camera as cam
+            return cam._cfg_opt(self.hass, key, default)
+        except Exception:  # noqa: BLE001 - the chat on its own (tests): the default
+            return default
+
+    async def _turn_fetch(self, url: str, token: str):
+        """Asks the household's own relay provider for short-lived credentials (only when chat_call_turn_endpoint is set)."""
+        import aiohttp
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession
+        session = async_get_clientsession(self.hass)
+        timeout = aiohttp.ClientTimeout(total=8)
+        if token:
+            request = session.post(url, json={"ttl": TURN_TTL}, headers={"Authorization": "Bearer " + token}, timeout=timeout)
+        else:
+            request = session.get(url, timeout=timeout)
+        async with request as r:
+            if r.status not in (200, 201):
+                raise RuntimeError("status %s" % r.status)
+            return await r.json(content_type=None)
+
+    async def ice_servers(self) -> list[dict]:
+        """What a page gives its RTCPeerConnection: STUN (default: a public one) and the household's optional TURN relay."""
+        opt = self._call_option
+        stun = opt("chat_call_stun_urls", STUN_DEFAULT)
+        urls = [] if str(stun).strip().lower() in ("off", "none", "no", "false") else _ice_urls(stun, ("stun:", "stuns:"))
+        out = [{"urls": urls}] if urls else []
+        turn: list[dict] = []
+        endpoint = str(opt("chat_call_turn_endpoint", "") or "").strip()
+        if endpoint.lower().startswith("https://"):
+            cache = self.__dict__.get("turn_cache")
+            if cache and cache[0] == endpoint and cache[1] > time.monotonic():
+                turn = cache[2]
+            else:
+                try:
+                    turn = _ice_from_answer(await self._turn_fetch(
+                        endpoint, str(opt("chat_call_turn_endpoint_token", "") or "").strip()))
+                    if turn:
+                        self.turn_cache = (endpoint, time.monotonic() + TURN_CACHE, turn)
+                except Exception as exc:  # noqa: BLE001 - no relay is better than no call; never the address or the key
+                    _LOGGER.warning("Household Chat: the TURN credential service did not answer: %s", type(exc).__name__)
+        if not turn:
+            urls = _ice_urls(opt("chat_call_turn_urls", ""), ("turn:", "turns:"))
+            if urls:
+                item: dict = {"urls": urls}
+                name = str(opt("chat_call_turn_username", "") or "")
+                word = str(opt("chat_call_turn_credential", "") or "")
+                if name and word:
+                    item.update(username=name, credential=word)
+                turn = [item]
+        return out + turn
+    # ---- jh-calls-559 END
+
 
 # ---- websocket
 def _command(schema: dict):
@@ -1168,9 +1752,11 @@ async def ws_history(hub, user, msg):
 
 @_command({vol.Required("type"): "household_chat/send", vol.Required("conv"): str,
            vol.Optional("text", default=""): vol.All(str, vol.Length(max=MAX_TEXT * 2)),
-           vol.Optional("photo"): vol.Any(None, str), vol.Optional("reply_to"): vol.Any(None, int)})
+           vol.Optional("photo"): vol.Any(None, str), vol.Optional("reply_to"): vol.Any(None, int),
+           vol.Optional("attach"): vol.Any(None, str)})
 async def ws_send(hub, user, msg):
-    return await hub.send(user, msg["conv"], msg["text"], msg.get("photo"), reply_to=msg.get("reply_to"))
+    return await hub.send(user, msg["conv"], msg["text"], msg.get("photo"), reply_to=msg.get("reply_to"),
+                          attach=msg.get("attach"))
 
 
 @_command({vol.Required("type"): "household_chat/edit", vol.Required("message_id"): int,
@@ -1183,6 +1769,23 @@ async def ws_edit(hub, user, msg):
            vol.Optional("emoji"): vol.Any(None, str)})
 async def ws_react(hub, user, msg):
     return await hub.react(user, msg["message_id"], msg.get("emoji"))
+
+
+@_command({vol.Required("type"): "household_chat/search", vol.Required("conv"): str,
+           vol.Required("query"): vol.All(str, vol.Length(max=200))})
+async def ws_search(hub, user, msg):
+    return await hub.search(user, msg["conv"], msg["query"])
+
+
+@_command({vol.Required("type"): "household_chat/forward", vol.Required("message_id"): int,
+           vol.Required("targets"): vol.All([str], vol.Length(max=50))})
+async def ws_forward(hub, user, msg):
+    return await hub.forward(user, msg["message_id"], msg["targets"])
+
+
+@_command({vol.Required("type"): "household_chat/info", vol.Required("message_id"): int})
+async def ws_info(hub, user, msg):
+    return await hub.info(user, msg["message_id"])
 
 
 @_command({vol.Required("type"): "household_chat/hide", vol.Required("message_id"): int})
@@ -1224,6 +1827,16 @@ async def ws_mute(hub, user, msg):
 @_command({vol.Required("type"): "household_chat/settings", vol.Required("hide_online"): bool})
 async def ws_settings(hub, user, msg):
     await hub.set_hide_online(user, msg["hide_online"])
+
+
+@_command({vol.Required("type"): "household_chat/ai_get"})
+async def ws_ai_get(hub, user, msg):
+    return await hub.ai_view(user)
+
+
+@_command({vol.Required("type"): "household_chat/ai_set", vol.Required("user"): str, vol.Required("agent"): vol.Any(None, str)})
+async def ws_ai_set(hub, user, msg):
+    return await hub.ai_link(user, msg["user"], msg["agent"])
 
 
 # ---- phones and tablets per login (read-only, for the People and My phone pages)
@@ -1313,6 +1926,7 @@ def ws_subscribe(hass: HomeAssistant, connection, msg):
         hub.pages.pop(key, None)
         if not any(k[0] == key[0] for k in hub.pages):
             hub.views.pop(key[0], None)
+            hass.async_create_task(hub.call_page_gone(key[0]))   # jh-calls-559: the call this page was in is over
         if not hub.online(user):
             hass.async_create_task(hub.page_change(user, False))
 
@@ -1355,12 +1969,174 @@ def _register_post_service(hass: HomeAssistant) -> None:
         vol.Optional("person"): vol.All(vol.Coerce(lambda v: [v] if isinstance(v, str) else list(v)), [str]),
     }))
 
+    # ---- jh-chatapi-554 (step 554): a signed-in login writes and reads its OWN chats through services, so an assistant
+    # account connected by an API sign-in can take part. Always as the caller, never for someone else; no login = refused
+    # (automations use chat_post); JARVIS's own chat / voice / AI path = refused.
+    from homeassistant.core import SupportsResponse
+    from homeassistant.exceptions import HomeAssistantError
+
+    def caller(call):
+        from ..jarvis_identity import in_ai_request
+        hub = hass.data.get(DATA)
+        user = getattr(call.context, "user_id", None)
+        if hub is None:
+            raise HomeAssistantError("The Chat is off")
+        if not user or in_ai_request():
+            raise HomeAssistantError("Only a signed-in login can use its own chats")
+        return hub, user
+
+    async def chat_send(call) -> dict:
+        hub, user = caller(call)
+        try:
+            return await hub.service_send(user, call.data["to"], call.data["message"])
+        except ChatError as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
+    async def chat_read(call) -> dict:
+        hub, user = caller(call)
+        try:
+            return await hub.service_read(user, call.data.get("chat", ""), call.data.get("limit", 20),
+                                          call.data.get("mark_read", True))
+        except ChatError as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
+    hass.services.async_register("jarvis", "chat_send", chat_send, vol.Schema({
+        vol.Required("to"): vol.All(str, vol.Length(min=1, max=120)),
+        vol.Required("message"): vol.All(str, vol.Length(min=1, max=MAX_TEXT)),
+    }), supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register("jarvis", "chat_read", chat_read, vol.Schema({
+        vol.Optional("chat"): vol.All(str, vol.Length(max=120)),
+        vol.Optional("limit", default=20): vol.All(vol.Coerce(int), vol.Range(min=1, max=READ_MAX)),
+        vol.Optional("mark_read", default=True): bool,
+    }), supports_response=SupportsResponse.ONLY)
+
 
 COMMANDS = (ws_bootstrap, ws_history, ws_send, ws_edit, ws_react, ws_hide, ws_nudge, ws_read, ws_typing, ws_delete,
             ws_clear, ws_mute, ws_settings, ws_subscribe, ws_view, ws_devices)
 
 
-# ---- photos
+# ---- jh-calls-559 (step 559): the call commands and what they need (see ChatHub, "jh-calls-559", for how a call works)
+RING_SECONDS = 45         # an unanswered call stops ringing by itself
+CALL_CAPABLE_DAYS = 60    # a person whose Chat page has not opened for this long gets no call buttons (text-only helpers never open it)
+CALL_GAP = 3              # seconds between two calls started by one person
+CALL_SDP_MAX = 200000     # longest offer or answer passed on
+CALL_VIBRATION = "0, 800, 400, 800, 400, 800, 400, 800"
+STUN_DEFAULT = "stun:stun.l.google.com:19302"   # used when chat_call_stun_urls is not set ("off" = none)
+TURN_TTL = 86400          # seconds the relay's short-lived credentials are asked for ...
+TURN_CACHE = 3600         # ... and how long one answer is used
+
+
+def call_length(seconds: int) -> str:
+    """How long a call took, for its line in the chat: "25 sec", "3 min", "1 h 5 min"."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "%d sec" % seconds
+    if seconds < 3600:
+        return "%d min" % (seconds // 60)
+    return "%d h %d min" % (seconds // 3600, seconds % 3600 // 60)
+
+
+def _ice_urls(value, kinds: tuple) -> list[str]:
+    """The addresses in a setting (a list, or one text with commas or spaces between them) that are of the given kinds."""
+    if isinstance(value, str):
+        value = re.split(r"[\s,;]+", value)
+    out: list[str] = []
+    for url in value if isinstance(value, (list, tuple)) else []:
+        url = str(url or "").strip()
+        if url.lower().startswith(kinds) and len(url) <= 300 and url not in out:
+            out.append(url)
+    return out[:8]
+
+
+def _ice_from_answer(got) -> list[dict]:
+    """The servers in a credential service's answer: {"iceServers": [...]} or {"iceServers": {...}}, a list, or one server."""
+    if isinstance(got, dict) and "iceServers" in got:
+        got = got["iceServers"]
+    if isinstance(got, dict):
+        got = [got]
+    out = []
+    for server in got if isinstance(got, list) else []:
+        if not isinstance(server, dict):
+            continue
+        urls = _ice_urls(server.get("urls") or server.get("url"), ("stun:", "stuns:", "turn:", "turns:"))
+        if not urls:
+            continue
+        item: dict = {"urls": urls}
+        if isinstance(server.get("username"), str) and isinstance(server.get("credential"), str):
+            item.update(username=server["username"], credential=server["credential"])
+        out.append(item)
+    return out[:6]
+
+
+def _call_command(schema: dict):
+    """As _command, and the handler also learns which connection (open page) asked: a call belongs to one page."""
+    def wrap(fn):
+        @websocket_api.websocket_command(schema)
+        @websocket_api.async_response
+        async def run(hass: HomeAssistant, connection, msg):
+            hub: ChatHub | None = hass.data.get(DATA)
+            if hub is None:
+                connection.send_error(msg["id"], "not_loaded", "Household Chat is not loaded")
+                return
+            try:
+                result = await fn(hub, connection.user.id, id(connection), msg)
+            except ChatError as exc:
+                connection.send_error(msg["id"], exc.code, str(exc))
+                return
+            connection.send_result(msg["id"], result)
+        return run
+    return wrap
+
+
+@_call_command({vol.Required("type"): "household_chat/call_config"})
+async def ws_call_config(hub, user, page, msg):
+    return await hub.call_config(user)
+
+
+@_call_command({vol.Required("type"): "household_chat/call_state"})
+async def ws_call_state(hub, user, page, msg):
+    return await hub.call_state(user)
+
+
+@_call_command({vol.Required("type"): "household_chat/call_start", vol.Required("conv"): str,
+                vol.Optional("video", default=False): bool})
+async def ws_call_start(hub, user, page, msg):
+    return await hub.call_start(user, page, msg["conv"], msg["video"])
+
+
+@_call_command({vol.Required("type"): "household_chat/call_accept", vol.Required("call"): str,
+                vol.Optional("video", default=False): bool})
+async def ws_call_accept(hub, user, page, msg):
+    return await hub.call_accept(user, page, msg["call"], msg["video"])
+
+
+@_call_command({vol.Required("type"): "household_chat/call_signal", vol.Required("call"): str, vol.Required("data"): dict})
+async def ws_call_signal(hub, user, page, msg):
+    await hub.call_signal(user, page, msg["call"], msg["data"])
+
+
+@_call_command({vol.Required("type"): "household_chat/call_end", vol.Required("call"): str})
+async def ws_call_end(hub, user, page, msg):
+    await hub.call_end(user, page, msg["call"])
+
+
+COMMANDS = COMMANDS + (ws_call_config, ws_call_state, ws_call_start, ws_call_accept, ws_call_signal, ws_call_end)
+
+
+# ---- photos, voice messages, videos and files
+ATTACH_LIMITS = {"voice": MAX_VOICE, "video": MAX_VIDEO, "file": MAX_FILE}
+CHUNK_MAX = 16 * 1024 * 1024    # step 563: largest single part of a chunked upload (the page sends 8 MB parts)
+CHUNK_PARTS = 256               # step 563: most parts one upload may have
+CHUNK_AGE = 3600                # step 563: a chunked upload not finished within this many seconds is dropped
+
+
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 class UploadView(HomeAssistantView):
     url = "/api/household_chat/upload"
     name = "api:household_chat:upload"
@@ -1376,6 +2152,13 @@ class UploadView(HomeAssistantView):
             await hub.access(user.id, request.query.get("conv", ""), send=True)
         except ChatError:
             return self.json_message("Not allowed", HTTPStatus.FORBIDDEN)
+        kind = request.query.get("kind", "photo")
+        if kind in ATTACH_LIMITS and "part" in request.query:   # step 563: a big upload arrives in parts
+            return await self._chunk(request, hass, hub, user, kind)
+        if kind in ATTACH_LIMITS:   # step 558: a voice message, video or file, written to disk as it arrives
+            return await self._attach(request, hass, hub, user, kind)
+        if kind != "photo":
+            return self.json_message("Unknown kind", HTTPStatus.BAD_REQUEST)
         if (request.content_length or 0) > MAX_PHOTO:
             return self.json_message("Photo too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
         data = bytearray()   # a photo arrives in pieces: read them all (one read() returns only what has arrived)
@@ -1389,6 +2172,112 @@ class UploadView(HomeAssistantView):
             return self.json_message("Not a photo", HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
         media_id = await hass.async_add_executor_job(hub.store.add_media, request.query["conv"], user.id, mime, data)
         return self.json({"id": media_id})
+
+    async def _chunk(self, request: web.Request, hass, hub, user, kind: str) -> web.Response:
+        """Step 563: a video or file above the single-request size (a tunnel allows about 100 MB per request) arrives as
+        parts 0..parts-1, in order. Part 0 opens the upload and answers its id; the later parts carry it. The same checks
+        as a single upload: access, type from the first bytes, size limit; the upload id only works for the user and chat
+        that opened it. Any mistake (wrong order, missing part, too large) drops the whole upload."""
+        limit = ATTACH_LIMITS[kind]
+        conv = request.query["conv"]
+        try:
+            part, parts = int(request.query["part"]), int(request.query.get("parts", "0"))
+        except ValueError:
+            return self.json_message("Bad part", HTTPStatus.BAD_REQUEST)
+        if not 1 <= parts <= CHUNK_PARTS or not 0 <= part < parts:
+            return self.json_message("Bad part", HTTPStatus.BAD_REQUEST)
+        chunks = hub.chunks
+        now = time.time()
+        for old_id in [i for i, c in chunks.items() if now - c["ts"] > CHUNK_AGE]:
+            await hass.async_add_executor_job(_remove, chunks.pop(old_id)["path"])
+        if part == 0 and not request.query.get("upload"):
+            media_id, path = hub.store.new_upload()
+            st = chunks[media_id] = {"user": user.id, "conv": conv, "kind": kind, "parts": parts, "next": 0, "size": 0,
+                                     "mime": None, "path": path, "ts": now}
+        else:
+            media_id = request.query.get("upload", "")
+            st = chunks.get(media_id)
+            if not st or st["user"] != user.id or st["conv"] != conv or st["kind"] != kind:
+                return self.json_message("Unknown upload", HTTPStatus.NOT_FOUND)
+        async def drop(status, msg):
+            chunks.pop(media_id, None)
+            await hass.async_add_executor_job(_remove, st["path"])
+            return self.json_message(msg, status)
+        if part != st["next"] or parts != st["parts"]:
+            return await drop(HTTPStatus.CONFLICT, "Part out of order")
+        if (request.content_length or 0) > CHUNK_MAX:
+            return await drop(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Too large")
+        data = bytearray()
+        async for piece in request.content.iter_chunked(65536):
+            data += piece
+            if len(data) > CHUNK_MAX or st["size"] + len(data) > limit:
+                return await drop(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Too large")
+        if part == 0:   # the first part decides the type
+            st["mime"] = sniff_attach(kind, bytes(data[:16]))
+            if not st["mime"] or not data:
+                return await drop(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Not a " + kind)
+        def append():
+            with open(st["path"], "ab") as f:
+                f.write(data)
+        await hass.async_add_executor_job(append)
+        st["size"] += len(data)
+        st["next"] += 1
+        st["ts"] = now
+        if st["next"] < parts:
+            return self.json({"upload": media_id, "next": st["next"]})
+        chunks.pop(media_id, None)
+        try:
+            secs = float(request.query.get("secs", "0"))
+        except ValueError:
+            secs = 0.0
+        await hass.async_add_executor_job(
+            hub.store.finish_upload, media_id, st["path"], conv, user.id, st["mime"], kind,
+            request.query.get("name", "")[:MAX_NAME] if kind == "file" else "", st["size"], secs)
+        return self.json({"id": media_id})
+
+    async def _attach(self, request: web.Request, hass, hub, user, kind: str) -> web.Response:
+        limit = ATTACH_LIMITS[kind]
+        if (request.content_length or 0) > limit:
+            return self.json_message("Too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        media_id, part = hub.store.new_upload()
+        size, head, mime, f = 0, b"", None, None
+        try:
+            async for chunk in request.content.iter_chunked(65536):
+                size += len(chunk)
+                if size > limit:
+                    return self.json_message("Too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                if f is None:
+                    head += chunk
+                    if len(head) < 16:
+                        continue
+                    mime = sniff_attach(kind, head)
+                    if not mime:
+                        return self.json_message("Not a " + kind, HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+                    f = await hass.async_add_executor_job(open, part, "wb")
+                    chunk, head = head, b""
+                await hass.async_add_executor_job(f.write, chunk)
+            if f is None:   # fewer than 16 bytes in all
+                mime = sniff_attach(kind, head)
+                if not mime or not head:
+                    return self.json_message("Not a " + kind, HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+                f = await hass.async_add_executor_job(open, part, "wb")
+                await hass.async_add_executor_job(f.write, head)
+            await hass.async_add_executor_job(f.close)
+            f = None
+            try:
+                secs = float(request.query.get("secs", "0"))
+            except ValueError:
+                secs = 0.0
+            await hass.async_add_executor_job(
+                hub.store.finish_upload, media_id, part, request.query["conv"], user.id, mime, kind,
+                request.query.get("name", "")[:MAX_NAME] if kind == "file" else "", size, secs)
+            part = None
+            return self.json({"id": media_id})
+        finally:
+            if f is not None:
+                await hass.async_add_executor_job(f.close)
+            if part:
+                await hass.async_add_executor_job(_remove, part)
 
 
 class MediaView(HomeAssistantView):
@@ -1415,7 +2304,10 @@ class MediaView(HomeAssistantView):
         path = hub.store.media_path(media_id, row["mime"])
         if not await hass.async_add_executor_job(Path(path).is_file):
             raise web.HTTPNotFound
-        return web.FileResponse(path, headers={"Content-Type": row["mime"], "Cache-Control": "private, max-age=604800"})
+        headers = {"Content-Type": row["mime"], "Cache-Control": "private, max-age=604800", "X-Content-Type-Options": "nosniff"}
+        if row["mime"] == "application/octet-stream":   # step 558: a file is only ever downloaded, never opened by the page
+            headers["Content-Disposition"] = "attachment"
+        return web.FileResponse(path, headers=headers)
 
 
 # ---- start and stop (called by JARVIS's optional_pages.py)

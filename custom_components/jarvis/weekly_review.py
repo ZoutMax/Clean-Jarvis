@@ -337,7 +337,7 @@ async def approve(hass, pid) -> dict:
     """Apply one pending proposal: backup automations.yaml, change the value, reload automations. Only ever called by an
     administrator's explicit approval (the websocket command is administrator only)."""
     from . import kit_automations as ka
-    data = load(hass)
+    data = await hass.async_add_executor_job(load, hass)   # step 571: the file is read off the event loop
     prop = next((p for p in data["proposals"] if p["id"] == pid and p.get("status") == "pending"), None)
     if prop is None:
         return {"ok": False, "reason": "no such pending proposal"}
@@ -370,7 +370,7 @@ def _prune_backups(p) -> None:
 
 
 async def dismiss(hass, pid) -> bool:
-    data = load(hass)
+    data = await hass.async_add_executor_job(load, hass)   # step 571: the file is read off the event loop
     prop = next((p for p in data["proposals"] if p["id"] == pid and p.get("status") in ("pending", "info")), None)
     if prop is None:
         return False
@@ -520,7 +520,7 @@ async def run(hass, now=None) -> dict:
         autos = await hass.async_add_executor_job(ka.read_file, ka.path(hass))
     except Exception:  # noqa: BLE001
         autos = []
-    data = load(hass)
+    data = await hass.async_add_executor_job(load, hass)   # step 571: the file is read off the event loop
     props = proposals(facts, autos, data["dismissed"])
     props += await _ideas(hass, hand, autos, data["dismissed"], end)   # step 513: new-automation ideas and information lines
     try:   # jh-quiet-533: a rule the household asked for less of is not proposed

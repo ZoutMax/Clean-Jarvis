@@ -104,12 +104,22 @@ const T = {
     pick: "Pick a chat", offline: "Connecting…", tooBig: "That photo is too large.", nudge: "Nudge",
     nudged: (n) => `${n} sent a nudge`, youNudged: "You sent a nudge", tooSoon: "Wait a few seconds before nudging again.",
     notMember: "This login is not linked to a person, so it has no chats.", left: "This person has left.",
-    send: "Send", attach: "Send a photo", dropHere: "Drop pictures here", removePic: "Remove picture", notPicture: "Only pictures can be sent", back: "Back", menu: "Menu", muted: "Muted", members: (n) => `${n} people`,
+    aiTitle: "AI contacts", aiHint: "Link a login to a conversation agent. Whoever writes to that login in a chat with them gets the agent's answer, and in the house group it answers when named. Off for everyone until you pick an agent.",
+    aiNone: "Not linked", aiNoPeople: "There is nobody to link yet.", aiNoAgents: "No conversation agent is set up in Home Assistant yet.", aiClose: "Close",
+    send: "Send", attach: "Send a photo", dropHere: "Drop files here", removePic: "Remove picture", notPicture: "Only pictures can be sent", back: "Back", menu: "Menu", muted: "Muted", members: (n) => `${n} people`,
     online: "online", offline: "offline", idle: (w) => (w ? `idle · last active ${w}` : "idle"), lastSeen: (w) => `last seen ${w}`, at: (d, t) => `${d} at ${t}`, hideOnline: "Hide my online status",
     showOnline: "Show my online status",
     reply: "Reply", edit: "Edit", edited: "edited", delMe: "Delete for me", replyingTo: (n) => `Replying to ${n}`,
     editing: "Edit message", newMsgs: "New messages", jarvisHint: "Ask JARVIS anything, as in the JARVIS chat. You can also send a picture.",
     emoji: "Emoji", noRecent: "Emoji you use show up here.",
+    voiceMsg: "Voice message", attachPhoto: "Photo", attachVideo: "Video", attachFile: "File", recording: "Recording",
+    micDenied: "The microphone is not allowed. Allow it for this page and try again.",
+    micNone: "Voice messages are not possible in this browser.", tooBigVoice: "That voice message is too large (25 MB at most).",
+    tooBigFile: "That file is too large (200 MB at most).", badMedia: "That type cannot be sent this way. Send it as a file instead.",
+    play: "Play", playFail: "This sound cannot be played.", pause: "Pause", seek: "Position", download: "Download", recCancel: "Cancel recording", recSend: "Send voice message",
+    search: "Search", searchPlaceholder: "Search in this chat", searchHint: "Type to find messages in this chat.", noHits: "No messages found.",
+    fullscreen: "Full screen", close: "Close", forward: "Forward", forwarded: "Forwarded", forwardTo: "Forward to", forwardDone: "Forwarded", forwardFailed: "Could not forward to some chats.",
+    info: "Info", infoTitle: "Message info", delivered: "Delivered", readBy: "Read", notYet: "Not yet", yes: "Yes", noOthers: "Nobody else can see this message.",
     emojiGroups: { recent: "Recent", smileys: "Smileys", people: "People", nature: "Animals & nature", food: "Food & drink",
       activity: "Activities & travel", objects: "Objects", symbols: "Symbols & flags" },
   },
@@ -123,13 +133,23 @@ const T = {
     former: "Oud-lid", pick: "Kies een chat", offline: "Verbinden…", tooBig: "Die foto is te groot.", nudge: "Por",
     nudged: (n) => `${n} gaf een por`, youNudged: "Je gaf een por", tooSoon: "Wacht een paar seconden voor je weer port.",
     notMember: "Deze login hoort niet bij een persoon en heeft dus geen chats.", left: "Deze persoon is vertrokken.",
-    send: "Versturen", attach: "Foto versturen", dropHere: "Zet foto's hier neer", removePic: "Foto weghalen", notPicture: "Alleen foto's kunnen worden verstuurd", back: "Terug", menu: "Menu", muted: "Gedempt", members: (n) => `${n} personen`,
+    aiTitle: "AI-contacten", aiHint: "Koppel een login aan een gesprekspartner (agent). Wie in een chat naar die login schrijft, krijgt het antwoord van de agent, en in de huisgroep antwoordt hij als hij bij naam wordt genoemd. Voor niemand aan tot je een agent kiest.",
+    aiNone: "Niet gekoppeld", aiNoPeople: "Er is nog niemand om te koppelen.", aiNoAgents: "In Home Assistant is nog geen gesprekspartner ingesteld.", aiClose: "Sluiten",
+    send: "Versturen", attach: "Foto versturen", dropHere: "Zet bestanden hier neer", removePic: "Foto weghalen", notPicture: "Alleen foto's kunnen worden verstuurd", back: "Terug", menu: "Menu", muted: "Gedempt", members: (n) => `${n} personen`,
     online: "online", offline: "offline", idle: (w) => (w ? `inactief · laatst actief ${w}` : "inactief"), lastSeen: (w) => `laatst gezien ${w}`, at: (d, t) => `${d} om ${t}`, hideOnline: "Mijn online-status verbergen",
     showOnline: "Mijn online-status tonen",
     reply: "Beantwoorden", edit: "Bewerken", edited: "bewerkt", delMe: "Verwijderen voor mij",
     replyingTo: (n) => `Antwoord aan ${n}`, editing: "Bericht bewerken", newMsgs: "Nieuwe berichten",
     jarvisHint: "Vraag JARVIS wat je wilt, net als in de JARVIS-chat. Je kunt ook een foto sturen.",
     emoji: "Emoji", noRecent: "Emoji die je gebruikt komen hier.",
+    voiceMsg: "Spraakbericht", attachPhoto: "Foto", attachVideo: "Video", attachFile: "Bestand", recording: "Opnemen",
+    micDenied: "De microfoon is niet toegestaan. Sta hem toe voor deze pagina en probeer het opnieuw.",
+    micNone: "Spraakberichten kunnen niet in deze browser.", tooBigVoice: "Dat spraakbericht is te groot (maximaal 25 MB).",
+    tooBigFile: "Dat bestand is te groot (maximaal 200 MB).", badMedia: "Dat type kan zo niet worden verstuurd. Stuur het als bestand.",
+    play: "Afspelen", playFail: "Dit geluid kan niet worden afgespeeld.", pause: "Pauze", seek: "Positie", download: "Downloaden", recCancel: "Opname annuleren", recSend: "Spraakbericht versturen",
+    search: "Zoeken", searchPlaceholder: "Zoek in deze chat", searchHint: "Typ om berichten in deze chat te vinden.", noHits: "Geen berichten gevonden.",
+    fullscreen: "Volledig scherm", close: "Sluiten", forward: "Doorsturen", forwarded: "Doorgestuurd", forwardTo: "Doorsturen naar", forwardDone: "Doorgestuurd", forwardFailed: "Doorsturen naar sommige chats lukte niet.",
+    info: "Info", infoTitle: "Berichtinfo", delivered: "Afgeleverd", readBy: "Gelezen", notYet: "Nog niet", yes: "Ja", noOthers: "Niemand anders kan dit bericht zien.",
     emojiGroups: { recent: "Recent", smileys: "Smileys", people: "Mensen", nature: "Dieren en natuur", food: "Eten en drinken",
       activity: "Activiteiten en reizen", objects: "Voorwerpen", symbols: "Symbolen en vlaggen" },
   },
@@ -144,14 +164,28 @@ const EMOJI = [
   ["\u2764\uFE0F", "symbols", "❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 💯 ✅ ❌ ❓ ❗ ⚠️ 🚫 ➕ ➖ ✔️ 🆗 🆕 🔴 🟠 🟡 🟢 🔵 🟣 ⭕ 🏳️ 🏴 🇳🇱 🇹🇭 🇬🇧 🇺🇸 🇧🇪 🇩🇪 🇫🇷"],
 ];
 const GROUP = "g:house";
+const CHUNK_ABOVE = 32 * 1024 * 1024;   // step 563: files above this go up in parts of CHUNK_SIZE (below the 100 MB a tunnel allows)
+const CHUNK_SIZE = 8 * 1024 * 1024;
 const RECENT_KEY = "household_chat_recent_emoji";
 const PAGE_HINT = 120; // px from the bottom that still counts as "at the bottom"
 const ICONS = {
   send: "M2,21L23,12L2,3V10L17,12L2,14V21Z",
+  mic: "M12,2A3,3 0 0,1 15,5V11A3,3 0 0,1 12,14A3,3 0 0,1 9,11V5A3,3 0 0,1 12,2M19,11C19,14.53 16.39,17.44 13,17.93V21H11V17.93C7.61,17.44 5,14.53 5,11H7A5,5 0 0,0 12,16A5,5 0 0,0 17,11H19Z",
+  play: "M8,5.14V19.14L19,12.14L8,5.14Z",
+  pause: "M14,19H18V5H14M6,19H10V5H6V19Z",
+  trash: "M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z",
+  file: "M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z",
+  download: "M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z",
+  video: "M17,10.5V7A1,1 0 0,0 16,6H4A1,1 0 0,0 3,7V17A1,1 0 0,0 4,18H16A1,1 0 0,0 17,17V13.5L21,17.5V6.5L17,10.5Z",
+  image: "M8.5,13.5L11,16.5L14.5,12L19,18H5M21,19V5A2,2 0 0,0 19,3H5A2,2 0 0,0 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19Z",
   attach: "M16.5,6V17.5A4,4 0 0,1 12.5,21.5A4,4 0 0,1 8.5,17.5V5A2.5,2.5 0 0,1 11,2.5A2.5,2.5 0 0,1 13.5,5V15.5A1,1 0 0,1 12.5,16.5A1,1 0 0,1 11.5,15.5V6H10V15.5A2.5,2.5 0 0,0 12.5,18A2.5,2.5 0 0,0 15,15.5V5A4,4 0 0,0 11,1A4,4 0 0,0 7,5V17.5A5.5,5.5 0 0,0 12.5,23A5.5,5.5 0 0,0 18,17.5V6H16.5Z",
   back: "M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z",
   dots: "M12,16A2,2 0 0,1 14,18A2,2 0 0,1 12,20A2,2 0 0,1 10,18A2,2 0 0,1 12,16M12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8A2,2 0 0,1 10,6A2,2 0 0,1 12,4Z",
   home: "M10,20V14H14V20H19V12H22L12,3L2,12H5V20H10Z",
+  fullscreen: "M5,5H10V7H7V10H5V5M14,5H19V10H17V7H14V5M17,14H19V19H14V17H17V14M10,17V19H5V14H7V17H10Z",
+  search: "M9.5,3A6.5,6.5 0 0,1 16,9.5C16,11.11 15.41,12.59 14.44,13.73L14.71,14H15.5L20.5,19L19,20.5L14,15.5V14.71L13.73,14.44C12.59,15.41 11.11,16 9.5,16A6.5,6.5 0 0,1 3,9.5A6.5,6.5 0 0,1 9.5,3M9.5,5C7,5 5,7 5,9.5C5,12 7,14 9.5,14C12,14 14,12 14,9.5C14,7 12,5 9.5,5Z",
+  close: "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
+  fwd: "M14,8V4L22,12L14,20V16C8,16 4,18 1,22C2,15 6,9 14,8Z",
   bell: "M21,19V20H3V19L5,17V11C5,7.9 7.03,5.17 10,4.29C10,4.19 10,4.1 10,4A2,2 0 0,1 12,2A2,2 0 0,1 14,4C14,4.1 14,4.19 14,4.29C16.97,5.17 19,7.9 19,11V17L21,19M14,21A2,2 0 0,1 12,23A2,2 0 0,1 10,21",
   muted: "M20.84,22.73L18.11,20H3V19L5,17V11C5,9.86 5.29,8.73 5.83,7.72L1.11,3L2.39,1.73L22.11,21.46L20.84,22.73M19,15.8V11C19,7.9 16.97,5.17 14,4.29C14,4.19 14,4.1 14,4A2,2 0 0,0 12,2A2,2 0 0,0 10,4C10,4.1 10,4.19 10,4.29C9.39,4.47 8.8,4.74 8.26,5.09L19,15.8M12,23A2,2 0 0,0 14,21H10A2,2 0 0,0 12,23Z",
   check: "M9,20.42L2.79,14.21L5.62,11.38L9,14.77L18.88,4.88L21.71,7.71L9,20.42Z",
@@ -192,10 +226,11 @@ header .who .title { flex:none; font-size:16px; }
 .iconbtn svg { width:24px; height:24px; fill:currentColor; }
 .pad { width:12px; }
 .rows { flex:1; overflow-y:auto; }
-.row { display:flex; gap:12px; align-items:center; padding:10px 14px; cursor:pointer; border-bottom:1px solid var(--divider-color); }
+.row { display:flex; gap:14px; align-items:center; padding:10px 14px; min-height:72px; cursor:pointer; position:relative; }
+.row::after { content:""; position:absolute; left:77px; right:0; bottom:0; border-bottom:1px solid var(--divider-color); }   /* step 562: the divider starts at the name, as in WhatsApp */
 .row:hover { background:var(--secondary-background-color); }
 .row.sel { background:var(--secondary-background-color); }
-.avatar { width:46px; height:46px; border-radius:50%; flex-shrink:0; display:flex; align-items:center; justify-content:center;
+.avatar { width:49px; height:49px; border-radius:50%; flex-shrink:0; display:flex; align-items:center; justify-content:center;
   color:#fff; font-weight:500; font-size:18px; overflow:hidden; background:#888; }
 header .avatar { width:38px; height:38px; font-size:15px; }
 .avatar img { width:100%; height:100%; object-fit:cover; }
@@ -227,11 +262,27 @@ header .av .dot { width:11px; height:11px; border-color:var(--app-header-backgro
 .m { display:flex; margin:1px 0; position:relative; }
 .m.first { margin-top:8px; }
 .m.mine { justify-content:flex-end; }
-.bubble { max-width:min(78%, 560px); padding:6px 8px 7px 9px; border-radius:8px; background:var(--theirs);
+.bubble { max-width:min(80%, 560px); padding:6px 8px 7px 9px; border-radius:7.5px; background:var(--theirs);
   box-shadow:0 1px .5px rgba(0,0,0,.13); position:relative; overflow-wrap:anywhere; }
 .m.mine .bubble { background:var(--mine); }
 .m.first:not(.mine) .bubble { border-top-left-radius:0; }
 .m.first.mine .bubble { border-top-right-radius:0; }
+/* step 562: the little tail on the first bubble of a run, as in WhatsApp (the tail takes the bubble's own colour) */
+.m.first .bubble::after { content:""; position:absolute; top:0; width:8px; height:13px; background:inherit; }
+.m.first:not(.mine) .bubble::after { left:-8px; clip-path:polygon(100% 0, 0 0, 100% 100%); }
+.m.first.mine .bubble::after { right:-8px; clip-path:polygon(0 0, 100% 0, 0 100%); }
+/* a picture without text: the time and ticks sit on the picture */
+.bubble.photoonly { padding:3px; }
+.bubble.photoonly .photo { border-radius:5px; }
+.bubble.photoonly .meta { position:absolute; right:8px; bottom:7px; float:none; margin:0; top:auto; padding:1px 6px; border-radius:10px;
+  background:rgba(0,0,0,.45); color:#fff; }
+.bubble.photoonly .meta .ticks svg { fill:#fff; }
+.bubble.photoonly .meta .ticks.read svg { fill:var(--tick-read); }
+/* a voice message: the time sits right under the player, close to it */
+.bubble .voice + .meta { float:none; justify-content:flex-end; margin:-8px 0 -3px; top:0; }
+.event.missed { color:var(--error-color, #db4437); }
+.event.callline { border-radius:999px; padding:5px 14px; box-shadow:0 1px .5px rgba(0,0,0,.13); }   /* step 563: a centred pill, as in WhatsApp */
+.event { max-width:90%; text-align:center; }
 .sender { font-size:12.8px; font-weight:500; margin-bottom:2px; }
 .text { white-space:pre-wrap; font-size:14.5px; line-height:19px; }
 .text a { color:var(--primary-color); }
@@ -245,6 +296,39 @@ header .av .dot { width:11px; height:11px; border-color:var(--app-header-backgro
 .ticks.failed svg { fill:var(--error-color, #db4437); }
 .photo { display:block; max-width:100%; width:300px; max-height:340px; object-fit:cover; border-radius:6px; cursor:zoom-in;
   background:rgba(127,127,127,.2); min-height:120px; }
+.vid { display:block; max-width:100%; width:300px; max-height:340px; border-radius:6px; background:#000; cursor:pointer; }
+/* step 563: the video player, in the chat look; the bar sits on the bottom of the picture */
+.vidbox { position:relative; width:300px; max-width:100%; border-radius:6px; overflow:hidden; background:#000; }
+.vidbox .vid { width:100%; border-radius:0; }
+.vidbar { position:absolute; left:0; right:0; bottom:0; display:flex; align-items:center; gap:2px; padding:2px 4px;
+  background:linear-gradient(transparent, rgba(0,0,0,.65)); color:#fff; }
+.vidbar .iconbtn { color:#fff; flex:0 0 auto; }
+.vidbar .vidseek { flex:1; min-width:0; margin:0; height:24px; accent-color:var(--accent); cursor:pointer; }
+.vidbar .vidtime { flex:0 0 auto; min-width:34px; text-align:right; font-size:12px; font-variant-numeric:tabular-nums; }
+.vidbox:fullscreen { width:100%; border-radius:0; }
+.vidbox:fullscreen .vid { width:100%; max-width:none; max-height:100%; height:100%; object-fit:contain; }
+@media (max-width:480px) { .vidbox { width:min(300px, 72vw); } }
+.voice { display:flex; align-items:center; gap:4px; width:min(260px, 62vw); }
+.voice .voiceplay { flex:0 0 auto; color:var(--accent); }
+.voice .voiceseek { flex:1; min-width:0; margin:0; height:24px; accent-color:var(--accent); cursor:pointer; }
+.voice .voicetime { flex:0 0 auto; min-width:36px; text-align:right; font-size:12px; color:var(--secondary-text-color); font-variant-numeric:tabular-nums; }
+.filebox { display:flex; align-items:center; gap:8px; width:min(280px, 66vw); }
+.filebox .fileicon svg { width:32px; height:32px; fill:var(--secondary-text-color); display:block; }
+.filebox .fileinfo { flex:1; min-width:0; }
+.filebox .filename { font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.filebox .filesize { font-size:12px; color:var(--secondary-text-color); }
+.filebox .filedl { flex:0 0 auto; width:40px; height:40px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+  color:var(--accent); }
+.filebox .filedl:hover { background:rgba(127,127,127,.18); }
+.filebox .filedl svg { width:24px; height:24px; fill:currentColor; }
+.recbar { flex:1; min-width:0; display:flex; align-items:center; gap:8px; height:44px; padding:0 14px 0 4px; border-radius:24px;
+  background:var(--secondary-background-color); }
+.recbar .recdot { flex:0 0 auto; width:10px; height:10px; border-radius:50%; background:var(--error-color, #db4437); animation:recblink 1s infinite; }
+.micbtn { touch-action:none; user-select:none; -webkit-user-select:none; }
+.micbtn.live { background:var(--error-color, #db4437); }
+.recbar .rectime { font-variant-numeric:tabular-nums; }
+.recbar .recname { flex:1; min-width:0; color:var(--secondary-text-color); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+@keyframes recblink { 50% { opacity:.25; } }
 .more { position:absolute; top:2px; right:2px; width:24px; height:24px; border:none; border-radius:50%; cursor:pointer;
   background:inherit; color:var(--secondary-text-color); display:none; padding:0; }
 .more svg { width:20px; height:20px; fill:currentColor; }
@@ -291,9 +375,9 @@ header .av .dot { width:11px; height:11px; border-color:var(--app-header-backgro
   padding:4px 8px; margin:0 0 4px; font-size:13px; cursor:pointer; overflow:hidden; }
 .quote .qn { font-weight:500; color:var(--qc, var(--accent)); font-size:12.5px; }
 .quote .qt { color:var(--secondary-text-color); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.reacts { display:flex; gap:4px; flex-wrap:wrap; margin:-4px 8px 4px; position:relative; z-index:1; }
+.reacts { display:flex; gap:4px; flex-wrap:wrap; margin:-9px 10px 4px; position:relative; z-index:1; }
 .m.mine .reacts { justify-content:flex-end; }
-.react { background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:12px; padding:1px 7px;
+.react { background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:12px; padding:1px 7px; box-shadow:0 1px 2px rgba(0,0,0,.2);
   font-size:13px; cursor:pointer; color:var(--primary-text-color); font-family:inherit; }
 .react.minec { border-color:var(--accent); }
 .m { flex-wrap:wrap; }
@@ -326,9 +410,46 @@ header .av .dot { width:11px; height:11px; border-color:var(--app-header-backgro
 @keyframes shake { 10%,90% { transform:translateX(-2px); } 20%,80% { transform:translateX(4px); }
   30%,50%,70% { transform:translateX(-8px); } 40%,60% { transform:translateX(8px); } }
 .shake { animation:shake .7s cubic-bezier(.36,.07,.19,.97) 2; }
+/* step 561: search in a chat, forward chooser, message info */
+.searchpanel { position:absolute; left:0; right:0; top:56px; bottom:0; z-index:4; display:flex; flex-direction:column;
+  background:var(--card-background-color); }
+.searchbar { display:flex; align-items:center; gap:4px; padding:6px 8px; border-bottom:1px solid var(--divider-color); flex-shrink:0; }
+.searchbar input { flex:1; min-width:0; border:none; outline:none; font:inherit; font-size:15px; padding:10px 6px; background:transparent;
+  color:var(--primary-text-color); }
+.searchbar .iconbtn { color:var(--secondary-text-color); }
+.hits { flex:1; overflow-y:auto; }
+.hits .hint { padding:24px; text-align:center; color:var(--secondary-text-color); font-size:14px; }
+.hit { padding:10px 14px; border-bottom:1px solid var(--divider-color); cursor:pointer; }
+.hit:hover { background:var(--secondary-background-color); }
+.hit .ht { display:flex; justify-content:space-between; gap:8px; font-size:12.5px; color:var(--secondary-text-color); }
+.hit .ht b { font-weight:500; color:var(--primary-text-color); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.hit .hs { font-size:14.5px; margin-top:2px; overflow:hidden; text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word; }
+.hit mark { background:rgba(255,213,0,.45); color:inherit; border-radius:2px; }
+.fwd { display:flex; align-items:center; gap:4px; font-size:12.5px; font-style:italic; color:var(--secondary-text-color); margin:0 0 3px; }
+.fwd svg { width:14px; height:14px; fill:currentColor; }
+.dialog .box.pick { width:min(360px, 100%); max-height:80%; display:flex; flex-direction:column; box-sizing:border-box; }
+.pickhead { font-weight:500; margin-bottom:8px; }
+.pickrows { overflow-y:auto; margin:0 -8px; }
+.pickrow { display:flex; align-items:center; gap:12px; padding:8px; cursor:pointer; min-height:44px; }
+.pickrow:hover { background:var(--secondary-background-color); }
+.pickrow .pt { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pickrow input { width:20px; height:20px; accent-color:var(--accent); flex-shrink:0; }
+.dialog .btns button:disabled { opacity:.4; cursor:default; }
+.dialog .box.ai { width:min(420px, 100%); max-width:420px; max-height:86%; display:flex; flex-direction:column; box-sizing:border-box; }
+.aihint { font-size:13px; color:var(--secondary-text-color); margin:0 0 8px; }
+.airows { overflow-y:auto; margin:0 -4px; padding:0 4px; }
+.airow { display:flex; align-items:center; gap:10px; padding:6px 0; flex-wrap:wrap; }
+.airow .an { flex:1 1 120px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.airow select { flex:1 1 160px; min-width:0; max-width:100%; min-height:36px; font:inherit; color:var(--primary-text-color);
+  background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:6px; padding:4px 6px; }
+@media (max-width:480px) { .airow .an { flex-basis:100%; } .airow select { flex-basis:100%; min-height:44px; } }
+.infoline { display:flex; justify-content:space-between; gap:12px; padding:3px 0; font-size:14px; }
+.infoline span:last-child { color:var(--secondary-text-color); text-align:right; }
+.infowho { font-weight:500; margin-top:10px; }
 /* jh-r22-motion (step 164, review round 22 #8): with reduced motion a nudge and a found message give a still cue, no movement */
 @media (prefers-reduced-motion: reduce) {
   .shake, .flash .bubble { animation:none; }
+  .recbar .recdot { animation:none; }
   .shake { outline:3px solid var(--accent); outline-offset:-3px; }
   .flash .bubble { box-shadow:0 0 0 3px var(--accent); }
 }
@@ -445,6 +566,7 @@ class HouseholdChatPanel extends HTMLElement {
     for (const ev of ["pointerdown", "keydown", "touchstart", "wheel"]) window.removeEventListener(ev, this._onTouch);
     window.removeEventListener("focus", this._onTouch);
     window.removeEventListener("blur", this._onVisible);
+    this._callHangUp();   // jh-calls-559: leaving the page ends its call
     this._stop();
   }
 
@@ -499,6 +621,7 @@ class HouseholdChatPanel extends HTMLElement {
     }
     this._me = data.me;
     this._hideOnline = !!data.hide_online;
+    this._admin = !!data.admin;   // step 573: the AI contacts settings are for admins
     this._jarvis = data.jarvis || null;
     this._reactions = data.reactions || ["\u{1F44D}", "\u2764\uFE0F", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"];
     this._groupTitle = data.group_title;
@@ -517,6 +640,7 @@ class HouseholdChatPanel extends HTMLElement {
     else this._renderConv();
     this._layout();
     this._loadTicks();
+    this._callResume();   // jh-calls-559: a call that is ringing for this login
   }
 
   async _loadTicks() {
@@ -534,6 +658,7 @@ class HouseholdChatPanel extends HTMLElement {
 
   // ---------- events from the server
   _event(ev) {
+    if (ev.type === "call") { this._callEvent(ev); return; }   // jh-calls-559
     const conv = this._convs.get(ev.conv);
     if (ev.type === "message") {
       const m = ev.message;
@@ -792,7 +917,7 @@ class HouseholdChatPanel extends HTMLElement {
     if (!m) return "";
     if (m.kind === "nudge") return m.sender === this._me ? this.t.youNudged : this.t.nudged(this._name(m.sender));
     if (m.deleted) return m.sender === this._me ? this.t.youDeleted : this.t.deleted;
-    let text = m.photo ? "\u{1F4F7} " + (m.text || this.t.photo) : m.text;
+    let text = m.attach ? this._attachLabel(m.attach.kind, m.attach.name) : m.photo ? "\u{1F4F7} " + (m.text || this.t.photo) : m.text;
     if (conv.kind === "group" && m.sender !== this._me) text = this._name(m.sender) + ": " + text;
     return text;
   }
@@ -932,6 +1057,7 @@ class HouseholdChatPanel extends HTMLElement {
       this._input = null;
       return;
     }
+    if (this._rec) this._recCancel();   // step 558: a recording does not follow into another chat
     const comp = el("div", "composer");
     const attach = iconBtn(ICONS.attach, this.t.attach);
     const file = el("input");
@@ -939,8 +1065,23 @@ class HouseholdChatPanel extends HTMLElement {
     file.accept = "image/*";
     file.multiple = !/; wv\)|Home ?Assistant\//i.test(navigator.userAgent);   // jh-chat-pics-app: one at a time in an Android app
     file.hidden = true;
-    attach.addEventListener("click", () => file.click());
+    const vidIn = el("input");   // step 558: a video, and any other file
+    vidIn.type = "file";
+    vidIn.accept = "video/*";
+    vidIn.hidden = true;
+    const anyIn = el("input");
+    anyIn.type = "file";
+    anyIn.hidden = true;
+    attach.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const r = attach.getBoundingClientRect();
+      const host = this._conv.getBoundingClientRect();
+      this._menu([[this.t.attachPhoto, () => file.click()], [this.t.attachVideo, () => vidIn.click()],
+        [this.t.attachFile, () => anyIn.click()]], r.right - host.left - 200, r.top - host.top - 3 * 44 - 20);
+    });
     file.addEventListener("change", () => { this._addPics(file.files).then(() => { file.value = ""; }); });
+    vidIn.addEventListener("change", () => { const f = vidIn.files && vidIn.files[0]; vidIn.value = ""; if (f) this._sendMedia(this._open, f, "video", { name: f.name }); });
+    anyIn.addEventListener("change", () => { const f = anyIn.files && anyIn.files[0]; anyIn.value = ""; if (f) this._sendMedia(this._open, f, "file", { name: f.name }); });
     const nudge = el("button", "iconbtn nudgebtn", "\u{1F44B}");
     nudge.type = "button";
     nudge.title = this.t.nudge;
@@ -950,7 +1091,7 @@ class HouseholdChatPanel extends HTMLElement {
     this._input.rows = 1;
     this._input.placeholder = this.t.type;
     this._input.value = (this._drafts && this._drafts[conv.id]) || "";
-    this._input.addEventListener("input", () => { this._grow(); this._typed(); });
+    this._input.addEventListener("input", () => { this._grow(); this._typed(); });   // _grow also swaps the microphone and send buttons
     this._input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !this._narrow && !e.isComposing) { e.preventDefault(); this._sendText(); }
     });
@@ -960,6 +1101,24 @@ class HouseholdChatPanel extends HTMLElement {
     });
     const send = iconBtn(ICONS.send, this.t.send, "sendbtn");
     send.addEventListener("click", () => this._sendText());
+    const mic = iconBtn(ICONS.mic, this.t.voiceMsg, "sendbtn micbtn");   // step 558: shown while the text box is empty
+    this._sendBtn = send;
+    this._micBtn = mic;
+    mic.addEventListener("pointerdown", (e) => this._micDown(e));
+    mic.addEventListener("pointermove", (e) => this._micMove(e));
+    mic.addEventListener("pointerup", () => this._micUp());
+    mic.addEventListener("pointercancel", () => { if (this._rec && !this._rec.locked) this._recCancel(); });
+    mic.addEventListener("contextmenu", (e) => e.preventDefault());
+    const recbar = el("div", "recbar");
+    recbar.hidden = true;
+    this._recBar = recbar;
+    const recx = iconBtn(ICONS.trash, this.t.recCancel, "recCancel");
+    recx.addEventListener("click", () => this._recCancel());
+    this._recTime = el("span", "rectime", "0:00");
+    recbar.appendChild(recx);
+    recbar.appendChild(el("span", "recdot"));
+    recbar.appendChild(this._recTime);
+    recbar.appendChild(el("span", "recname", this.t.recording));
     const smile = iconBtn(ICONS.smile, this.t.emoji, "smilebtn");
     this._smileBtn = smile;
     smile.addEventListener("click", (e) => { e.stopPropagation(); this._toggleEmojis(); });
@@ -970,8 +1129,13 @@ class HouseholdChatPanel extends HTMLElement {
     if (conv.kind !== "jarvis") pill.appendChild(nudge);
     pill.appendChild(attach);
     pill.appendChild(file);
+    pill.appendChild(vidIn);
+    pill.appendChild(anyIn);
+    this._pill = pill;
     comp.appendChild(pill);
+    comp.appendChild(recbar);
     comp.appendChild(send);
+    comp.appendChild(mic);
     this._bar = el("div", "bar");
     this._bar.hidden = true;
     box.appendChild(this._bar);
@@ -1013,10 +1177,15 @@ class HouseholdChatPanel extends HTMLElement {
     else if (conv.kind === "group") sub = [...this._people.values()].map((p) => (p.id === this._me ? this.t.you : p.name))
       .concat(this._jarvis && !(this._jarvis.user && this._people.has(this._jarvis.user)) ? [this._jarvis.name || "JARVIS"] : []).join(", ");   // jh-identity-187
     else if (conv.kind === "jarvis") sub = this.t.online;
+    else if ((this._people.get(conv.with) || {}).ai) sub = this.t.online;   // step 573: an AI contact is always there
     else sub = this._seen(this._people.get(conv.with));
     if (conv.muted) sub = (sub ? sub + " · " : "") + this.t.muted;
     if (sub) who.appendChild(el("div", "sub", sub));
     h.appendChild(who);
+    this._callButtons(h, conv);   // jh-calls-559: phone and camera in a direct chat
+    const find = iconBtn(ICONS.search, this.t.search);   // step 561
+    find.addEventListener("click", () => this._openSearch());
+    h.appendChild(find);
     const menu = iconBtn(ICONS.dots, this.t.menu);
     menu.addEventListener("click", (e) => {
       const rect = menu.getBoundingClientRect();
@@ -1028,6 +1197,7 @@ class HouseholdChatPanel extends HTMLElement {
           await this._hass.callWS({ type: "household_chat/settings", hide_online: !this._hideOnline });
           this._hideOnline = !this._hideOnline;
         }],
+        ...(this._admin ? [[this.t.aiTitle, () => this._openAi()]] : []),   // step 573
       ], rect.right - host.left - 230, rect.bottom - host.top);
       e.stopPropagation();
     });
@@ -1073,6 +1243,7 @@ class HouseholdChatPanel extends HTMLElement {
         prev = null;
         continue;
       }
+      if (m.kind === "call") { box.appendChild(this._callLine(m)); prev = null; continue; }   // jh-calls-559
       const mine = m.sender === this._me;
       const first = !prev || prev.sender !== m.sender || m.ts - prev.ts > 600;
       const row = el("div", "m" + (mine ? " mine" : "") + (first ? " first" : "") + (m.failed ? " failed" : ""));
@@ -1086,11 +1257,15 @@ class HouseholdChatPanel extends HTMLElement {
       if (m.deleted) {
         b.appendChild(el("span", "text gone", mine ? this.t.youDeleted : this.t.deleted));
       } else {
+        if (m.fwd) { const f = el("div", "fwd"); f.appendChild(svg(ICONS.fwd)); f.appendChild(document.createTextNode(this.t.forwarded)); b.appendChild(f); }   // step 561
         if (m.reply) b.appendChild(this._quote(m.reply, true));
         if (m.photo || m.localPhoto) b.appendChild(this._photo(m));
+        const att = m.attach || m.localAttach;   // step 558
+        if (att) b.appendChild(att.kind === "voice" ? this._voiceBubble(m, att) : att.kind === "video" ? this._videoBubble(m, att) : this._fileBubble(m, att));
         if (m.text) b.appendChild(this._linkify(m.text));
       }
       const meta = el("span", "meta");
+      if ((m.photo || m.localPhoto) && !m.text && !m.reply && !m.fwd && !m.deleted) b.classList.add("photoonly");   // step 562: the time sits on the picture
       if (m.edited && !m.deleted) meta.appendChild(el("span", "edited", this.t.edited));
       meta.appendChild(el("span", "", this._time(m.ts)));
       if (mine && !m.deleted) meta.appendChild(this._ticks(this._tickState(id, m)));
@@ -1231,7 +1406,16 @@ class HouseholdChatPanel extends HTMLElement {
     this._hass.callWS({ type: "household_chat/read", conv: id, up_to: top }).catch(() => {});
   }
 
+  _toggleSend() {   // step 558: a microphone while there is nothing to send, the send button otherwise (as in WhatsApp)
+    if (!this._sendBtn || !this._micBtn) return;
+    const canRecord = !!(window.MediaRecorder && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    const has = !!(this._input && this._input.value.trim()) || !!(this._pics && (this._pics[this._open] || []).length) || !!this._editing || !canRecord;
+    this._sendBtn.hidden = has ? !!this._rec : true;
+    this._micBtn.hidden = has && !this._rec;
+  }
+
   _grow() {
+    this._toggleSend();
     // grows line by line up to about 6 lines (like WhatsApp); only then it scrolls, so nothing jumps while typing
     const t = this._input;
     if (!t) return;
@@ -1337,14 +1521,15 @@ class HouseholdChatPanel extends HTMLElement {
   }
 
   _snippet(m) {
-    return { id: m.id, sender: m.sender, text: (m.text || "").slice(0, 160), photo: !!m.photo, deleted: !!m.deleted, kind: m.kind };
+    return { id: m.id, sender: m.sender, text: (m.text || "").slice(0, 160), photo: !!m.photo, deleted: !!m.deleted, kind: m.kind,
+      attach: m.attach ? m.attach.kind : null, name: m.attach ? m.attach.name : "" };
   }
 
   _quote(r, clickable) {
     const q = el("div", "quote");
     q.style.setProperty("--qc", r.sender === this._me ? "var(--accent)" : `hsl(${hue(r.sender)},55%,${this.hasAttribute("dark") ? 65 : 38}%)`);
     q.appendChild(el("div", "qn", r.unavailable ? "" : this._name(r.sender)));
-    q.appendChild(el("div", "qt", r.unavailable ? "\u2026" : r.deleted ? this.t.deleted : r.photo ? "\u{1F4F7} " + (r.text || this.t.photo) : r.text));
+    q.appendChild(el("div", "qt", r.unavailable ? "\u2026" : r.deleted ? this.t.deleted : r.attach ? this._attachLabel(r.attach, r.name) : r.photo ? "\u{1F4F7} " + (r.text || this.t.photo) : r.text));
     if (clickable) q.addEventListener("click", (e) => { e.stopPropagation(); this._jumpTo(r.id); });
     return q;
   }
@@ -1356,6 +1541,170 @@ class HouseholdChatPanel extends HTMLElement {
     row.classList.remove("flash");
     void row.offsetWidth;
     row.classList.add("flash");
+  }
+
+  // ---------- step 561: search in a chat
+  _openSearch() {
+    if (!this._open || !this._conv || this._conv.querySelector(".searchpanel")) return;
+    const id = this._open;
+    const panel = el("div", "searchpanel");
+    const bar = el("div", "searchbar");
+    const input = el("input");
+    input.type = "search";
+    input.maxLength = 100;
+    input.placeholder = this.t.searchPlaceholder;
+    input.setAttribute("aria-label", this.t.search);
+    const close = iconBtn(ICONS.close, this.t.close);
+    close.addEventListener("click", () => panel.remove());
+    bar.appendChild(input);
+    bar.appendChild(close);
+    const list = el("div", "hits");
+    list.appendChild(el("div", "hint", this.t.searchHint));
+    panel.appendChild(bar);
+    panel.appendChild(list);
+    this._conv.appendChild(panel);
+    let timer = null, seq = 0;
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      const q = input.value.trim();
+      const mine = ++seq;
+      if (!q) { list.textContent = ""; list.appendChild(el("div", "hint", this.t.searchHint)); return; }
+      timer = setTimeout(async () => {
+        try {
+          const res = await this._hass.callWS({ type: "household_chat/search", conv: id, query: q });
+          if (mine !== seq || !panel.isConnected) return;
+          this._renderHits(list, res.hits || [], q, () => panel.remove(), id);
+        } catch (err) {
+          if (mine === seq) this._toast(String((err && err.message) || err));
+        }
+      }, 300);
+    });
+    input.focus();
+  }
+
+  _renderHits(list, hits, q, done, convId) {
+    list.textContent = "";
+    if (!hits.length) { list.appendChild(el("div", "hint", this.t.noHits)); return; }
+    for (const h of hits) {
+      const row = el("div", "hit");
+      row.tabIndex = 0;
+      const top = el("div", "ht");
+      top.appendChild(el("b", "", this._name(h.sender)));
+      top.appendChild(el("span", "", this.t.at(this._dayLabel(h.ts), this._time(h.ts))));
+      row.appendChild(top);
+      const text = h.text || (h.attach ? this._attachLabel(h.attach, h.name) : h.photo ? "\u{1F4F7} " + this.t.photo : "");
+      const snip = el("div", "hs");
+      const low = text.toLowerCase(), at = low.indexOf(q.toLowerCase());
+      if (at < 0) snip.textContent = h.attach ? this._attachLabel(h.attach, h.name) : text;
+      else {
+        snip.appendChild(document.createTextNode(text.slice(0, at)));
+        snip.appendChild(el("mark", "", text.slice(at, at + q.length)));
+        snip.appendChild(document.createTextNode(text.slice(at + q.length)));
+      }
+      row.appendChild(snip);
+      const go = () => { done(); this._goTo(convId, h.id); };
+      row.addEventListener("click", go);
+      row.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+      list.appendChild(row);
+    }
+  }
+
+  // loads older history until the message is in the list, then scrolls to it and highlights it
+  async _goTo(convId, mid) {
+    if (this._open !== convId) return;
+    let guard = 0;
+    this._loadingOlder = true;
+    try {
+      while (this._open === convId && guard++ < 80) {
+        const list = this._msgs.get(convId) || [];
+        if (!list.length || list.some((x) => x.id === mid) || !this._more.get(convId)) break;
+        const res = await this._hass.callWS({ type: "household_chat/history", conv: convId, before: list[0].id });
+        this._msgs.set(convId, [...res.messages, ...(this._msgs.get(convId) || [])]);
+        this._more.set(convId, res.has_more);
+      }
+    } catch (err) {
+      this._toast(String((err && err.message) || err));
+    } finally {
+      this._loadingOlder = false;
+    }
+    if (this._open !== convId) return;
+    this._renderMessages("keep");
+    this._jumpTo(mid);
+  }
+
+  // ---------- step 561: forward a message to other chats
+  _forwardPick(m) {
+    const d = el("div", "dialog");
+    const box = el("div", "box pick");
+    box.appendChild(el("div", "pickhead", this.t.forwardTo));
+    const rows = el("div", "pickrows");
+    const chosen = new Set();
+    const yes = el("button", "", this.t.send);
+    yes.type = "button";
+    yes.disabled = true;
+    for (const c of this._convs.values()) {
+      if (!(c.kind === "group" || (c.kind === "direct" && this._people.has(c.with)))) continue;
+      const r = el("label", "pickrow");
+      const cb = el("input");
+      cb.type = "checkbox";
+      cb.addEventListener("change", () => { if (cb.checked) chosen.add(c.id); else chosen.delete(c.id); yes.disabled = !chosen.size; });
+      r.appendChild(cb);
+      r.appendChild(this._avatar(c));
+      r.appendChild(el("span", "pt", this._title(c)));
+      rows.appendChild(r);
+    }
+    box.appendChild(rows);
+    const btns = el("div", "btns");
+    const no = el("button", "", this.t.cancel);
+    no.type = "button";
+    no.addEventListener("click", () => d.remove());
+    yes.addEventListener("click", async () => {
+      yes.disabled = true;
+      try {
+        const res = await this._hass.callWS({ type: "household_chat/forward", message_id: m.id, targets: [...chosen] });
+        d.remove();
+        this._toast((res.failed || []).length ? this.t.forwardFailed : this.t.forwardDone);
+      } catch (err) {
+        yes.disabled = false;
+        this._toast(String((err && err.message) || err));
+      }
+    });
+    btns.appendChild(no);
+    btns.appendChild(yes);
+    box.appendChild(btns);
+    d.appendChild(box);
+    this._conv.appendChild(d);
+  }
+
+  // ---------- step 561: who got and read my message, and when
+  async _info(m) {
+    const res = await this._hass.callWS({ type: "household_chat/info", message_id: m.id });
+    const d = el("div", "dialog");
+    const box = el("div", "box pick");
+    box.appendChild(el("div", "pickhead", this.t.infoTitle));
+    const body = el("div", "pickrows");
+    const when = (on, ts) => (ts ? this.t.at(this._dayLabel(ts), this._time(ts)) : on ? this.t.yes : this.t.notYet);
+    if (!(res.members || []).length) body.appendChild(el("div", "infoline", this.t.noOthers));
+    for (const u of res.members || []) {
+      body.appendChild(el("div", "infowho", this._name(u.user)));
+      const a = el("div", "infoline");
+      a.appendChild(el("span", "", this.t.delivered));
+      a.appendChild(el("span", "", when(u.delivered, u.delivered_ts)));
+      const b = el("div", "infoline");
+      b.appendChild(el("span", "", this.t.readBy));
+      b.appendChild(el("span", "", when(u.read, u.read_ts)));
+      body.appendChild(a);
+      body.appendChild(b);
+    }
+    box.appendChild(body);
+    const btns = el("div", "btns");
+    const ok = el("button", "", this.t.close);
+    ok.type = "button";
+    ok.addEventListener("click", () => d.remove());
+    btns.appendChild(ok);
+    box.appendChild(btns);
+    d.appendChild(box);
+    this._conv.appendChild(d);
   }
 
   _renderBar() {
@@ -1423,6 +1772,8 @@ class HouseholdChatPanel extends HTMLElement {
       }
       if (mine) items.push([this.t.del, () => this._confirm(this.t.delAsk, () => this._hass.callWS({ type: "household_chat/delete", message_id: m.id }))]);
     }
+    if (!m.deleted && m.kind === "text" && (m.text || m.photo || m.attach)) items.push([this.t.forward, () => this._forwardPick(m)]);   // step 561
+    if (!m.deleted && m.kind === "text" && mine && (this._convs.get(m.conv || this._open) || {}).kind !== "jarvis") items.push([this.t.info, () => this._info(m)]);
     items.push([this.t.delMe, () => this._hass.callWS({ type: "household_chat/hide", message_id: m.id })]);
     this._menu(items, x, y);
   }
@@ -1440,13 +1791,15 @@ class HouseholdChatPanel extends HTMLElement {
 
   async _deliver(job) {
     const local = { pending: true, conv: job.conv, sender: this._me, ts: Date.now() / 1000, kind: "text", text: job.text || "",
-      localPhoto: job.preview || null, reply: job.reply || null, job, key: Math.random() };
+      localPhoto: job.preview || null, localAttach: job.localAttach || null, reply: job.reply || null, job, key: Math.random() };
     this._pending.push(local);
     if (this._open === job.conv) this._renderMessages("bottom");
     try {
-      let photo = null;
-      if (job.blob) photo = await this._upload(job.conv, job.blob);
+      let photo = null, attach = null;
+      if (job.blob && job.kind) attach = await this._upload(job.conv, job.blob, job);   // step 558: voice message, video or file
+      else if (job.blob) photo = await this._upload(job.conv, job.blob);
       const msg = await this._hass.callWS({ type: "household_chat/send", conv: job.conv, text: job.text || "", ...(photo ? { photo } : {}),
+        ...(attach ? { attach } : {}),
         ...(job.reply_to ? { reply_to: job.reply_to } : {}) });
       this._pending = this._pending.filter((p) => p !== local);
       window.jhHaptic && window.jhHaptic("success");   // jh-haptic: the server has it
@@ -1459,7 +1812,8 @@ class HouseholdChatPanel extends HTMLElement {
       local.pending = false;
       local.failed = true;
       window.jhHaptic && window.jhHaptic("failure");   // jh-haptic
-      if (err && err.message === "too_large") this._toast(this.t.tooBig);
+      if (err && err.message === "too_large") this._toast(job.kind === "voice" ? this.t.tooBigVoice : job.kind ? this.t.tooBigFile : this.t.tooBig);
+      else if (err && err.message === "bad_type" && job.kind) this._toast(this.t.badMedia);
     }
     if (this._open === job.conv) this._renderMessages("bottom");
   }
@@ -1471,6 +1825,15 @@ class HouseholdChatPanel extends HTMLElement {
 
   // jh-chat-pics: pictures (button, paste, drag and drop) wait above the message box, as in WhatsApp: seen before they go, one by
   // one removable, sent with the message text as their caption. Kept per chat, so a picture never goes to another chat.
+  _dropFiles(files) {   // step 563: drag and drop takes what the attach button takes: pictures wait in the tray, the rest is sent
+    const all = [...(files || [])].filter(Boolean);
+    const pics = all.filter((f) => /^image\//.test(f.type));
+    const rest = all.filter((f) => !/^image\//.test(f.type));
+    if (pics.length) this._addPics(pics);
+    const conv = this._open;
+    for (const f of rest) this._sendMedia(conv, f, /^video\//.test(f.type) ? "video" : "file", { name: f.name });
+  }
+
   async _addPics(files) {
     if (!this._open || !this._input) return;
     const conv = this._open;
@@ -1491,6 +1854,7 @@ class HouseholdChatPanel extends HTMLElement {
   }
 
   _renderTray() {
+    this._toggleSend();
     const tray = this._tray;
     if (!tray) return;
     const conv = this._open;
@@ -1548,7 +1912,7 @@ class HouseholdChatPanel extends HTMLElement {
       if (!has(e)) return;
       e.preventDefault();   // never let the browser open the file instead of the page
       off();
-      this._addPics(e.dataTransfer.files);
+      this._dropFiles(e.dataTransfer.files);
     });
   }
 
@@ -1571,9 +1935,28 @@ class HouseholdChatPanel extends HTMLElement {
     return await new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("no blob"))), "image/jpeg", 0.85));
   }
 
-  async _upload(conv, blob) {
-    const path = `/api/household_chat/upload?conv=${encodeURIComponent(conv)}`;
-    const init = { method: "POST", body: blob, headers: { "Content-Type": blob.type || "image/jpeg" } };
+  async _upload(conv, blob, job) {
+    let path = `/api/household_chat/upload?conv=${encodeURIComponent(conv)}`;
+    if (job && job.kind) {
+      path += `&kind=${job.kind}&secs=${Math.round((job.secs || 0) * 10) / 10}`;
+      if (job.kind === "file") path += `&name=${encodeURIComponent((job.name || "").slice(0, 120))}`;
+    }
+    const type = blob.type || (job && job.kind ? "application/octet-stream" : "image/jpeg");
+    if (job && job.kind && blob.size > CHUNK_ABOVE) {   // step 563: a tunnel allows about 100 MB per request: big files go in parts
+      const parts = Math.ceil(blob.size / CHUNK_SIZE);
+      let upload = "";
+      for (let i = 0; i < parts; i++) {
+        const q = `${path}&part=${i}&parts=${parts}` + (upload ? `&upload=${upload}` : "");
+        const body = await this._post(q, blob.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE), type);
+        if (i === parts - 1) return body.id;
+        upload = body.upload;
+      }
+    }
+    return (await this._post(path, blob, type)).id;
+  }
+
+  async _post(path, body, type) {
+    const init = { method: "POST", body, headers: { "Content-Type": type } };
     let res;
     if (this._hass.fetchWithAuth) res = await this._hass.fetchWithAuth(path, init);
     else {
@@ -1581,8 +1964,282 @@ class HouseholdChatPanel extends HTMLElement {
       res = await fetch(path, init);
     }
     if (res.status === 413) throw new Error("too_large");
+    if (res.status === 415) throw new Error("bad_type");
     if (!res.ok) throw new Error("upload " + res.status);
-    return (await res.json()).id;
+    return await res.json();
+  }
+
+  // ---------- step 558: voice messages. Press and hold: sends on release (slide left to cancel); a short tap keeps recording
+  // until the button is pressed again (or the bin cancels it).
+  _micDown(e) {
+    e.preventDefault();
+    if (this._rec && this._rec.locked) { this._recStop(true); return; }
+    if (this._rec || !this._open) return;
+    try { this._micBtn.setPointerCapture(e.pointerId); } catch (err) { /* not supported */ }
+    this._micX = e.clientX;
+    this._recStart();
+  }
+
+  _micMove(e) {
+    if (this._rec && !this._rec.locked && this._micX !== undefined && e.clientX - this._micX < -80) this._recCancel();
+  }
+
+  _micUp() {
+    const rec = this._rec;
+    if (!rec || rec.locked) return;
+    rec.up = true;
+    if (!rec.started) return;   // still waiting for the microphone: stays recording once it starts
+    if (Date.now() - rec.started >= 700) this._recStop(true);
+    else this._recLock();
+  }
+
+  _recLock() {
+    this._rec.locked = true;
+    this._micBtn.textContent = "";
+    this._micBtn.appendChild(svg(ICONS.send));
+    this._micBtn.title = this.t.recSend;
+    this._micBtn.setAttribute("aria-label", this.t.recSend);
+  }
+
+  async _recStart() {
+    if (!window.MediaRecorder || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this._toast(this.t.micNone); return; }
+    const rec = (this._rec = { conv: this._open, up: false, locked: false, started: 0, chunks: [], send: false, mr: null, stream: null, timer: 0 });
+    this._toggleSend();
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (err) { if (this._rec === rec) this._recEnd(rec); this._toast(this.t.micDenied); return; }
+    if (this._rec !== rec) { stream.getTracks().forEach((t) => t.stop()); return; }   // cancelled while asking
+    rec.stream = stream;
+    const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"].find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || "";
+    try { rec.mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined); }
+    catch (err) { this._recEnd(rec); this._toast(this.t.micNone); return; }
+    rec.mr.ondataavailable = (ev) => { if (ev.data && ev.data.size) rec.chunks.push(ev.data); };
+    rec.mr.onstop = () => this._recDone(rec);
+    rec.mr.start(500);
+    rec.started = Date.now();
+    this._pill.hidden = true;
+    this._recBar.hidden = false;
+    this._micBtn.classList.add("live");
+    rec.timer = setInterval(() => {
+      const s = (Date.now() - rec.started) / 1000;
+      if (this._recTime) this._recTime.textContent = this._clock(s);
+      if (s >= 1800) this._recStop(true);   // half an hour at most
+    }, 250);
+    if (rec.up) this._recLock();   // released while the microphone was starting: counts as a tap
+  }
+
+  _recStop(send) {
+    const rec = this._rec;
+    if (!rec || rec.stopping) return;
+    rec.stopping = true;
+    rec.send = !!send;
+    if (rec.mr && rec.mr.state !== "inactive") {
+      rec.mr.stop();
+      if (!send) this._recEnd(rec);   // cancelled: the composer is back at once
+    } else this._recEnd(rec);
+  }
+
+  _recCancel() { this._recStop(false); }
+
+  _recEnd(rec) {   // microphone off, the composer back to normal
+    clearInterval(rec.timer);
+    if (rec.stream) rec.stream.getTracks().forEach((t) => t.stop());
+    if (this._rec === rec) this._rec = null;
+    if (this._pill) this._pill.hidden = false;
+    if (this._recBar) this._recBar.hidden = true;
+    if (this._recTime) this._recTime.textContent = "0:00";
+    if (this._micBtn) {
+      this._micBtn.classList.remove("live");
+      this._micBtn.textContent = "";
+      this._micBtn.appendChild(svg(ICONS.mic));
+      this._micBtn.title = this.t.voiceMsg;
+      this._micBtn.setAttribute("aria-label", this.t.voiceMsg);
+    }
+    this._toggleSend();
+  }
+
+  _recDone(rec) {
+    const secs = (Date.now() - rec.started) / 1000;
+    const blob = new Blob(rec.chunks, { type: (rec.mr && rec.mr.mimeType) || "audio/webm" });
+    this._recEnd(rec);
+    if (!rec.send || secs < 0.7 || !blob.size) return;   // cancelled, or only a touch
+    this._sendMedia(rec.conv, blob, "voice", { secs });
+  }
+
+  _clock(secs) {
+    const n = Math.max(0, Math.round(secs || 0));
+    return Math.floor(n / 60) + ":" + String(n % 60).padStart(2, "0");
+  }
+
+  // a voice message, video or file: checked against the size limits, then sent like a photo
+  async _sendMedia(conv, blob, kind, extra) {
+    if (!blob || !conv) return;
+    const limit = kind === "voice" ? 25 * 1024 * 1024 : 200 * 1024 * 1024;
+    if (blob.size > limit) { this._toast(kind === "voice" ? this.t.tooBigVoice : this.t.tooBigFile); return; }
+    const name = (extra && extra.name) || "";
+    const secs = (extra && extra.secs) || 0;
+    await this._deliver({ conv, text: "", blob, kind, name, secs,
+      localAttach: { kind, url: URL.createObjectURL(blob), name, size: blob.size, secs } });
+  }
+
+  _attachLabel(kind, name) {
+    if (kind === "voice") return "\u{1F3A4} " + this.t.voiceMsg;
+    if (kind === "video") return "\u{1F3AC} " + this.t.attachVideo;
+    return "\u{1F4C4} " + (name || this.t.attachFile);
+  }
+
+  _size(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return Math.round(n / 1024) + " KB";
+    return (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + " MB";
+  }
+
+  _voiceBubble(m, a) {
+    const box = el("div", "voice");
+    const btn = iconBtn(ICONS.play, this.t.play, "voiceplay");
+    const seek = el("input", "voiceseek");
+    seek.type = "range";
+    seek.min = "0";
+    seek.max = "1000";
+    seek.step = "1";
+    seek.value = "0";
+    seek.setAttribute("aria-label", this.t.seek);
+    const time = el("span", "voicetime", this._clock(a.secs));
+    this._audios = this._audios || new Map();
+    const key = a.id || a.url;
+    const length = (au) => (au && isFinite(au.duration) && au.duration > 0 ? au.duration : a.secs || 0);
+    const icon = (playing) => {
+      btn.textContent = "";
+      btn.appendChild(svg(playing ? ICONS.pause : ICONS.play));
+      btn.title = playing ? this.t.pause : this.t.play;
+      btn.setAttribute("aria-label", btn.title);
+    };
+    const show = (au) => {
+      const d = length(au);
+      seek.value = d ? String(Math.min(1000, Math.round((au.currentTime / d) * 1000))) : "0";
+      time.textContent = this._clock(au.paused && au.currentTime === 0 ? d : au.currentTime);
+      icon(!au.paused);
+    };
+    const bind = (au) => {   // the page redraws its messages: the same sound goes on with the new buttons
+      au.ontimeupdate = () => show(au);
+      au.onplay = () => show(au);
+      au.onpause = () => show(au);
+      au.onended = () => { au.currentTime = 0; show(au); };
+      au.onerror = () => { icon(false); this._toast(this.t.playFail); };
+      show(au);
+    };
+    const get = async () => {
+      let au = this._audios.get(key);
+      if (!au) {
+        const url = a.url || (await this._signedUrl(a.id));
+        if (!url) throw new Error("no sound");
+        au = new Audio(url);
+        au.preload = "metadata";
+        this._audios.set(key, au);
+        bind(au);
+      }
+      return au;
+    };
+    const have = this._audios.get(key);
+    if (have) bind(have);
+    btn.addEventListener("click", async () => {
+      const au = await get();
+      bind(au);
+      if (!au.paused) { au.pause(); return; }
+      if (this._voiceNow && this._voiceNow !== au) this._voiceNow.pause();   // one voice message at a time
+      this._voiceNow = au;
+      await au.play();
+    });
+    seek.addEventListener("input", async () => {
+      const au = await get();
+      bind(au);
+      const d = length(au);
+      if (d) au.currentTime = (Number(seek.value) / 1000) * d;
+      time.textContent = this._clock(au.currentTime);
+    });
+    box.appendChild(btn);
+    box.appendChild(seek);
+    box.appendChild(time);
+    return box;
+  }
+
+  _videoBubble(m, a) {
+    this._vids = this._vids || new Map();
+    const key = a.id || a.url;
+    let box = this._vids.get(key);
+    if (box) return box;
+    // step 563: own controls in the chat look: play/pause, progress, time left, full screen (not the browser's bar)
+    box = el("div", "vidbox");
+    const v = el("video", "vid");
+    v.preload = "metadata";
+    v.setAttribute("playsinline", "");
+    if (a.url) v.src = a.url;
+    else this._signedUrl(a.id).then((url) => { if (url) v.src = url; });
+    v.addEventListener("loadedmetadata", () => { if (this._msgsBox && this._stickBottom) this._msgsBox.scrollTop = this._msgsBox.scrollHeight; });
+    const bar = el("div", "vidbar");
+    const play = iconBtn(ICONS.play, this.t.play, "vidplay");
+    const seek = el("input", "vidseek");
+    seek.type = "range";
+    seek.min = "0";
+    seek.max = "1000";
+    seek.value = "0";
+    seek.setAttribute("aria-label", this.t.seek);
+    const time = el("span", "vidtime", this._clock(a.secs));
+    const full = iconBtn(ICONS.fullscreen, this.t.fullscreen, "vidfull");
+    const len = () => (isFinite(v.duration) && v.duration > 0 ? v.duration : 0);
+    const toggle = () => { if (v.paused) v.play().catch(() => this._toast(this.t.playFail)); else v.pause(); };
+    const icon = () => {
+      play.textContent = "";
+      play.appendChild(svg(v.paused ? ICONS.play : ICONS.pause));
+      play.title = v.paused ? this.t.play : this.t.pause;
+      play.setAttribute("aria-label", play.title);
+      box.classList.toggle("playing", !v.paused);
+    };
+    play.addEventListener("click", toggle);
+    v.addEventListener("click", toggle);
+    v.addEventListener("play", icon);
+    v.addEventListener("pause", icon);
+    v.addEventListener("ended", icon);
+    v.addEventListener("timeupdate", () => {
+      if (len()) seek.value = String(Math.round((v.currentTime / len()) * 1000));
+      time.textContent = this._clock(v.paused && !v.currentTime ? len() : v.currentTime);
+    });
+    v.addEventListener("loadedmetadata", () => { if (!v.currentTime) time.textContent = this._clock(len()); });
+    seek.addEventListener("input", () => { if (len()) v.currentTime = (Number(seek.value) / 1000) * len(); });
+    full.addEventListener("click", () => {
+      const f = v.requestFullscreen || v.webkitRequestFullscreen;
+      if (f) f.call(v);
+      else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();   // iPhone
+    });
+    bar.appendChild(play);
+    bar.appendChild(seek);
+    bar.appendChild(time);
+    bar.appendChild(full);
+    box.appendChild(v);
+    box.appendChild(bar);
+    this._vids.set(key, box);
+    return box;
+  }
+
+  _fileBubble(m, a) {
+    const box = el("div", "filebox");
+    const ic = el("span", "fileicon");
+    ic.appendChild(svg(ICONS.file));
+    const info = el("div", "fileinfo");
+    info.appendChild(el("div", "filename", a.name || this.t.attachFile));
+    info.appendChild(el("div", "filesize", this._size(a.size || 0)));
+    const dl = el("a", "filedl");
+    dl.title = this.t.download;
+    dl.setAttribute("aria-label", this.t.download);
+    dl.download = a.name || "file";
+    dl.appendChild(svg(ICONS.download));
+    if (a.url) dl.href = a.url;
+    else this._signedUrl(a.id).then((url) => { if (url) dl.href = url; });
+    dl.addEventListener("click", (e) => { if (!dl.getAttribute("href")) e.preventDefault(); });
+    box.appendChild(ic);
+    box.appendChild(info);
+    box.appendChild(dl);
+    return box;
   }
 
   async _nudge() {
@@ -1612,6 +2269,55 @@ class HouseholdChatPanel extends HTMLElement {
   }
 
   // ---------- small menus and questions
+  // ---------- step 573: AI contacts (admins): one row per person with a dropdown of the conversation agents Home Assistant has
+  async _openAi() {
+    if (!this._conv || this._conv.querySelector(".dialog .box.ai")) return;
+    const d = el("div", "dialog");
+    const box = el("div", "box ai");
+    box.appendChild(el("div", "pickhead", this.t.aiTitle));
+    box.appendChild(el("p", "aihint", this.t.aiHint));
+    const rows = el("div", "airows");
+    box.appendChild(rows);
+    const btns = el("div", "btns");
+    const close = el("button", "", this.t.aiClose);
+    close.type = "button";
+    close.addEventListener("click", () => d.remove());
+    btns.appendChild(close);
+    box.appendChild(btns);
+    d.appendChild(box);
+    this._conv.appendChild(d);
+    const paint = (data) => {
+      rows.textContent = "";
+      if (!data.agents.length) rows.appendChild(el("div", "aihint", this.t.aiNoAgents));
+      else if (!data.people.length) rows.appendChild(el("div", "aihint", this.t.aiNoPeople));
+      for (const p of data.people) {
+        if (!data.agents.length) break;
+        const row = el("div", "airow");
+        row.appendChild(el("div", "an", p.name));
+        const sel = el("select");
+        sel.setAttribute("aria-label", p.name);
+        const none = el("option", "", this.t.aiNone);
+        none.value = "";
+        sel.appendChild(none);
+        for (const a of data.agents) {
+          const o = el("option", "", a.name);
+          o.value = a.id;
+          sel.appendChild(o);
+        }
+        sel.value = p.agent || "";
+        sel.addEventListener("change", async () => {
+          sel.disabled = true;
+          try { paint(await this._hass.callWS({ type: "household_chat/ai_set", user: p.id, agent: sel.value || null })); }
+          catch (err) { this._toast(String((err && err.message) || err)); sel.value = p.agent || ""; sel.disabled = false; }
+        });
+        row.appendChild(sel);
+        rows.appendChild(row);
+      }
+    };
+    try { paint(await this._hass.callWS({ type: "household_chat/ai_get" })); }
+    catch (err) { d.remove(); this._toast(String((err && err.message) || err)); }
+  }
+
   _menu(items, x, y) {
     const old = this._conv.querySelector(".menu");
     if (old) old.remove();
@@ -1627,6 +2333,12 @@ class HouseholdChatPanel extends HTMLElement {
       m.appendChild(b);
     }
     this._conv.appendChild(m);
+    // step 560: a menu opened near the bottom or right edge stays fully inside the chat (its last entries were cut off)
+    const hostW = this._conv.clientWidth, hostH = this._conv.clientHeight;
+    m.style.maxHeight = Math.max(120, hostH - 16) + "px";
+    m.style.overflowY = "auto";
+    if (m.offsetLeft + m.offsetWidth > hostW - 8) m.style.left = Math.max(8, hostW - 8 - m.offsetWidth) + "px";
+    if (m.offsetTop + m.offsetHeight > hostH - 8) m.style.top = Math.max(8, hostH - 8 - m.offsetHeight) + "px";
     const away = (e) => { if (!e.composedPath().includes(m)) { m.remove(); document.removeEventListener("click", away, true); } };
     setTimeout(() => document.addEventListener("click", away, true), 0);
   }
@@ -1649,5 +2361,618 @@ class HouseholdChatPanel extends HTMLElement {
     this._conv.appendChild(d);
   }
 }
+
+/* jh-calls-559 (step 559) BEGIN: one-to-one voice and video calls in a direct chat (not the group, not the chat with JARVIS).
+ * The sound and picture go straight from one browser to the other (RTCPeerConnection). The household_chat/call_* commands
+ * only pass the set-up messages to the other person and keep who rings whom; the network (ICE) servers come from
+ * household_chat/call_config, never from this file. this._call is the one call of this page:
+ *   state   starting (asking for the microphone) > ringing (I call) | incoming (I am called) > connecting > active | error
+ * Both sides always agree on one sound and one picture line, so the camera can go on and off (and switch on a phone) by
+ * replacing the track, with no new set-up. Everything is released when the call ends, when the page closes or leaves, and
+ * when the connection is lost. */
+Object.assign(T.en, {
+  callVoice: "Voice call", callVideo: "Video call", callCalling: "Calling…", callRinging: "Ringing…",
+  callInVoice: "Incoming voice call", callInVideo: "Incoming video call", callConnecting: "Connecting…",
+  callWeak: "Connection lost. Trying again…", callAnswerVoice: "Answer with voice", callAnswerVideo: "Answer with video",
+  callVoiceShort: "Voice", callVideoShort: "Video", callDecline: "Decline", callCancel: "Cancel", callHangUp: "Hang up",
+  callMute: "Mute", callUnmute: "Unmute", callCam: "Camera", callCamOn: "Turn the camera on", callCamOff: "Turn the camera off",
+  callFlip: "Switch", callFlipLong: "Switch camera", callClose: "Close",
+  callBusy: (n) => `${n} is in another call.`, callNoAnswer: "No answer.", callDeclined: "The call was declined.",
+  callLost: "The call was lost.", callGone: "That call is over.", callNoConnect: "The call could not connect.",
+  callNoMedia: "Calls need a secure (https) page and a browser that can use the microphone.",
+  callNoMic: "The microphone is blocked. Allow the microphone for this page in the browser or app settings, then call again.",
+  callNoCam: "The camera is blocked or missing. The call goes on with voice only.",
+  callMissedVoice: "Missed voice call", callMissedVideo: "Missed video call",
+});
+Object.assign(T.nl, {   // the call words in Dutch (step 563)
+  callVoice: "Spraakoproep", callVideo: "Video-oproep", callCalling: "Bellen…", callRinging: "Het gaat over…",
+  callInVoice: "Inkomende spraakoproep", callInVideo: "Inkomende video-oproep", callConnecting: "Verbinden…",
+  callWeak: "Verbinding verbroken. Opnieuw proberen…", callAnswerVoice: "Opnemen met spraak", callAnswerVideo: "Opnemen met video",
+  callVoiceShort: "Spraak", callVideoShort: "Video", callDecline: "Weigeren", callCancel: "Annuleren", callHangUp: "Ophangen",
+  callMute: "Dempen", callUnmute: "Dempen opheffen", callCam: "Camera", callCamOn: "Camera aanzetten", callCamOff: "Camera uitzetten",
+  callFlip: "Wisselen", callFlipLong: "Camera wisselen", callClose: "Sluiten",
+  callBusy: (n) => `${n} is in een ander gesprek.`, callNoAnswer: "Geen antwoord.", callDeclined: "De oproep is geweigerd.",
+  callLost: "De oproep is verbroken.", callGone: "Die oproep is afgelopen.", callNoConnect: "De oproep kon niet verbinden.",
+  callNoMedia: "Oproepen hebben een beveiligde (https) pagina nodig en een browser die de microfoon kan gebruiken.",
+  callNoMic: "De microfoon is geblokkeerd. Sta de microfoon toe voor deze pagina in de instellingen van de browser of app en bel opnieuw.",
+  callNoCam: "De camera is geblokkeerd of ontbreekt. Het gesprek gaat verder met alleen spraak.",
+  callMissedVoice: "Gemiste spraakoproep", callMissedVideo: "Gemiste video-oproep",
+});
+const CALL_POSTER = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+const CALL_ICONS = {
+  phone: "M6.62,10.79C8.06,13.62 10.38,15.94 13.21,17.38L15.41,15.18C15.69,14.9 16.08,14.82 16.43,14.93C17.55,15.3 18.75,15.5 20,15.5A1,1 0 0,1 21,16.5V20A1,1 0 0,1 20,21A17,17 0 0,1 3,4A1,1 0 0,1 4,3H7.5A1,1 0 0,1 8.5,4C8.5,5.25 8.7,6.45 9.07,7.57C9.18,7.92 9.1,8.31 8.82,8.59L6.62,10.79Z",
+  hangup: "M12,9C10.4,9 8.85,9.25 7.4,9.72V12.82C7.4,13.22 7.17,13.56 6.84,13.72C5.86,14.21 4.97,14.84 4.17,15.57C4,15.75 3.75,15.86 3.5,15.86C3.2,15.86 2.95,15.74 2.77,15.56L0.29,13.08C0.11,12.9 0,12.65 0,12.38C0,12.1 0.11,11.85 0.29,11.67C3.34,8.77 7.46,7 12,7C16.54,7 20.66,8.77 23.71,11.67C23.89,11.85 24,12.1 24,12.38C24,12.65 23.89,12.9 23.71,13.08L21.23,15.56C21.05,15.74 20.8,15.86 20.5,15.86C20.25,15.86 20,15.75 19.82,15.57C19.03,14.84 18.14,14.21 17.16,13.72C16.83,13.56 16.6,13.22 16.6,12.82V9.72C15.15,9.25 13.6,9 12,9Z",
+  video: "M17,10.5V7A1,1 0 0,0 16,6H4A1,1 0 0,0 3,7V17A1,1 0 0,0 4,18H16A1,1 0 0,0 17,17V13.5L21,17.5V6.5L17,10.5Z",
+  videoOff: "M3.27,2L2,3.27L4.73,6H4A1,1 0 0,0 3,7V17A1,1 0 0,0 4,18H16C16.2,18 16.39,17.92 16.54,17.82L19.73,21L21,19.73M21,6.5L17,10.5V7A1,1 0 0,0 16,6H9.82L21,17.18V6.5Z",
+  mic: "M12,2A3,3 0 0,1 15,5V11A3,3 0 0,1 12,14A3,3 0 0,1 9,11V5A3,3 0 0,1 12,2M19,11C19,14.53 16.39,17.44 13,17.93V21H11V17.93C7.61,17.44 5,14.53 5,11H7A5,5 0 0,0 12,16A5,5 0 0,0 17,11H19Z",
+  micOff: "M19,11C19,12.19 18.66,13.3 18.1,14.28L16.87,13.05C17.14,12.43 17.3,11.74 17.3,11H19M15,11.16L9,5.18V5A3,3 0 0,1 12,2A3,3 0 0,1 15,5V11L15,11.16M4.27,3L21,19.73L19.73,21L15.54,16.81C14.77,17.27 13.91,17.58 13,17.72V21H11V17.72C7.72,17.23 5,14.41 5,11H6.7C6.7,14 9.24,16.1 12,16.1C12.81,16.1 13.6,15.91 14.31,15.58L12.65,13.92L12,14A3,3 0 0,1 9,11V10.28L3,4.27L4.27,3Z",
+  flip: "M20,4H16.83L15,2H9L7.17,4H4A2,2 0 0,0 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V6A2,2 0 0,0 20,4M15,15.5V13H9V15.5L5.5,12L9,8.5V11H15V8.5L18.5,12L15,15.5Z",
+};
+const CALL_STYLE = `
+.call { position:fixed; inset:0; z-index:20; display:flex; flex-direction:column; align-items:center; gap:14px; overflow:hidden;
+  padding:calc(24px + var(--safe-area-inset-top, 0px)) 16px calc(24px + var(--safe-area-inset-bottom, 0px)); text-align:center;
+  background:var(--card-background-color); color:var(--primary-text-color); }
+.call.video { background:#000; color:#fff; }
+.call-remote { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:#000; opacity:0; pointer-events:none; }
+.call.video .call-remote { opacity:1; }
+.call.video .call-top, .call.video .call-btns { transition:opacity .25s; }
+.call.video.hud-off .call-top, .call.video.hud-off .call-btns { opacity:0; pointer-events:none; }   /* tap the picture: name and buttons hide, like WhatsApp */
+.call.video.swap .call-self { inset:0; right:auto; top:0; width:100%; height:100%; aspect-ratio:auto; border-radius:0; z-index:0; }
+.call.video.swap .call-remote { inset:auto; right:12px; top:calc(12px + var(--safe-area-inset-top, 0px)); width:clamp(84px, 24vw, 180px); height:auto; aspect-ratio:3/4;
+  z-index:2; border-radius:12px; pointer-events:auto; box-shadow:0 2px 10px rgba(0,0,0,.45); }
+.call.video .call-self { cursor:pointer; }
+.call-top, .call-mid, .call-btns { position:relative; z-index:1; width:100%; max-width:520px; }
+.call.cam .call-top { padding:0 clamp(96px, 26vw, 196px); }
+.call-name { font-size:24px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.call-status { font-size:15px; margin-top:6px; min-height:20px; color:var(--secondary-text-color); font-variant-numeric:tabular-nums; }
+.call.video .call-status, .call.video .call-msg { color:#fff; }
+.call.video .call-top, .call.video .call-msg, .call.video .call-btn { text-shadow:0 1px 3px rgba(0,0,0,.9); }
+.call-mid { flex:1; min-height:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; }
+.call .avatar { width:132px; height:132px; font-size:52px; }
+.call-msg { font-size:15px; line-height:21px; max-width:420px; overflow-wrap:anywhere; }
+.call-self { position:absolute; z-index:2; right:12px; top:calc(12px + var(--safe-area-inset-top, 0px)); width:clamp(84px, 24vw, 180px);
+  aspect-ratio:3/4; object-fit:cover; border-radius:12px; background:#000; box-shadow:0 2px 10px rgba(0,0,0,.45); }
+.call-self.mirror { transform:scaleX(-1); }
+.call-btns { display:flex; justify-content:center; gap:18px; flex-wrap:wrap; }
+.call-btn { display:flex; flex-direction:column; align-items:center; gap:6px; min-width:64px; padding:0; border:none; background:none;
+  color:inherit; font:inherit; font-size:12.5px; cursor:pointer; }
+.call-btn .round { width:60px; height:60px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+  background:rgba(127,127,127,.25); }
+.call-btn svg { width:28px; height:28px; fill:currentColor; }
+.call-btn.go .round { background:var(--accent); color:#fff; }
+.call-btn.stop .round { background:var(--error-color, #db4437); color:#fff; }
+.call-btn.off .round { background:var(--primary-text-color); color:var(--card-background-color); }
+.call.video .call-btn .round { background:rgba(255,255,255,.28); }
+.call.video .call-btn.go .round { background:var(--accent); }
+.call.video .call-btn.stop .round { background:var(--error-color, #db4437); }
+.call.video .call-btn.off .round { background:#fff; color:#000; }
+.call-btn:focus-visible { outline:none; }
+.call-btn:focus-visible .round { outline:3px solid var(--accent); outline-offset:2px; }
+@media (max-height:480px) {   /* a phone held sideways */
+  .call { padding-top:calc(10px + var(--safe-area-inset-top, 0px)); padding-bottom:calc(10px + var(--safe-area-inset-bottom, 0px)); gap:6px; }
+  .call .avatar { width:64px; height:64px; font-size:26px; }
+  .call-btn .round { width:48px; height:48px; }
+  .call-name { font-size:19px; }
+}
+`;
+const callCoarse = () => { try { return !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches); } catch (e) { return false; } };
+const callClock = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000)), two = (n) => String(n).padStart(2, "0");
+  return (s >= 3600 ? Math.floor(s / 3600) + ":" + two(Math.floor(s / 60) % 60) : two(Math.floor(s / 60))) + ":" + two(s % 60);
+};
+Object.assign(HouseholdChatPanel.prototype, {
+  _ct(key) { const v = this.t[key]; return v === undefined ? T.en[key] : v; },   // a language without the call words: English
+
+  // ---------- in the chat: the two header buttons and the line a call leaves
+  _callButtons(h, conv) {
+    const other = conv.kind === "direct" && this._people.get(conv.with);
+    if (!other || other.can_call === false) return;   // a text-only login (a helper that never opens the page) cannot take a call
+    for (const video of [true, false]) {   // step 562: video first, then the phone (as in WhatsApp)
+      const b = iconBtn(video ? CALL_ICONS.video : CALL_ICONS.phone, this._ct(video ? "callVideo" : "callVoice"), "callbtn");
+      b.addEventListener("click", () => this._callStart(conv, video));
+      h.appendChild(b);
+    }
+  },
+
+  _callLine(m) {
+    const missed = /missed|gemist|manqu/i.test(m.text || "");   // step 562: a missed call reads red, as in WhatsApp
+    let text = m.text || "";
+    const mm = /^Missed (voice|video) call$/.exec(text);   // the server writes English; the page says it in the reader's language
+    const dm = /^(Voice|Video) call, (.+)$/.exec(text);
+    if (mm) text = this._ct(mm[1] === "video" ? "callMissedVideo" : "callMissedVoice");
+    else if (dm) text = this._ct(dm[1] === "Video" ? "callVideo" : "callVoice") + ", " + dm[2];
+    return el("div", "event callline" + (missed ? " missed" : ""), "\u{1F4DE} " + (text || this._ct("callVoice")));
+  },
+
+  // ---------- the call screen
+  _callOpen(call) {
+    this._callClose();
+    this._build();
+    if (!this._callCss || !this._callCss.isConnected) {
+      this._callCss = el("style");
+      this._callCss.textContent = CALL_STYLE;
+      this.shadowRoot.appendChild(this._callCss);
+    }
+    const box = call.box = el("div", "call");
+    box.addEventListener("click", (ev) => {   // any tap also restarts a stalled picture
+      this._callPlay(call);
+      if (!box.classList.contains("video")) return;
+      if (ev.target.closest && ev.target.closest(".call-self, .call-remote")) {
+        if (ev.target.closest(".call-self") && call.camOn && !box.classList.contains("swap")) call.swap = true;   // the small picture: make it the big one
+        else if (box.classList.contains("swap") && ev.target.closest(".call-remote")) call.swap = false;
+        else this._callHud(call, box.classList.contains("hud-off"));
+        this._callRender();
+      } else if (!(ev.target.closest && ev.target.closest(".call-btn"))) this._callHud(call, box.classList.contains("hud-off"));
+      else this._callHud(call, true);
+    });
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    const video = (cls) => {
+      const v = el("video", cls);
+      v.autoplay = true;
+      v.playsInline = true;
+      v.setAttribute("playsinline", "");
+      v.poster = CALL_POSTER;   // a clear picture, so a phone's web view never draws its grey play button
+      return v;
+    };
+    call.remoteEl = video("call-remote");
+    call.remoteEl.muted = true;   // the picture is silent (a muted player may always start); the sound has its own player
+    call.audioEl = el("audio");
+    call.audioEl.autoplay = true;
+    call.audioEl.hidden = true;
+    call.selfEl = video("call-self");
+    call.selfEl.muted = true;   // never my own voice back to me
+    call.selfEl.hidden = true;
+    const top = el("div", "call-top");
+    top.appendChild(el("div", "call-name", this._name(call.peer)));
+    call.statusEl = el("div", "call-status");
+    call.statusEl.setAttribute("aria-live", "polite");
+    top.appendChild(call.statusEl);
+    const mid = el("div", "call-mid");
+    call.faceEl = this._face({ kind: "direct", with: call.peer });
+    call.msgEl = el("div", "call-msg");
+    mid.appendChild(call.faceEl);
+    mid.appendChild(call.msgEl);
+    call.btnsEl = el("div", "call-btns");
+    for (const part of [call.remoteEl, call.audioEl, top, mid, call.selfEl, call.btnsEl]) box.appendChild(part);
+    call.onHide = () => this._callHangUp();
+    window.addEventListener("pagehide", call.onHide);
+    this._call = call;
+    this.shadowRoot.appendChild(box);
+    this._callRender();
+  },
+
+  _callBtn(icon, text, cls, fn, title) {
+    const b = el("button", "call-btn" + (cls ? " " + cls : ""));
+    b.type = "button";
+    b.title = title || text;
+    b.setAttribute("aria-label", title || text);
+    const round = el("span", "round");
+    round.appendChild(svg(icon));
+    b.appendChild(round);
+    b.appendChild(el("span", "", text));
+    b.addEventListener("click", fn);
+    return b;
+  },
+
+  _callRender() {
+    const call = this._call;
+    if (!call || !call.box) return;
+    const s = call.state, active = s === "active";
+    const far = active && !!call.peerVideo && !call.farMuted;   // the other person's camera is on and sending: their picture fills the screen
+    const mine = !!call.camOn && s !== "error";
+    call.box.classList.toggle("video", far);
+    call.box.classList.toggle("cam", mine);
+    call.box.classList.toggle("swap", far && mine && !!call.swap);
+    if (far && !call.wasFar) this._callHud(call, true);
+    if (!far) { clearTimeout(call.hudTimer); call.box.classList.remove("hud-off"); }
+    call.wasFar = far;
+    call.faceEl.hidden = far;
+    call.selfEl.hidden = !mine;
+    call.selfEl.classList.toggle("mirror", call.facing !== "environment");
+    call.msgEl.textContent = (s === "error" ? call.error : call.note) || "";
+    call.msgEl.hidden = !call.msgEl.textContent;
+    call.statusEl.textContent = s === "starting" ? this._ct("callCalling") : s === "ringing" ? this._ct("callRinging")
+      : s === "incoming" ? this._ct(call.video ? "callInVideo" : "callInVoice") : s === "connecting" ? this._ct("callConnecting")
+      : active ? (call.weak ? this._ct("callWeak") : callClock(Date.now() - call.began)) : "";
+    const btns = call.btnsEl;
+    btns.textContent = "";
+    if (s === "error") {
+      btns.appendChild(this._callBtn(ICONS.check, this._ct("callClose"), "", () => this._callClose()));
+    } else if (s === "incoming") {
+      btns.appendChild(this._callBtn(CALL_ICONS.hangup, this._ct("callDecline"), "stop", () => this._callHangUp()));
+      btns.appendChild(this._callBtn(CALL_ICONS.phone, this._ct("callVoiceShort"), "go", () => this._callAccept(false), this._ct("callAnswerVoice")));
+      btns.appendChild(this._callBtn(CALL_ICONS.video, this._ct("callVideoShort"), "go", () => this._callAccept(true), this._ct("callAnswerVideo")));
+    } else if (active) {
+      const mute = this._callBtn(call.micOn ? CALL_ICONS.mic : CALL_ICONS.micOff, this._ct("callMute"), call.micOn ? "" : "off",
+        () => this._callMute(), this._ct(call.micOn ? "callMute" : "callUnmute"));
+      mute.setAttribute("aria-pressed", String(!call.micOn));
+      const cam = this._callBtn(call.camOn ? CALL_ICONS.video : CALL_ICONS.videoOff, this._ct("callCam"), call.camOn ? "" : "off",
+        () => this._callCam(false), this._ct(call.camOn ? "callCamOff" : "callCamOn"));
+      cam.setAttribute("aria-pressed", String(!!call.camOn));
+      btns.appendChild(mute);
+      btns.appendChild(cam);
+      if (call.camOn && callCoarse()) btns.appendChild(this._callBtn(CALL_ICONS.flip, this._ct("callFlip"), "", () => this._callCam(true), this._ct("callFlipLong")));
+      btns.appendChild(this._callBtn(CALL_ICONS.hangup, this._ct("callHangUp"), "stop", () => this._callHangUp()));
+    } else {
+      btns.appendChild(this._callBtn(CALL_ICONS.hangup, this._ct(s === "connecting" ? "callHangUp" : "callCancel"), "stop", () => this._callHangUp()));
+    }
+  },
+
+  // ---------- sound while it rings (no sound file: two tones made here)
+  _callTone(kind) {
+    const old = this._callSound;
+    this._callSound = null;
+    if (old) { clearInterval(old.timer); try { old.ctx.close(); } catch (e) { /* closed */ } }
+    if (!kind) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AC(), gain = ctx.createGain(), osc = ctx.createOscillator();
+      const ring = kind === "ring", level = ring ? 0.2 : 0.06;
+      gain.gain.value = 0;
+      osc.frequency.value = ring ? 660 : 425;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      const beep = () => {
+        const t = ctx.currentTime;
+        for (const [a, b] of ring ? [[0, 0.35], [0.5, 0.85]] : [[0, 1]]) { gain.gain.setValueAtTime(level, t + a); gain.gain.setValueAtTime(0, t + b); }
+        if (ring && window.jhHaptic) window.jhHaptic("heavy");
+      };
+      beep();
+      this._callSound = { ctx, timer: setInterval(beep, ring ? 2500 : 4000) };
+    } catch (e) { /* no sound here: the screen still shows the call */ }
+  },
+
+  // ---------- release: tracks, connection, timers. Called for every way a call ends
+  _callRelease(call) {
+    this._callTone(null);
+    clearInterval(call.clock);
+    clearInterval(call.picTimer);
+    clearTimeout(call.hudTimer);
+    clearTimeout(call.linkTimer);
+    clearTimeout(call.lostTimer);
+    if (call.onHide) window.removeEventListener("pagehide", call.onHide);
+    call.onHide = null;
+    if (call.pc) {
+      call.pc.onicecandidate = call.pc.ontrack = call.pc.onconnectionstatechange = null;
+      try { call.pc.close(); } catch (e) { /* closed */ }
+      call.pc = null;
+    }
+    for (const stream of [call.local, call.remote]) {
+      if (stream) for (const track of stream.getTracks()) { try { track.stop(); } catch (e) { /* stopped */ } }
+    }
+    call.local = call.remote = null;
+    call.camOn = false;
+    for (const v of [call.remoteEl, call.audioEl, call.selfEl]) { if (v) { try { v.srcObject = null; } catch (e) { /* gone */ } } }
+  },
+
+  _callClose() {
+    const call = this._call;
+    if (!call) return;
+    this._call = null;
+    this._callRelease(call);
+    if (call.box) call.box.remove();
+  },
+
+  _callFail(call, text) {   // the call is over, and the screen says why until Close
+    this._callRelease(call);
+    if (this._call !== call) return;
+    call.state = "error";
+    call.error = text;
+    this._callRender();
+  },
+
+  _callHangUp(text) {   // I end it (hang up, cancel, decline), or it failed here: the other side is told
+    const call = this._call;
+    if (!call) return;
+    if (call.id && call.state !== "error") this._hass.callWS({ type: "household_chat/call_end", call: call.id }).catch(() => {});
+    if (text) this._callFail(call, text);
+    else this._callClose();
+  },
+
+  // ---------- microphone and camera
+  async _callMedia(call, video) {
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.RTCPeerConnection)) {
+      this._callFail(call, this._ct("callNoMedia"));
+      return false;
+    }
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { facingMode: "user" } : false });
+    } catch (err) {
+      if (video) {   // no camera, or the camera refused: the call still works with voice
+        try { stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false }); call.note = this._ct("callNoCam"); } catch (e) { stream = null; }
+      }
+    }
+    if (this._call !== call || call.state === "error") {   // ended while the browser asked
+      if (stream) for (const track of stream.getTracks()) track.stop();
+      return false;
+    }
+    if (!stream) { this._callFail(call, this._ct("callNoMic")); return false; }
+    call.local = stream;
+    call.micOn = true;
+    call.camOn = stream.getVideoTracks().length > 0;
+    call.selfEl.srcObject = stream;
+    this._callRender();
+    return true;
+  },
+
+  _callMute() {
+    const call = this._call;
+    if (!call || !call.local) return;
+    call.micOn = !call.micOn;
+    for (const track of call.local.getAudioTracks()) track.enabled = call.micOn;
+    this._callRender();
+  },
+
+  async _callCam(flip) {   // camera on / off, or (flip) the other camera of a phone
+    const call = this._call;
+    if (!call || !call.local || call.camBusy) return;
+    call.camBusy = true;
+    const local = call.local;
+    try {
+      const old = local.getVideoTracks()[0];
+      if (old) { old.stop(); local.removeTrack(old); }   // a phone opens one camera at a time
+      if (old && !flip) {
+        if (call.videoTx) await call.videoTx.sender.replaceTrack(null);
+      } else {
+        const facing = flip ? (call.facing === "environment" ? "user" : "environment") : (call.facing || "user");
+        const got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing } });
+        const track = got.getVideoTracks()[0];
+        if (this._call !== call || call.local !== local) { track.stop(); return; }
+        local.addTrack(track);
+        call.facing = facing;
+        if (call.videoTx) await call.videoTx.sender.replaceTrack(track);
+      }
+      call.note = "";
+    } catch (e) {
+      call.note = this._ct("callNoCam");
+    } finally {
+      call.camBusy = false;
+    }
+    if (this._call !== call || call.local !== local) return;
+    call.camOn = local.getVideoTracks().length > 0;
+    call.selfEl.srcObject = local;
+    if (call.state === "active") this._callSignal(call, { kind: "media", video: call.camOn });
+    this._callRender();
+  },
+
+  // ---------- starting and answering
+  async _callStart(conv, video) {
+    if (this._call) return;
+    const call = { conv: conv.id, peer: conv.with, video: !!video, role: "caller", state: "starting", facing: "user" };
+    this._callOpen(call);
+    if (!(await this._callMedia(call, video))) return;
+    let res = null;
+    try {
+      call.ice = (await this._hass.callWS({ type: "household_chat/call_config" })).ice_servers;
+      res = await this._hass.callWS({ type: "household_chat/call_start", conv: conv.id, video: !!video });
+    } catch (err) {
+      if (this._call === call) this._callFail(call, err && err.code === "busy" ? this._ct("callBusy")(this._name(conv.with)) : String((err && err.message) || err));
+      return;
+    }
+    if (this._call !== call) {   // cancelled before the server answered
+      this._hass.callWS({ type: "household_chat/call_end", call: res.call.id }).catch(() => {});
+      return;
+    }
+    call.id = res.call.id;
+    call.state = "ringing";
+    this._callTone("back");
+    this._callRender();
+  },
+
+  _callIncoming(view) {
+    if (this._call && this._call.state !== "error") return;   // this page is in a call (the server answers "busy" for the person)
+    this._callOpen({ id: view.id, conv: view.conv, peer: view.from, video: !!view.video, role: "callee", state: "incoming", facing: "user" });
+    this._callTone("ring");
+  },
+
+  async _callAccept(video) {
+    const call = this._call;
+    if (!call || call.state !== "incoming") return;
+    call.state = "connecting";
+    this._callTone(null);
+    this._callRender();
+    if (!(await this._callMedia(call, video))) {
+      this._hass.callWS({ type: "household_chat/call_end", call: call.id }).catch(() => {});   // no microphone: declined
+      return;
+    }
+    try {
+      call.ice = (await this._hass.callWS({ type: "household_chat/call_config" })).ice_servers;
+      if (this._call !== call) return;
+      call.peerVideo = call.video;
+      this._callPeer(call);   // ready before the caller's offer can arrive
+      await this._hass.callWS({ type: "household_chat/call_accept", call: call.id, video: !!call.camOn });
+    } catch (err) {
+      if (this._call === call) this._callFail(call, err && err.code === "no_call" ? this._ct("callGone") : String((err && err.message) || err));
+    }
+  },
+
+  async _callResume() {   // the page opened or its connection came back: what does the server know?
+    let view = null;
+    try {
+      const res = await this._hass.callWS({ type: "household_chat/call_state" });
+      view = (res && res.call) || null;
+    } catch (e) { return; }
+    const call = this._call;
+    if (call && call.id && call.state !== "error" && (!view || view.id !== call.id)) this._callFail(call, this._ct("callLost"));
+    else if (!call && view && view.state === "ringing" && view.to === this._me) this._callIncoming(view);
+    const asked = new URLSearchParams(location.search).get("call");   // opened from the phone's call notification
+    if (asked && !this._callAsked) {
+      this._callAsked = true;
+      if (!(view && view.id === asked && view.state === "ringing")) this._toast(this._ct("callGone"));
+    }
+  },
+
+  // ---------- the connection between the two browsers
+  _callSignal(call, data) {
+    if (call.id) this._hass.callWS({ type: "household_chat/call_signal", call: call.id, data }).catch(() => {});
+  },
+
+  _callHud(call, show) {   // name and buttons over the picture: hide after a few seconds, a tap brings them back
+    clearTimeout(call.hudTimer);
+    if (call.box) call.box.classList.toggle("hud-off", !show);
+    if (show) call.hudTimer = setTimeout(() => { if (call.box && call.box.classList.contains("video")) call.box.classList.add("hud-off"); }, 5000);
+  },
+
+  _callRebind(call) {   // hand the player a fresh stream with her current picture track: gets it going when it started black
+    const el = call && call.remoteEl;
+    if (!el || !call.remote) return;
+    const tracks = call.remote.getVideoTracks().filter((t) => t.readyState === "live");
+    if (!tracks.length) return;
+    call.remoteVideo = new MediaStream(tracks);
+    el.srcObject = call.remoteVideo;
+    this._callPlay(call);
+  },
+
+  _callWatch(call) {   // once a second while the call is on: her picture should show and move; if not, bind it again
+    if (this._call !== call || call.state !== "active" || !call.remoteEl) return;
+    const el = call.remoteEl, t = el.currentTime;
+    if (call.peerVideo && (el.videoWidth === 0 || t === call.lastT)) {
+      call.stuck = (call.stuck || 0) + 1;
+      if (call.stuck >= 2) { call.stuck = 0; this._callRebind(call); }
+    } else call.stuck = 0;
+    call.lastT = t;
+  },
+
+  _callPlay(call) {   // start the sound and the picture (again): answering or any tap is the user's gesture
+    for (const m of [call && call.audioEl, call && call.remoteEl]) {
+      if (!m || !m.srcObject) continue;
+      const playing = m.play();
+      if (playing && playing.catch) playing.catch(() => {});
+    }
+  },
+
+  _callPeer(call) {
+    const pc = call.pc = new RTCPeerConnection({ iceServers: call.ice || [] });
+    call.remote = new MediaStream();
+    call.remoteAudio = new MediaStream();   // sound only, for the audio player
+    call.remoteVideo = new MediaStream();   // picture only, for the muted video player
+    call.audioEl.srcObject = call.remoteAudio;
+    call.queue = [];
+    pc.onicecandidate = (e) => { if (e.candidate) this._callSignal(call, { kind: "candidate", candidate: e.candidate.toJSON() }); };
+    pc.ontrack = (e) => {
+      if (!call.remote) return;
+      if (!call.remote.getTracks().includes(e.track)) call.remote.addTrack(e.track);
+      if (e.track.kind === "video") { call.remoteVideo.addTrack(e.track); call.remoteEl.srcObject = call.remoteVideo; }
+      else call.remoteAudio.addTrack(e.track);
+      this._callPlay(call);
+      if (e.track.kind === "video") {   // her camera paused (app in the background) or is back: show the face, or the picture again
+        e.track.onmute = () => { call.farMuted = true; this._callRender(); };
+        e.track.onunmute = () => { call.farMuted = false; this._callRebind(call); this._callRender(); };
+        e.track.onended = () => { call.farMuted = true; this._callRender(); };
+        call.farMuted = !!e.track.muted;
+      }
+    };
+    pc.onconnectionstatechange = () => this._callLink(call);
+    call.linkTimer = setTimeout(() => { if (this._call === call && call.state === "connecting") this._callHangUp(this._ct("callNoConnect")); }, 30000);
+    return pc;
+  },
+
+  async _callOffer(call) {   // the caller, once the other person answered
+    const pc = this._callPeer(call);
+    const audio = call.local.getAudioTracks()[0], video = call.local.getVideoTracks()[0];
+    call.audioTx = pc.addTransceiver(audio || "audio", { direction: "sendrecv", streams: [call.local] });
+    call.videoTx = pc.addTransceiver(video || "video", { direction: "sendrecv", streams: [call.local] });
+    await pc.setLocalDescription(await pc.createOffer());
+    this._callSignal(call, { kind: "offer", sdp: pc.localDescription.sdp });
+  },
+
+  async _callAnswer(call, sdp) {   // the callee: my microphone (and camera) on the caller's two lines
+    const pc = call.pc;
+    await pc.setRemoteDescription({ type: "offer", sdp });
+    for (const tx of pc.getTransceivers()) {
+      const kind = tx.receiver && tx.receiver.track && tx.receiver.track.kind;
+      if (kind === "audio" && !call.audioTx) call.audioTx = tx;
+      else if (kind === "video" && !call.videoTx) call.videoTx = tx;
+      else continue;
+      tx.direction = "sendrecv";
+      const track = call.local && (kind === "audio" ? call.local.getAudioTracks()[0] : call.local.getVideoTracks()[0]);
+      if (track) await tx.sender.replaceTrack(track);
+    }
+    await pc.setLocalDescription(await pc.createAnswer());
+    this._callSignal(call, { kind: "answer", sdp: pc.localDescription.sdp });
+    this._callFlush(call);
+  },
+
+  _callFlush(call) {
+    const queue = call.queue || [];
+    call.queue = [];
+    for (const c of queue) call.pc.addIceCandidate(c).catch(() => {});
+  },
+
+  async _callSignalIn(call, data) {
+    const pc = call.pc;
+    try {
+      if (data.kind === "offer" && call.role === "callee") await this._callAnswer(call, data.sdp);
+      else if (data.kind === "answer" && call.role === "caller") { await pc.setRemoteDescription({ type: "answer", sdp: data.sdp }); this._callFlush(call); }
+      else if (data.kind === "candidate" && data.candidate) {
+        if (pc.remoteDescription && pc.remoteDescription.type) await pc.addIceCandidate(data.candidate);
+        else call.queue.push(data.candidate);
+      } else if (data.kind === "media") { call.peerVideo = !!data.video; this._callRender(); }
+    } catch (e) {
+      if (data.kind !== "candidate" && this._call === call) this._callHangUp(this._ct("callNoConnect"));
+    }
+  },
+
+  _callLink(call) {
+    if (this._call !== call || !call.pc) return;
+    const s = call.pc.connectionState;
+    if (s === "connected") {
+      clearTimeout(call.linkTimer);
+      clearTimeout(call.lostTimer);
+      call.weak = false;
+      if (call.state !== "active") {
+        call.state = "active";
+        call.began = Date.now();
+        call.clock = setInterval(() => { if (this._call === call && !call.weak) call.statusEl.textContent = callClock(Date.now() - call.began); }, 1000);
+        this._callSignal(call, { kind: "media", video: !!call.camOn });
+        call.picTimer = setInterval(() => this._callWatch(call), 1000);
+        const tx = call.videoTx, mine = tx && tx.sender && tx.sender.track;
+        if (mine && call.camOn) tx.sender.replaceTrack(mine).catch(() => {});   // one nudge so the camera starts sending at once
+      }
+      this._callRender();
+    } else if (s === "disconnected") {   // often comes back by itself: wait a little
+      call.weak = true;
+      this._callRender();
+      clearTimeout(call.lostTimer);
+      call.lostTimer = setTimeout(() => {
+        if (this._call === call && call.pc && call.pc.connectionState !== "connected") this._callHangUp(this._ct("callLost"));
+      }, 12000);
+    } else if (s === "failed") {
+      this._callHangUp(this._ct("callLost"));
+    }
+  },
+
+  // ---------- what the server says about a call (only ever sent to the two people of it)
+  _callEvent(ev) {
+    const view = ev.call || {};
+    if (ev.event === "incoming") {
+      if (view.to === this._me) this._callIncoming(view);
+      return;
+    }
+    const call = this._call;
+    if (!call || call.id !== view.id || call.state === "error") return;
+    if (ev.event === "accepted") {
+      if (call.role === "caller" && call.state === "ringing") {
+        call.state = "connecting";
+        call.peerVideo = !!view.answer_video;
+        this._callTone(null);
+        this._callRender();
+        this._callOffer(call).catch(() => { if (this._call === call) this._callHangUp(this._ct("callNoConnect")); });
+      } else if (call.role === "callee" && call.state === "incoming") {
+        this._callClose();   // answered on another of my devices
+      }
+    } else if (ev.event === "signal") {
+      if (call.pc) this._callSignalIn(call, ev.data || {});
+    } else if (ev.event === "ended") {
+      if (ev.reason === "lost" && call.state !== "incoming") this._callFail(call, this._ct("callLost"));
+      else if (call.role === "caller" && call.state === "ringing" && ev.reason !== "cancelled") this._callFail(call, this._ct(ev.reason === "declined" ? "callDeclined" : "callNoAnswer"));
+      else this._callClose();
+    }
+  },
+});
+/* jh-calls-559 END */
 
 if (!customElements.get("household-chat-panel")) customElements.define("household-chat-panel", HouseholdChatPanel);

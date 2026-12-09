@@ -324,6 +324,25 @@ def _jh_facts_only_on(hass) -> bool:
         return True
 
 
+def _jh_briefing_skip(hass) -> set:
+    """Jarvis Home patch (jh-brief-people-557): the names a briefing never lists as at home or away: the JARVIS user itself (it is
+    the one speaking) and a person that cannot be located at all (no device tracker and no state)."""
+    skip = set()
+    try:
+        from .jarvis_identity import configured_user
+        me = str(configured_user(hass) or "")
+    except Exception:
+        me = ""
+    try:
+        for st in hass.states.async_all("person"):
+            if (me and st.attributes.get("user_id") == me) or (
+                    not (st.attributes.get("device_trackers") or []) and st.state in ("unknown", "unavailable")):
+                skip.add(st.attributes.get("friendly_name", st.entity_id.split(".", 1)[-1]))
+    except Exception:
+        pass
+    return skip
+
+
 def _facts_home(hass, people: bool = False, energy: bool = True) -> list[str]:
     """Jarvis Home patch: real facts for spoken briefings, straight from HA states. Heaters come from
     local_engine._jh_heaters, and a heater line is only spoken when heater data exists."""
@@ -426,16 +445,17 @@ async def async_briefing(
     if include_presence:
         presence = get_presence_summary(hass)
         if presence["people"]:
-            home = [p["name"] for p in presence["people"] if p["state"] == "home"]
-            away = [p["name"] for p in presence["people"] if p["state"] != "home"]
+            _jh_skip557 = _jh_briefing_skip(hass)
+            home = [p["name"] for p in presence["people"] if p["state"] == "home" and p["name"] not in _jh_skip557]
+            away = [p["name"] for p in presence["people"] if p["state"] != "home" and p["name"] not in _jh_skip557]
             if home:
                 context_lines.append(f"At home: {', '.join(home)}.")
             if away:
                 context_lines.append(f"Away: {', '.join(away)}.")
             try:   # Jarvis Home patch (2026-11-14): pronouns, so the briefing never guesses a gender
                 from .presence import jh_pronoun_line
-                if jh_pronoun_line(hass):
-                    context_lines.append(jh_pronoun_line(hass))
+                if jh_pronoun_line(hass) and not _jh_facts_only_on(hass):   # jh-brief-people-557: for the AI, never read out
+                    context_lines.append("[" + jh_pronoun_line(hass) + "]")
             except Exception:
                 pass
 

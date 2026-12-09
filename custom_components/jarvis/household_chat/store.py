@@ -47,6 +47,14 @@ CREATE TABLE IF NOT EXISTS people(
   hide_online INTEGER NOT NULL DEFAULT 0,
   last_seen REAL
 );
+CREATE TABLE IF NOT EXISTS mark_log(
+  conv TEXT NOT NULL,
+  user TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  pos INTEGER NOT NULL,
+  ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mark_log_idx ON mark_log(conv, user, kind, pos);
 CREATE TABLE IF NOT EXISTS media(
   id TEXT PRIMARY KEY,
   conv TEXT NOT NULL,
@@ -59,7 +67,10 @@ CREATE TABLE IF NOT EXISTS media(
 
 EDIT_WINDOW = 15 * 60   # seconds in which a sender can still edit a message, as in WhatsApp
 REACTIONS = ("\U0001F44D", "\u2764\ufe0f", "\U0001F602", "\U0001F62E", "\U0001F622", "\U0001F64F")
-MIME_EXT = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}
+MIME_EXT = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp",
+            "audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "m4a", "video/webm": "vwebm", "video/mp4": "mp4",
+            "video/quicktime": "mov", "application/octet-stream": "bin"}
+ATTACH_KINDS = ("voice", "video", "file")   # step 558: a message can carry one of these instead of a photo
 UNSENT_PHOTO_DAYS = 1
 
 
@@ -76,10 +87,26 @@ def sniff(data: bytes) -> str | None:
     return None
 
 
+def sniff_attach(kind: str, head: bytes) -> str | None:
+    """Step 558: the stored type of a voice message, video or file from its first bytes, or None when a voice message or video
+    is not a recording we know. Any other file is kept as opaque bytes (served as a download, never opened by the page)."""
+    if kind == "file":
+        return "application/octet-stream"
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return "audio/webm" if kind == "voice" else "video/webm"
+    if kind == "voice" and head[:4] == b"OggS":
+        return "audio/ogg"
+    if head[4:8] == b"ftyp":
+        if kind == "voice":
+            return "audio/mp4"
+        return "video/quicktime" if head[8:12] == b"qt  " else "video/mp4"
+    return None
+
+
 def _msg(row) -> dict:
     return {"id": row["id"], "conv": row["conv"], "sender": row["sender"], "ts": row["ts"], "kind": row["kind"],
             "text": row["text"], "photo": row["photo"], "deleted": bool(row["deleted"]), "reply_to": row["reply_to"],
-            "edited": row["edited"], "reactions": {}}
+            "edited": row["edited"], "fwd": bool(row["fwd"]), "reactions": {}, "attach": None, "_attach_id": row["attach"]}
 
 
 def _snippet(row) -> dict | None:
@@ -133,6 +160,13 @@ class ChatStore:
     @staticmethod
     def _dress(db, rows, reader: str | None = None) -> list[dict]:
         out = [_msg(r) for r in rows]
+        for m in out:   # step 558: voice message, video or file (the page gets its id, kind, name, size, length)
+            aid = m.pop("_attach_id")
+            if aid and not m["deleted"]:
+                a = db.execute("SELECT kind, name, size, secs FROM media WHERE id = ?", (aid,)).fetchone()
+                if a:
+                    m["attach"] = {"id": aid, "kind": a["kind"], "name": a["name"] or "", "size": a["size"] or 0,
+                                   "secs": a["secs"] or 0}
         ids = [m["id"] for m in out]
         if ids:
             marks = ",".join("?" * len(ids))
@@ -144,7 +178,12 @@ class ChatStore:
                         m["reply"] = {"id": m["reply_to"], "sender": None, "text": "", "photo": False, "deleted": False,
                                       "kind": "text", "unavailable": True}
                     else:
-                        m["reply"] = _snippet(db.execute("SELECT * FROM messages WHERE id = ?", (m["reply_to"],)).fetchone())
+                        q = db.execute("SELECT * FROM messages WHERE id = ?", (m["reply_to"],)).fetchone()
+                        m["reply"] = _snippet(q)
+                        if m["reply"] and q["attach"]:
+                            a = db.execute("SELECT kind, name FROM media WHERE id = ?", (q["attach"],)).fetchone()
+                            m["reply"]["attach"] = a["kind"] if a else None
+                            m["reply"]["name"] = (a["name"] or "") if a else ""
         return out
 
     @staticmethod
@@ -177,12 +216,23 @@ class ChatStore:
                 db.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER")
             if "edited" not in cols:
                 db.execute("ALTER TABLE messages ADD COLUMN edited REAL")
+            if "attach" not in cols:   # step 558: voice message, video or file (a media id), next to the photo column
+                db.execute("ALTER TABLE messages ADD COLUMN attach TEXT")
+            if "fwd" not in cols:   # step 561: a forwarded message is marked "Forwarded"
+                db.execute("ALTER TABLE messages ADD COLUMN fwd INTEGER NOT NULL DEFAULT 0")
+            mcols = {r[1] for r in db.execute("PRAGMA table_info(media)")}
+            for col, kind in (("kind", "TEXT"), ("name", "TEXT"), ("size", "INTEGER"), ("secs", "REAL")):
+                if col not in mcols:
+                    db.execute("ALTER TABLE media ADD COLUMN %s %s" % (col, kind))
             if "joined" not in {r[1] for r in db.execute("PRAGMA table_info(marks)")}:   # review round 24 #5: a join number
                 db.execute("ALTER TABLE marks ADD COLUMN joined INTEGER NOT NULL DEFAULT 0")
             db.execute("CREATE TABLE IF NOT EXISTS joins(id INTEGER PRIMARY KEY AUTOINCREMENT, conv TEXT NOT NULL, "
                        "user TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS ai_contacts(user TEXT PRIMARY KEY, agent TEXT NOT NULL)")   # step 573
             if "phone_seen" not in {r[1] for r in db.execute("PRAGMA table_info(people)")}:
                 db.execute("ALTER TABLE people ADD COLUMN phone_seen REAL")
+            if "call_seen" not in {r[1] for r in db.execute("PRAGMA table_info(people)")}:   # the last time a Chat page with calls opened
+                db.execute("ALTER TABLE people ADD COLUMN call_seen REAL")
             # photos that were uploaded but never sent
             old = db.execute("SELECT id, mime FROM media WHERE msg IS NULL AND ts < ?",
                              (time.time() - UNSENT_PHOTO_DAYS * 86400,)).fetchall()
@@ -288,7 +338,7 @@ class ChatStore:
 
     # ---- writing
     def add(self, conv: str, sender: str, kind: str, text: str, photo: str | None, members: set[str] | None,
-            reply_to: int | None = None) -> dict:
+            reply_to: int | None = None, attach: str | None = None, fwd: bool = False) -> dict:
         """Stores a message. members (group only): everyone who belongs to the group now gets it, also when they
         never opened the chat yet."""
         def go(db):
@@ -301,15 +351,21 @@ class ChatStore:
                 row = db.execute("SELECT owner, conv, msg FROM media WHERE id = ?", (photo,)).fetchone()
                 if not row or row["owner"] != sender or row["conv"] != conv or row["msg"] is not None:
                     raise ValueError("photo")
+            if attach:
+                row = db.execute("SELECT owner, conv, msg, kind FROM media WHERE id = ?", (attach,)).fetchone()
+                if (not row or row["owner"] != sender or row["conv"] != conv or row["msg"] is not None
+                        or row["kind"] not in ATTACH_KINDS or photo):
+                    raise ValueError("attach")
             if reply_to:
                 row = db.execute("SELECT conv FROM messages WHERE id = ?", (reply_to,)).fetchone()
                 if not row or row["conv"] != conv:
                     raise ValueError("reply")
             ts = time.time()
-            mid = db.execute("INSERT INTO messages(conv, sender, ts, kind, text, photo, reply_to) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                             (conv, sender, ts, kind, text, photo, reply_to)).lastrowid
-            if photo:
-                db.execute("UPDATE media SET msg = ? WHERE id = ?", (mid, photo))
+            mid = db.execute("INSERT INTO messages(conv, sender, ts, kind, text, photo, reply_to, attach, fwd) "
+                             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                             (conv, sender, ts, kind, text, photo, reply_to, attach, 1 if fwd else 0)).lastrowid
+            if photo or attach:
+                db.execute("UPDATE media SET msg = ? WHERE id = ?", (mid, photo or attach))
             db.execute("UPDATE marks SET delivered = MAX(delivered, ?), read = MAX(read, ?) WHERE conv = ? AND user = ?",
                        (mid, mid, conv, sender))
             return self._dress(db, [db.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone()])[0]
@@ -326,7 +382,76 @@ class ChatStore:
             db.execute("UPDATE marks SET delivered = MAX(delivered, ?), read = MAX(read, ?) WHERE conv = ? AND user = ?",
                        (d, r, conv, user))
             after = tuple(db.execute("SELECT delivered, read FROM marks WHERE conv = ? AND user = ?", (conv, user)).fetchone())
+            now = time.time()   # step 561: when this person's delivered / read position passed a message (for message info)
+            for i, kind in ((0, "d"), (1, "r")):
+                if after[i] > before[i]:
+                    db.execute("INSERT INTO mark_log(conv, user, kind, pos, ts) VALUES(?, ?, ?, ?, ?)",
+                               (conv, user, kind, after[i], now))
             return {"delivered": after[0], "read": after[1]} if after != before else None
+        return self._run(go)
+
+    # ---- step 561: search, forward, message info
+    def search(self, conv: str, user: str, query: str, limit: int = 40) -> list[dict]:
+        """Messages of this conversation this user can see (after their clear mark, not hidden or deleted) whose text or
+        attached file name holds the query, newest first. Never logs the query."""
+        like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+        def go(db):
+            m = db.execute("SELECT cleared FROM marks WHERE conv = ? AND user = ?", (conv, user)).fetchone()
+            cleared = m["cleared"] if m else 0
+            rows = db.execute(
+                "SELECT * FROM messages WHERE conv = ? AND id > ? AND deleted = 0 AND kind = 'text' "
+                "AND id NOT IN (SELECT msg FROM hidden WHERE user = ?) AND (text LIKE ? ESCAPE '\\' OR attach IN "
+                "(SELECT id FROM media WHERE name LIKE ? ESCAPE '\\')) ORDER BY id DESC LIMIT ?",
+                (conv, cleared, user, like, like, limit)).fetchall()
+            out = []
+            for r in rows:
+                hit = {"id": r["id"], "sender": r["sender"], "ts": r["ts"], "text": (r["text"] or "")[:160],
+                       "photo": bool(r["photo"]), "attach": None, "name": ""}
+                if r["attach"]:
+                    a = db.execute("SELECT kind, name FROM media WHERE id = ?", (r["attach"],)).fetchone()
+                    if a:
+                        hit["attach"], hit["name"] = a["kind"], a["name"] or ""
+                out.append(hit)
+            return out
+        return self._run(go)
+
+    def copy_media(self, media_id: str, conv: str, owner: str) -> str | None:
+        """A forwarded photo, voice message, video or file: its own copy (own id and file) in the new conversation, so it
+        follows that conversation's privacy and deleting either message never touches the other."""
+        import shutil
+
+        def go(db):
+            row = db.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
+            if not row or row["mime"] not in MIME_EXT:
+                return None
+            new = secrets.token_hex(16)
+            try:
+                shutil.copyfile(self.media_path(media_id, row["mime"]), self.media_path(new, row["mime"]))
+            except OSError:
+                return None
+            db.execute("INSERT INTO media(id, conv, owner, mime, ts, kind, name, size, secs) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (new, conv, owner, row["mime"], time.time(), row["kind"], row["name"], row["size"], row["secs"]))
+            return new
+        return self._run(go)
+
+    def info(self, conv: str, message_id: int, users) -> list[dict]:
+        """Per user: whether and when their delivered / read position passed this message. A time is None for what happened
+        before times were recorded."""
+        def go(db):
+            out = []
+            for u in sorted(users):
+                m = db.execute("SELECT delivered, read FROM marks WHERE conv = ? AND user = ?", (conv, u)).fetchone()
+                item = {"user": u, "delivered": bool(m and m["delivered"] >= message_id),
+                        "read": bool(m and m["read"] >= message_id), "delivered_ts": None, "read_ts": None}
+                for key, flag, kind in (("delivered_ts", "delivered", "d"), ("read_ts", "read", "r")):
+                    if item[flag]:
+                        item[key] = db.execute("SELECT MIN(ts) FROM mark_log WHERE conv = ? AND user = ? AND kind = ? AND pos >= ?",
+                                               (conv, u, kind, message_id)).fetchone()[0]
+                if item["read"] and item["read_ts"] and (item["delivered_ts"] is None or item["delivered_ts"] > item["read_ts"]):
+                    item["delivered_ts"] = item["read_ts"]
+                out.append(item)
+            return out
         return self._run(go)
 
     def delete(self, message_id: int, user: str) -> dict | None:
@@ -340,10 +465,16 @@ class ChatStore:
                 if m:
                     self._unlink(row["photo"], m["mime"])
                 db.execute("DELETE FROM media WHERE id = ?", (row["photo"],))
-            db.execute("UPDATE messages SET deleted = 1, text = '', photo = NULL WHERE id = ?", (message_id,))
+            if row["attach"]:   # step 558: the voice message, video or file goes too
+                m = db.execute("SELECT mime FROM media WHERE id = ?", (row["attach"],)).fetchone()
+                if m:
+                    self._unlink(row["attach"], m["mime"])
+                db.execute("DELETE FROM media WHERE id = ?", (row["attach"],))
+            db.execute("UPDATE messages SET deleted = 1, text = '', photo = NULL, attach = NULL WHERE id = ?", (message_id,))
             db.execute("DELETE FROM reactions WHERE msg = ?", (message_id,))
             out = _msg(row)
-            out.update(deleted=True, text="", photo=None)
+            out.pop("_attach_id", None)
+            out.update(deleted=True, text="", photo=None, attach=None)
             return out
         return self._run(go)
 
@@ -375,7 +506,7 @@ class ChatStore:
         def go(db):
             row = db.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
             if (not row or row["sender"] != user or row["deleted"] or row["kind"] != "text"
-                    or time.time() - row["ts"] > EDIT_WINDOW or (not text and not row["photo"])):
+                    or row["attach"] or time.time() - row["ts"] > EDIT_WINDOW or (not text and not row["photo"])):
                 return None
             db.execute("UPDATE messages SET text = ?, edited = ? WHERE id = ?", (text, time.time(), message_id))
             return self._dress(db, [db.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()])[0]
@@ -429,10 +560,30 @@ class ChatStore:
             db.execute("UPDATE marks SET muted = ? WHERE conv = ? AND user = ?", (1 if muted else 0, conv, user))
         self._run(go)
 
+    # ---- step 573: AI contacts (a login linked to a conversation agent that answers for it)
+    def ai_links(self) -> dict:
+        return {r["user"]: r["agent"] for r in self._run(lambda db: db.execute("SELECT user, agent FROM ai_contacts").fetchall())}
+
+    def set_ai_link(self, user: str, agent: str | None) -> None:
+        def go(db):
+            if agent:
+                db.execute("INSERT INTO ai_contacts(user, agent) VALUES(?, ?) ON CONFLICT(user) DO UPDATE SET agent = excluded.agent",
+                           (user, agent))
+            else:
+                db.execute("DELETE FROM ai_contacts WHERE user = ?", (user,))
+        self._run(go)
+
     # ---- online status
     def people_info(self) -> dict:
-        return {r["user"]: {"hide_online": bool(r["hide_online"]), "last_seen": r["last_seen"], "phone_seen": r["phone_seen"]}
+        return {r["user"]: {"hide_online": bool(r["hide_online"]), "last_seen": r["last_seen"], "phone_seen": r["phone_seen"], "call_seen": r["call_seen"]}
                 for r in self._run(lambda db: db.execute("SELECT * FROM people").fetchall())}
+
+    def set_call_seen(self, user: str, ts: float) -> None:
+        """A Chat page that can make and take calls opened for this person (a text-only helper never does)."""
+        def go(db):
+            db.execute("INSERT OR IGNORE INTO people(user) VALUES(?)", (user,))
+            db.execute("UPDATE people SET call_seen = MAX(COALESCE(call_seen, 0), ?) WHERE user = ?", (ts, user))
+        self._run(go)
 
     def set_phone_seen(self, user: str, ts: float) -> None:
         """The last real report of this person's phone, kept over restarts (Home Assistant puts back old phone values)."""
@@ -462,4 +613,20 @@ class ChatStore:
         os.replace(tmp, path)
         self._run(lambda db: db.execute("INSERT INTO media(id, conv, owner, mime, ts) VALUES(?, ?, ?, ?, ?)",
                                         (media_id, conv, owner, mime, time.time())))
+        return media_id
+
+    def new_upload(self) -> tuple[str, str]:
+        """Step 558: a free media id and the path of its partial file, for an upload that arrives in pieces."""
+        media_id = secrets.token_hex(16)
+        return media_id, os.path.join(self.media_dir, media_id + ".part")
+
+    def finish_upload(self, media_id: str, part: str, conv: str, owner: str, mime: str, kind: str, name: str, size: int,
+                      secs: float) -> str:
+        """Step 558: the finished partial file becomes a voice message, video or file waiting to be sent. The name is kept
+        for the file bubble only (cleaned, never logged); the file on disk is named by its id."""
+        os.replace(part, self.media_path(media_id, mime))
+        name = "".join(c for c in (name or "") if c >= " " and c not in '/\\:*?"<>|')[:120].strip()
+        self._run(lambda db: db.execute(
+            "INSERT INTO media(id, conv, owner, mime, ts, kind, name, size, secs) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (media_id, conv, owner, mime, time.time(), kind, name, size, max(0.0, min(float(secs or 0), 86400.0)))))
         return media_id

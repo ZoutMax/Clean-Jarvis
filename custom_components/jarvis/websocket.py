@@ -51,6 +51,8 @@ _STARTUP_TS: float = time.time()
 def async_register(hass: HomeAssistant) -> None:
     """Register all JARVIS panel WebSocket commands. Idempotent-ish."""
     _jh_time_parts()   # jh-panel-speed-231: the parts of get_panel_data are timed
+    if _JH_READS_PENDING:   # jh-loop-reads-571: the version and the saved log, read off the event loop
+        hass.async_add_executor_job(_jh_startup_reads)
     try:
         _jh_qa_listen(hass)   # jh-panel-speed-231: a registry change re-checks the Quick Actions
     except Exception:  # noqa: BLE001
@@ -2789,7 +2791,15 @@ def _read_integration_version() -> str:
         return "?"
 
 
-_INTEGRATION_VERSION = _read_integration_version()
+def _jh_in_loop() -> bool:   # jh-loop-reads-571: imported inside the event loop: no file reads here
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
+_INTEGRATION_VERSION = "?" if _jh_in_loop() else _read_integration_version()
 
 # Persistent-log writes happen on a dedicated daemon thread, never on the
 # event loop. jarvis_log() is called synchronously from event-loop callbacks
@@ -2895,6 +2905,7 @@ def _load_persisted_log() -> None:
         if _LOG_FILE.exists():
             import re
             lines = _LOG_FILE.read_text().splitlines()[-200:]
+            _old_dbg, _old_conv = [], []   # jh-loop-reads-571: older than anything logged since, so they go in front
             for line in lines:
                 m = re.match(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) \[(\w+)\] (.+)", line)
                 if m:
@@ -2904,15 +2915,30 @@ def _load_persisted_log() -> None:
                         "cat": m.group(3),
                         "msg": m.group(4),
                     }
-                    _DEBUG_LOG.append(_entry)
+                    _old_dbg.append(_entry)
                     if m.group(3) in _CONV_CATEGORIES:
-                        _CONV_LOG.append(_entry)
+                        _old_conv.append(_entry)
+            for _buf, _old in ((_DEBUG_LOG, _old_dbg), (_CONV_LOG, _old_conv)):
+                _room = _buf.maxlen - len(_buf)
+                for _entry in (reversed(_old[-_room:]) if _room > 0 else ()):
+                    _buf.appendleft(_entry)
     except Exception:
         pass
 
 
-# Load on import
-_load_persisted_log()
+# Load on import (outside the event loop; inside it a worker thread does it, see _jh_startup_reads)
+_JH_READS_PENDING = _jh_in_loop()
+if not _JH_READS_PENDING:
+    _load_persisted_log()
+
+
+def _jh_startup_reads() -> None:   # jh-loop-reads-571: runs in a worker thread, once
+    global _INTEGRATION_VERSION, _JH_READS_PENDING
+    if not _JH_READS_PENDING:
+        return
+    _JH_READS_PENDING = False
+    _INTEGRATION_VERSION = _read_integration_version()
+    _load_persisted_log()
 
 
 def jarvis_log(category: str, message: str) -> None:
@@ -4330,7 +4356,8 @@ def _jh_cam_privacy_of(hass, entity_id):
     from .integration_sync import jh_devices   # jh-devreg-536: the supported iteration (the mapping use is deprecated)
     for d in jh_devices(dreg):
         if host in str(d.configuration_url or ""):
-            entries |= set(d.config_entries)
+            from .integration_sync import jh_entry_ids   # step 571
+            entries |= set(jh_entry_ids(d))
     hits = [e.entity_id for e in ereg.entities.values() if e.entity_id.startswith("switch.") and e.entity_id.endswith("_privacy")
             and not e.disabled_by and e.config_entry_id in entries and hass.states.get(e.entity_id) is not None]
     return hits[0] if len(hits) == 1 else None

@@ -68,7 +68,8 @@ def is_call(hass, device_id) -> bool:
         entries = hass.config_entries
     except Exception:
         return False
-    for entry_id in getattr(dev, "config_entries", None) or ():
+    from .integration_sync import jh_entry_ids   # jh-entry-ids-571: DeviceEntry.config_entries is deprecated
+    for entry_id in jh_entry_ids(dev):
         try:
             entry = entries.async_get_entry(entry_id)
         except Exception:

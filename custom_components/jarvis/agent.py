@@ -6205,7 +6205,9 @@ async def _jh_turn(hass, user_input) -> tuple:
         from .local_engine import _load_learned_aliases, device_command, is_question
         text = getattr(user_input, "text", "") or ""
         aliases = await hass.async_add_executor_job(_load_learned_aliases, hass)
-        return device_command(hass, text, aliases), is_question(text)
+        _cmd, _q = device_command(hass, text, aliases), is_question(text)
+        _JH_STATEMENT.set(_jh_is_statement(text, _cmd, _q))   # jh-statement-ack-571
+        return _cmd, _q
     except Exception as exc:
         _LOGGER.debug("JARVIS: could not sort this turn: %s", exc)
         return False, False
@@ -6741,10 +6743,22 @@ _JH_ACK_NUDGE = ("Nothing was done in this turn and the message did not ask for 
                  "Reply to what the person actually said, in words. Do not claim any action.")
 
 
+_JH_STATEMENT = _contextvars.ContextVar("jarvis_statement", default=False)   # jh-statement-ack-571: this turn is a plain statement
+_JH_NOT_STATEMENT_RE = _re.compile(r"^\W*(?:thanks?|thank you|thx|ok(?:ay)?|cool|great|nice|perfect|good(?: morning| night| evening| afternoon)?"
+                                    r"|bye|goodbye|hi|hello|hey|yes|yeah|no|sure|please|stop|cancel|never ?mind|danke|merci|bedankt)\b", _re.I)
+
+
+def _jh_is_statement(text, cmd, asked) -> bool:
+    """jh-statement-ack-571: a plain statement of three words or more ("I've already drunk some water."): no command, no question,
+    and not a thank-you, greeting or answer."""
+    words = str(text or "").split()
+    return bool(not cmd and not asked and len(words) >= 3 and not (len(words) <= 4 and _JH_NOT_STATEMENT_RE.match(str(text))))
+
+
 def _jh_bare_ack(text: str, st: dict, cmd: bool, asked: bool = True) -> bool:
     """jh-jarvis-login-252: the reply is only a completion line, to a QUESTION that is no device command, and nothing
     changed ("thanks" -> "Done, sir." stays an ordinary pair)."""
-    return bool(asked and not cmd and not st.get("changed") and not st.get("waiting") and isinstance(text, str)
+    return bool((asked or _JH_STATEMENT.get()) and not cmd and not st.get("changed") and not st.get("waiting") and isinstance(text, str)
                 and len(text) < 60 and _JH_BARE_ACK_RE.match(text.strip()))
 
 
@@ -6791,6 +6805,8 @@ def _jh_final_en(text: str, st: dict, cmd: bool, honorific: str, asked: bool = F
     if problem == "read":
         return f"I could not read that, {honorific}."
     if problem == "ack":   # jh-jarvis-login-252: still a bare "Done" with nothing done: an honest line instead
+        if _JH_STATEMENT.get():   # jh-statement-ack-571: to a statement
+            return f"Understood, {honorific}. Nothing was changed." if honorific else "Understood. Nothing was changed."
         return f"I'm here, {honorific}. Nothing was changed." if honorific else "I'm here. Nothing was changed."
     waits = _jh_join(list(dict.fromkeys(st["waiting"]))) if st["waiting"] else ""
     waits = f"{waits[:1].upper()}{waits[1:]} is waiting for your confirmation, {honorific}." if waits else ""
