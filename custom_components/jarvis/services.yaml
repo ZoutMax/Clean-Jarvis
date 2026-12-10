@@ -821,6 +821,12 @@ light_memory_restore:
       selector:
         area:
           multiple: true
+    hand_until_empty:  # jh-lights-601 yaml
+      name: Hand change holds until the room was empty
+      required: false
+      default: false
+      selector:
+        boolean:
     pause_minutes:
       name: Hand-change pause (minutes)
       required: false

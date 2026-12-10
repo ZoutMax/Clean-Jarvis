@@ -791,7 +791,10 @@ def _label_ids(hass) -> dict:
 
 
 async def _configs(hass) -> list:
-    return [config(_label_ids(hass), _nr_label(hass)), switches_config(_label_ids(hass))]
+    # step 600: ONE heating controller replaces Room heating (step 290) and Heater switches (step 545); config() and
+    # switches_config() stay here for reference and the older steps' tests, but JARVIS no longer makes them
+    from . import heating_controller as hc
+    return [hc.config(_label_ids(hass), _nr_label(hass))]
 
 
 async def _create(hass, domain: str, data: dict):
@@ -872,16 +875,49 @@ def panel_config(hass) -> dict:
     return {"jh_heating_status": dict(PACK.st(hass).get("status") or {})}
 
 
+async def _retire(hass) -> None:
+    """Step 600: once the controller is there, the automations it replaces are switched off once (kept in the file)."""
+    if not PACK.enabled(hass):
+        return
+    try:
+        from . import heating_controller as hc
+        mem = await PACK.mem(hass)
+        if mem.get("retired_600") is None:
+            done = await hc.retire(hass, mem)
+            if mem.get("retired_600") is not None:
+                await PACK.save(hass)
+            if done:
+                _LOGGER.warning("JARVIS presence heating: the heating controller replaces %s (switched off, kept in automations.yaml)",
+                                ", ".join(done))
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("JARVIS presence heating: the replaced automations were not switched off: %s", exc)
+
+
 async def async_sync(hass) -> dict:
-    return await PACK.sync(hass, _configs, _helpers)
+    status = await PACK.sync(hass, _configs, _helpers)
+    await _retire(hass)
+    return status
 
 
 async def async_switch(hass, on: bool) -> None:
     await PACK.switch(hass, on, _configs, _helpers)
+    if on:
+        hass.async_create_task(_retire_later(hass))
+
+
+async def _retire_later(hass) -> None:
+    """The sync runs in its own task (and only once Home Assistant has started): try every 10 s for 10 minutes."""
+    for _ in range(60):
+        await asyncio.sleep(10)
+        await _retire(hass)
+        mem = await PACK.mem(hass)
+        if mem.get("retired_600") is not None or not PACK.enabled(hass):
+            return
 
 
 async def async_setup(hass, entry) -> None:
     await PACK.setup(hass, entry, _configs, _helpers)
+    hass.async_create_task(_retire_later(hass))   # step 600: an existing install gets the controller at start, then the old ones go off
     from homeassistant.helpers.event import async_track_time_interval
     from datetime import timedelta
 

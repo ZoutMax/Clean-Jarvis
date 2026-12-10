@@ -39,6 +39,13 @@ dark", made once with the option), is not switched off with its empty room while
 is already on". Rooms whose automation was made before step 556 keep their rule until that automation is deleted and the option
 is switched off and on.
 
+Step 601 (2026-12-10, the owner's lamp rules; the lights controller): the room automations are now "Lights controller: <room>"
+(id jarvis_lights_<area>); the step 188 ones (jarvis_presence_lights_<area>) are switched off once and kept in the file. A lamp
+switched by hand holds its room until the room has been empty for its off delay (no fixed 30 minutes): someone coming in after
+that gets the normal lamps again. An empty room wins over "Stays on when dark". A lamp that comes back ON from unavailable (a
+power cut, a reconnect) is no hand change: it goes off when its room is empty. Night mode stays per room (the room's own
+"Night mode" helper): rooms without one (living room, hallway, toilet) still light up for someone walking through at night.
+
 Hand changes are told apart here, in one place: a change by a login (app, dashboard, voice, JARVIS on someone's behalf) or one
 with no context at all (a device button or a vendor app) is by hand; not by hand are automations and scripts (a parent context),
 the echo of such a command (a context-less report of the same lamp within 30 s, as cloud integrations send), a lamp that comes back
@@ -93,7 +100,11 @@ ENTRY_LABEL = "Entry door"                 # step 503: label (entity or area) on
 LEFT_WINDOW_S = 1800                       # step 503: an entry door moved this long before the last resident's phone left = really left
 STAY_LABEL = "Stays on when dark"         # step 556: a lamp with this label stays on while the sun is down and someone is home
 STAY_ID = "jarvis_presence_stay_on_dark"   # step 556: the one automation that switches those lamps on
-ID_PREFIX = "jarvis_presence_lights_"
+ID_PREFIX = "jarvis_lights_"               # step 601: the lights controller's per-room automations (hand holds until empty)
+ALIAS_PREFIX = "Lights controller: "       # step 601: the room automation's name (app_follow renames it with its area)
+OLD_PREFIX = "jarvis_presence_lights_"     # step 188 automations: switched off once by step 601 (kept in the file)
+RETIRED_KEY = "retired_601"
+RECONNECT_CHECK_S = (30, 120)              # step 601: a lamp back from unavailable is checked after these seconds
 PRESENCE_CLASSES = ("occupancy", "presence", "motion")
 STORE_KEY = "jarvis.presence_lighting"
 EVERY = timedelta(minutes=5)
@@ -221,6 +232,28 @@ def plan(home: dict, mem: dict, existing: set) -> list:
     done = set((mem or {}).get("created") or {})
     return [aid for aid in sorted(home.get("areas") or {})
             if qualifies(home, aid) and aid not in done and automation_id(aid) not in existing]
+
+
+def room_off_minutes(home: dict, area_id, default) -> float:
+    """Step 601: the room's off delay as the automation computes it: an area label 'Lights off after N min', else default."""
+    names = home.get("labels") or {}
+    for lid in ((home.get("areas") or {}).get(area_id) or {}).get("labels") or ():
+        m = re.findall(OFF_AFTER_RE, ("%s %s" % (lid, names.get(lid, ""))).lower())
+        if m:
+            return float(m[0])
+    return float(default)
+
+
+def room_presence(home: dict, area_id) -> str:
+    """Step 601: 'occupied' (a presence sensor of the room is on), 'empty' (all report off) or 'unknown' (none, or one offline)."""
+    sts = [_state(home, e) for e in presence_sensors(home, area_id)]
+    if not sts:
+        return "unknown"
+    if "on" in sts:
+        return "occupied"
+    if any(x in NOT_STATES for x in sts):
+        return "unknown"
+    return "empty"
 
 
 def is_dark(home: dict, area_id, sun_elevation=SUN_ELEVATION, lux_below=LUX_BELOW) -> bool:
@@ -431,7 +464,7 @@ _T_OFFM = ("{%- set om = namespace(v=off_minutes | float(5)) -%}"
            "{%- if mm %}{% set om.v = mm[0] | float(5) %}{% endif -%}{%- endfor -%}{%- set off_m = om.v -%}")
 _T_LONG = ("{%- set lo = namespace(l=[]) -%}"
            "{%- set sdark = (state_attr('sun.sun', 'elevation') | float(90)) < (sun_elevation | float(3)) -%}"   # step 556
-           "{%- for l in lamps if l.state == 'on' and not (sdark and l.entity_id in stay) and (l.last_changed < now() - timedelta(minutes=off_m)"
+           "{%- for l in lamps if l.state == 'on' and (l.last_changed < now() - timedelta(minutes=off_m)"
            " or (as_timestamp(now()) - last >= 2 * off_m * 60 and l.context.user_id is none and l.entity_id in label_entities('Reconnecting lamp'))) -%}"   # 2026-11-25: only a lamp with the label 'Reconnecting lamp' (its connection drops and returns, so it looks just switched on) is put off this early; any other lamp switched on outside Home Assistant keeps its room's delay
            "{%- set lo.l = lo.l + [l] -%}{%- endfor -%}{%- set long_on = lo.l -%}")
 # step 430: only the sensors that report count; a room whose sensors are ALL offline is never "empty" (maybe someone is there)
@@ -475,12 +508,13 @@ def automation_config(area_id, area_name, off_minutes=DEFAULT_OFF, pause_minutes
     name = str(area_name or area_id)
     return {
         "id": automation_id(area_id),
-        "alias": "Presence lighting: %s" % name,
+        "alias": ALIAS_PREFIX + name,
         "description": (
-            "Made by JARVIS (Settings > Optional pages > Presence lighting) for %s; yours to edit. Someone comes in and every lamp "
+            "Made by JARVIS (Settings > Optional pages > Presence lighting, step 601) for %s; yours to edit. Someone comes in and every lamp "
             "is off: the room comes back exactly as it was left (JARVIS's light memory), otherwise the lamps go on when it is dark "
-            "(sun below sun_elevation degrees, or a room light sensor under lux_below lx or saying Dark) and no lamp was switched by "
-            "hand in the last pause_minutes. Empty for off_minutes: the lamps that were on that long are remembered and switched off. "
+            "(sun below sun_elevation degrees, or a room light sensor under lux_below lx or saying Dark). A lamp switched by hand "
+            "holds the room until it has been empty for off_minutes (step 601). Empty for off_minutes: the lamps that were on that "
+            "long are remembered and switched off (also lamps with the label 'Stays on when dark'). "
             "Nothing happens in night mode (an input_boolean in this room with the label '%s' is on, or between night_from and "
             "night_to, HH:MM) or when the room has the label '%s'. Lamps with the label '%s' are left alone. After a restart the room "
             "is checked again one minute later. The settings are the variables below. Step 450: a room with the area label '%s' "
@@ -497,6 +531,7 @@ def automation_config(area_id, area_name, off_minutes=DEFAULT_OFF, pause_minutes
             "area": str(area_id),
             "off_minutes": int(off_minutes),
             "pause_minutes": int(pause_minutes),
+            "hand_until_empty": True,                     # step 601: a hand change holds until the room was empty off_minutes
             "keep_hours": KEEP_HOURS,
             "room_keep_hours": ROOM_KEEP_HOURS,          # step 556
             "stay_label": STAY_LABEL,
@@ -545,7 +580,8 @@ def automation_config(area_id, area_name, off_minutes=DEFAULT_OFF, pause_minutes
                      {"alias": "Bring the room back as it was left (JARVIS's light memory), if it has one",
                       "action": "jarvis.light_memory_restore", "continue_on_error": True,
                       "data": {"area_id": "{{ area }}", "pause_minutes": "{{ pause_minutes }}", "keep_hours": "{{ keep_hours }}",
-                               "room_keep_hours": "{{ room_keep_hours | default(1) }}"},
+                               "room_keep_hours": "{{ room_keep_hours | default(1) }}",
+                               "hand_until_empty": "{{ hand_until_empty | default(false) }}"},
                       "response_variable": "memory"},
                      {"alias": "No memory: the lamps go on when it is dark and no lamp was switched by hand lately",
                       "if": [{"condition": "template",
@@ -712,9 +748,34 @@ async def async_sync(hass) -> dict:
     return status
 
 
+async def retire(hass, mem: dict) -> list:
+    """Step 601, once: the step 188 room automations (id jarvis_presence_lights_<area>) are switched off and taken out of the
+    option's lists, so the lights controller's automations (jarvis_lights_<area>) replace them. They stay in automations.yaml as
+    they are (switch one on again in Settings > Automations to undo). Returns the entities switched off."""
+    from . import kit_automations as ka
+    if mem.get(RETIRED_KEY) is not None:
+        return []
+    have = await ka.existing_ids(hass)
+    old = sorted(i for i in have if str(i).startswith(OLD_PREFIX))
+    if any(ka.entity_id_for(hass, i) is None for i in old):
+        return []   # not loaded yet (Home Assistant still starting): the next run tries again
+    done = await ka.set_on(hass, old, False)
+    mem["created"] = {a: i for a, i in (mem.get("created") or {}).items() if not str(i).startswith(OLD_PREFIX)}
+    mem["disabled"] = [i for i in mem.get("disabled") or [] if not str(i).startswith(OLD_PREFIX)]
+    mem[RETIRED_KEY] = old
+    await _save(hass)
+    if old:
+        _LOGGER.warning("JARVIS lights controller: %d presence lighting automations switched off (replaced, kept in the file)",
+                        len(old))
+    return done
+
+
 async def _sync(hass) -> dict:
     from . import kit_automations as ka
     mem = await _mem(hass)
+    await retire(hass, mem)
+    if mem.get(RETIRED_KEY) is None:
+        return {"state": "waiting"}   # step 601: the old room automations are not loaded yet; never both at once
     ids = list((mem.get("created") or {}).values()) + ([STAY_ID] if mem.get("stay_made") else [])
     if not enabled(hass):
         switched = await ka.set_on(hass, ids, False)
@@ -838,13 +899,39 @@ async def save_memory(hass, area_ids=None, entity_ids=None, source="room") -> di
     return out
 
 
-def _paused(mem, aid, pause_minutes, now) -> bool:
-    return now - float((mem.get("hand") or {}).get(aid) or 0) < float(pause_minutes) * 60
+def _paused(mem, aid, pause_minutes, now, until_empty=False) -> bool:
+    """A hand change pauses the room: for pause_minutes, or (step 601, until_empty) until the room was empty for its off delay
+    after it (the mark is dropped by hand_released; KEEP_HOURS at most)."""
+    ts = float((mem.get("hand") or {}).get(aid) or 0)
+    if until_empty:
+        return bool(ts) and now - ts < KEEP_HOURS * 3600
+    return now - ts < float(pause_minutes) * 60
+
+
+def flag(value) -> bool:
+    """A service field that may come as a bool or as the text of a rendered template."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "on")
+    return bool(value)
+
+
+def hand_released(hand_ts, empty_from, now, off_minutes) -> bool:
+    """Step 601: the room was empty from empty_from until now (someone just came in); the hand mark set at hand_ts ends when the
+    room was empty for off_minutes after the hand change."""
+    if not hand_ts:
+        return False
+    return now - max(float(hand_ts), float(empty_from or 0)) >= float(off_minutes) * 60
+
+
+def reconnect_off(room) -> bool:
+    """Step 601 (the owner: a power cut or a reconnect is no hand change): a lamp that came back ON from unavailable goes off when
+    its room is empty. room: 'empty', 'occupied' or 'unknown' (sensors offline or none)."""
+    return room == "empty"
 
 
 async def restore_memory(hass, area_ids=None, pause_minutes=DEFAULT_PAUSE, keep_hours=KEEP_HOURS, only_dark=False,
                          source=None, sun_elevation=SUN_ELEVATION, lux_below=LUX_BELOW, context=None,
-                         room_keep_hours=ROOM_KEEP_HOURS) -> dict:
+                         room_keep_hours=ROOM_KEEP_HOURS, hand_until_empty=False) -> dict:
     """Bring rooms back from their memory. only_dark (welcome home): only rooms where it is dark, no night mode, no lamp on and
     no hand change within pause_minutes. Returns {restored: [entity ids], memory: bool, paused: bool, areas: {area: what}}."""
     home = read_home(hass)
@@ -854,7 +941,9 @@ async def restore_memory(hass, area_ids=None, pause_minutes=DEFAULT_PAUSE, keep_
     out = {"restored": [], "memory": False, "paused": False, "areas": {}}
     effects, changed = [], False
     for aid in wanted:
-        paused = _paused(mem, aid, pause_minutes, now)
+        if hand_until_empty and release_hand(hass, home, mem, aid, now):   # step 601
+            changed = True
+        paused = _paused(mem, aid, pause_minutes, now, hand_until_empty)
         out["paused"] = out["paused"] or paused
         entry = mem["memory"].get(aid)
         if entry is None:
@@ -1032,7 +1121,8 @@ async def _svc_restore(hass, call):
     return await restore_memory(hass, d.get("area_id"), num("pause_minutes", DEFAULT_PAUSE), num("keep_hours", KEEP_HOURS),
                                 bool(d.get("only_dark", False)), d.get("source") or None, num("sun_elevation", SUN_ELEVATION),
                                 num("lux_below", LUX_BELOW), context=_child(call),
-                                room_keep_hours=num("room_keep_hours", ROOM_KEEP_HOURS))
+                                room_keep_hours=num("room_keep_hours", ROOM_KEEP_HOURS),
+                                hand_until_empty=flag(d.get("hand_until_empty", False)))
 
 
 async def _svc_forget(hass, call):
@@ -1083,15 +1173,23 @@ def _note_change(hass, event) -> None:
     if not eid.startswith("light."):
         if dev:
             st.setdefault("sibling", {})[dev] = now
+        if eid.startswith("binary_sensor.") and new is not None and old is not None and old.state == "on" \
+                and new.state == "off" and (getattr(new, "attributes", None) or {}).get("device_class") in PRESENCE_CLASSES:
+            st.setdefault("off_at", {})[eid] = now   # step 601: when the room may have become empty (see release_hand)
         return
     if new is None or old is None:
         return
+    if old.state in NOT_STATES and new.state == "on" and enabled(hass):   # step 601: a power cut or reconnect, not a hand
+        hass.async_create_background_task(_reconnect_wait(hass, eid), "jarvis lights reconnect")
     ctx = getattr(new, "context", None)
     uid, parent = getattr(ctx, "user_id", None), getattr(ctx, "parent_id", None)
     if parent and not uid:
         st.setdefault("auto", {})[eid] = now
     if not is_hand_change(old.state, new.state, uid, parent, now, st.get("started"), (st.get("auto") or {}).get(eid, 0.0),
                           (st.get("sibling") or {}).get(dev, 0.0) if dev else 0.0):
+        return
+    if _run_context(hass, getattr(ctx, "id", None)):   # step 601: a run of an automation or script (also one started by a login)
+        st.setdefault("auto", {})[eid] = now
         return
     mem = st.get("mem")
     if mem is None or not (mem.get("memory") or mem.get("created")):   # nothing to pause or drop: no store writes
@@ -1106,6 +1204,87 @@ def _note_change(hass, event) -> None:
         if ((mem.get("day") or {}).get(area) or {}).get("handed"):   # step 201: a handed-over day look goes with it (armed ones stay)
             mem["day"].pop(area, None)
     _save_later(hass)
+
+
+def _ts(value) -> float:
+    return value.timestamp() if hasattr(value, "timestamp") else float(value or 0)
+
+
+def _run_context(hass, ctx_id) -> bool:
+    """Step 601: the change was made by an automation or script run (its context is the one the automation or script entity shows
+    since it was triggered): a minute-tick run has no parent context and would otherwise look like a hand."""
+    if not ctx_id:
+        return False
+    try:
+        return any(getattr(getattr(x, "context", None), "id", None) == ctx_id
+                   for x in list(hass.states.async_all("automation")) + list(hass.states.async_all("script")))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def release_hand(hass, home, mem, aid, now) -> bool:
+    """Step 601: someone is in the room again; its hand mark ends when the room had been empty for its off delay after the hand
+    change: from the last time one of its presence sensors switched off (recorded by the listener) or, for a sensor that is off
+    now, its last change. Called by the restore service, so it never races the presence event. True when the mark was dropped."""
+    ts = (mem.get("hand") or {}).get(aid)
+    if not ts:
+        return False
+    off_at = _st(hass).get("off_at") or {}
+    times = []
+    for e in presence_sensors(home, aid):
+        s = hass.states.get(e)
+        if s is not None and s.state == "on" and now - _ts(getattr(s, "last_changed", now)) > ARRIVE_SECONDS:
+            return False   # another sensor has been on all along: the room was never empty
+        if e in off_at:
+            times.append(float(off_at[e]))
+        elif s is not None and s.state == "off":
+            times.append(_ts(getattr(s, "last_changed", 0)))
+        elif _st(hass).get("started"):
+            times.append(float(_st(hass)["started"]))   # not seen switching off since the start: off at least since then
+    if not times:
+        return False
+    if hand_released(ts, max(times), now, room_off_minutes(home, aid, off_minutes(hass))):
+        mem["hand"].pop(aid, None)
+        return True
+    return False
+
+
+async def _reconnect_wait(hass, eid) -> None:
+    """Step 601: a lamp came back ON from unavailable (a power cut, a reconnect). Not a hand change: once its room's sensors
+    report, the lamp goes off when the room is empty (checked after 30 s, again after 2 min while the sensors are offline)."""
+    waited = 0
+    for i, at in enumerate(RECONNECT_CHECK_S):
+        await asyncio.sleep(at - waited)
+        waited = at
+        s = hass.states.get(eid)
+        if s is None or s.state != "on" or not enabled(hass):
+            return
+        home = read_home(hass)
+        mem = await _mem(hass)
+        aid = next((a for a in sorted(mem.get("created") or {}) if eid in lamps(home, a)), None)
+        if not aid:
+            return
+        from . import kit_automations as ka
+        aut = ka.entity_id_for(hass, mem["created"][aid])
+        if not aut or getattr(hass.states.get(aut), "state", "off") != "on":
+            return   # the room's automation is switched off: leave the room alone
+        room = room_presence(home, aid)
+        if room == "unknown" and i + 1 < len(RECONNECT_CHECK_S):
+            continue
+        if not reconnect_off(room):
+            return
+        try:
+            from homeassistant.core import Context
+            ctx = Context(parent_id=Context().id)
+        except Exception:  # noqa: BLE001
+            ctx = None
+        _st(hass).setdefault("auto", {})[eid] = time.time()
+        try:
+            await hass.services.async_call("light", "turn_off", {"entity_id": eid}, blocking=True, context=ctx)
+            _LOGGER.info("JARVIS lights controller: %s came back on in the empty %s, switched off", eid, aid)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("JARVIS lights controller: %s not switched off: %s", eid, exc)
+        return
 
 
 def _save_later(hass) -> None:
@@ -1150,7 +1329,7 @@ async def async_setup(hass, entry) -> None:
     @callback
     def _filter(event_data) -> bool:
         eid = str(event_data.get("entity_id") or "")
-        return eid.startswith(("light.", "input_boolean.")) or eid in (st.get("devices") or {})   # step 201: + night-mode helpers
+        return eid.startswith(("light.", "input_boolean.", "binary_sensor.")) or eid in (st.get("devices") or {})   # 201 / 601
 
     @callback
     def _changed(event):

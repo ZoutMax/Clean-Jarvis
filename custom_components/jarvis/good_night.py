@@ -3,7 +3,8 @@
 One ordinary Home Assistant script (scripts.yaml, the file and format the script editor writes, label "JARVIS good night"):
 Night mode on in the sleeping rooms (every switch or helper labelled "Night mode"), every lamp off (except lamps labelled
 "No presence lighting"), every heater labelled "Heater" off (never "Manual heater"; a thermostat that cannot switch off goes to 16),
-and, when the presence-heating helper exists, those rooms count as a deliberate off so the heater stays off. Everything is read
+and (step 600) no pause entry: the heating controller clears every pause entry and keep-warm switch when Good night has
+finished, so the heaters start normally again the next day. Everything is read
 from Home Assistant when the script runs; nothing names a home, a person, a room or a device.
 
 Made once, by id, at JARVIS start. A script with that id (yours, or one you changed) is never rewritten; one you deleted is not made
@@ -78,14 +79,6 @@ def script_config() -> dict:
                                      "s.attributes.supported_features | int(0) | bitwise_and(1) %}{% set ns.e = ns.e + [s.entity_id] %}"
                                      "{% endif %}{% endfor %}{{ ns.e }}"},
              "data": {"temperature": 16}, "continue_on_error": True},
-            {"alias": "Presence heating: count it as a deliberate off, so the heater stays off",
-             "if": [{"condition": "template", "value_template": "{{ off_areas | count > 0 and states." + PAUSES + " is defined }}"}],
-             "then": [{"action": "input_text.set_value", "target": {"entity_id": PAUSES},
-                       "data": {"value": "{% set ns = namespace(l=[]) %}{% for p in states('" + PAUSES + "').split(';') "
-                                         "if '=' in p and p.split('=')[0] not in off_areas %}{% set ns.l = ns.l + [p] %}{% endfor %}"
-                                         "{% for a in off_areas %}{% set ns.l = ns.l + [a ~ '=' ~ (now().timestamp() | int)] %}{% endfor %}"
-                                         "{{ ns.l | join(';') }}"},
-                       "continue_on_error": True}]},
         ],
     }
 

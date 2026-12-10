@@ -176,14 +176,14 @@ def alias_renames(old_names: dict, areas: dict) -> dict:
     renamed since (old_names: {area_id: name before})."""
     out = {}
     try:
-        from .presence_lighting import automation_id as pl_id
+        from .presence_lighting import automation_id as pl_id, ALIAS_PREFIX as pl_prefix   # step 601: "Lights controller: "
     except Exception:  # noqa: BLE001
-        pl_id = None
+        pl_id, pl_prefix = None, ""
     for aid, old in (old_names or {}).items():
         new = ((areas or {}).get(aid) or {}).get("name")
         if not new or new == old:
             continue
-        for fn, prefix in ((pl_id, "Presence lighting: "),):   # step 290: heating is one automation for every room
+        for fn, prefix in ((pl_id, pl_prefix),):   # step 290: heating is one automation for every room
             if fn is not None:
                 out[fn(aid)] = (prefix + str(old), prefix + str(new), str(old), str(new))
     return out
