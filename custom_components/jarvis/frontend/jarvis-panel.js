@@ -4285,6 +4285,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         + '<div class="appliance-intro">JARVIS hit an error while drawing this page \u2014 usually a stale entity still referenced in configuration. The details are in your browser console (F12). Reloading often clears it; if not, please report the console error.</div></div>';
     }
     this.shadowRoot.innerHTML = this._styles() + this._jhMobileCss() + body;   // jh-mobile-210
+    this._jhRowIntoView();   // jh-ui-polish-574
     // Stamp each Settings card with its section BEFORE localization rewrites the
     // heading text — otherwise a translated UI can't be matched back to a section.
     try {
@@ -5352,7 +5353,9 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           <div class="cfg-row"><label>${this._esc(s.title)} <span class="mode-bind-sub">${this._esc(s.sub)}</span></label>${admin ? `<button class="toggle-btn ${on ? "on" : "off"}" data-cfg-key="${this._esc(s.key)}" data-cfg-val="${on ? "false" : "true"}">${on ? "ON" : "OFF"}</button>` : `<span class="mode-bind-sub">${on ? "ON" : "OFF"}</span>`}</div>
           <div class="jh-opt-state"><span class="jh-opt-where">${where}</span>${btns}</div>
           ${f === "login" && admin && on ? `<div class="cfg-row"><label>System status on the login screen <span class="mode-bind-sub">counts only (devices offline, integrations failing), never names; only on the home network, never through the internet address</span><!-- jh-loginstatus-250 --></label><button class="toggle-btn ${c.jh_login_status === true ? "on" : "off"}" data-cfg-key="jh_login_status" data-cfg-val="${c.jh_login_status === true ? "false" : "true"}">${c.jh_login_status === true ? "ON" : "OFF"}</button></div>
-          <div class="cfg-row"><label>Voice "Identify yourself." <span class="mode-bind-sub">once when the login page opens; if the browser blocks sound, on the first tap or key press</span></label><button class="toggle-btn ${c.jh_login_voice !== false ? "on" : "off"}" data-cfg-key="jh_login_voice" data-cfg-val="${c.jh_login_voice !== false ? "false" : "true"}">${c.jh_login_voice !== false ? "ON" : "OFF"}</button></div>` : ""}
+          <div class="cfg-row"><label>Voice "Identify yourself." <span class="mode-bind-sub">once when the login page opens; if the browser blocks sound, on the first tap or key press</span></label><button class="toggle-btn ${c.jh_login_voice !== false ? "on" : "off"}" data-cfg-key="jh_login_voice" data-cfg-val="${c.jh_login_voice !== false ? "false" : "true"}">${c.jh_login_voice !== false ? "ON" : "OFF"}</button></div>
+          <div class="cfg-row"><!-- jh-login-mm --><label>Multimedia login <span class="mode-bind-sub">adds a JARVIS | Multimedia switch to the login screen; with Multimedia selected, LOG IN checks the Home Assistant name and password and signs the user in at the address below (needs a sign-in service there that answers /jarvis-signin/check; see the Clean Jarvis docs)</span></label><button class="toggle-btn ${c.jh_login_multimedia === true ? "on" : "off"}" data-cfg-key="jh_login_multimedia" data-cfg-val="${c.jh_login_multimedia === true ? "false" : "true"}">${c.jh_login_multimedia === true ? "ON" : "OFF"}</button></div>
+          ${c.jh_login_multimedia === true ? `<div class="cfg-row"><label>Multimedia address <span class="mode-bind-sub">like https://home.example.com:88 (no path); the switch only appears when this is filled in</span></label><input class="cfg-field cfg-text" type="text" data-cfg-key="jh_login_multimedia_url" value="${this._esc(c.jh_login_multimedia_url || "")}" placeholder="https://home.example.com:88" aria-label="Multimedia address"></div>` : ""}` : ""}
           ${f === "overview" && admin && on ? `<div class="cfg-row"><!-- jh-overview-cams (step 158) --><label>Cameras for everyone <span class="mode-bind-sub">off: only administrators see the cameras; applied at the next update, within 5 minutes</span></label><button class="toggle-btn ${c.jh_overview_cams_all === true ? "on" : "off"}" data-cfg-key="jh_overview_cams_all" data-cfg-val="${c.jh_overview_cams_all === true ? "false" : "true"}">${c.jh_overview_cams_all === true ? "ON" : "OFF"}</button></div>` : ""}
           ${f === "rooms" && admin && on ? `<div class="cfg-row"><!-- jh-rooms-dashboard --><label>Dashboard address <span class="mode-bind-sub">lower case with a hyphen; an existing dashboard there is kept as it is</span></label><input class="cfg-field jh-rooms-url-in" type="text" maxlength="64" aria-label="Rooms dashboard address" value="${this._esc(c.jh_rooms_url || "dashboard-rooms")}"></div>
           <div class="cfg-row"><label>Cameras for everyone <span class="mode-bind-sub">off: new camera sections only administrators see</span></label><button class="toggle-btn ${c.jh_rooms_cams_all === true ? "on" : "off"}" data-cfg-key="jh_rooms_cams_all" data-cfg-val="${c.jh_rooms_cams_all === true ? "false" : "true"}">${c.jh_rooms_cams_all === true ? "ON" : "OFF"}</button></div>
@@ -16229,7 +16232,7 @@ ${this._renderExcludedEntities(d)}
   _jhMobileCss() {
     const C = this.constructor;
     if (typeof C._jhMobileCssText === 'string') return C._jhMobileCssText;
-    let rules = [];
+    let rules = [], rulesM = [];   // jh-ui-polish-574: rules inside a media query stay phone-only
     try {
       const css = String(this._styles()).replace(/<\/?style>/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
       const stack = [], seen = new Set();
@@ -16240,15 +16243,26 @@ ${this._renderExcludedEntities(d)}
           const pre = stack.pop() || '', body = buf; buf = '';
           if (!pre || pre[0] === '@' || stack.some((s) => /keyframes/.test(s)) || /^(from|to|[\d.]+%)/.test(pre)) continue;
           const m = /(?:^|[;\s])font-size\s*:\s*([\d.]+)px\s*(!\s*important)?/.exec(body);
-          if (m && parseFloat(m[1]) < 12 && !seen.has(pre)) { seen.add(pre); rules.push(pre + (m[2] ? ' { font-size: 12px !important; }' : ' { font-size: 12px; }')); }
+          const inM = stack.some((s) => /^@media/.test(s)), key = (inM ? 'M' : '') + pre;
+          if (m && parseFloat(m[1]) < 12 && !seen.has(key)) { seen.add(key); (inM ? rulesM : rules).push(pre + (m[2] ? ' { font-size: 12px !important; }' : ' { font-size: 12px; }')); }
         } else buf += ch;
       }
     } catch (e) { rules = []; }
     const inline = [];
     for (let v = 5; v < 12; v += 0.5) inline.push(`[style*="font-size:${v}px"]`, `[style*="font-size: ${v}px"]`);
-    C._jhMobileCssText = '<style id="jh-mobile-210">\n@media (max-width: 600px), (pointer: coarse) and (max-width: 940px) {\n  '
-      + rules.join('\n  ') + '\n  ' + inline.join(', ') + ' { font-size: 12px !important; }\n}\n' + C._jhMobileStatic + '</style>';
+    C._jhMobileCssText = '<style id="jh-mobile-210">\n@media all {   /* jh-ui-polish-574: the 12 px floor on every screen */\n  '
+      + rules.join('\n  ') + '\n  ' + inline.join(', ') + ' { font-size: 12px !important; }\n}\n@media (max-width: 600px), (pointer: coarse) and (max-width: 940px) {\n  ' + rulesM.join('\n  ') + '\n}\n' + C._jhMobileStatic + C._jhPolishStatic + '</style>';
     return C._jhMobileCssText;
+  }
+
+  // jh-ui-polish-574 (step 574): the open tab (and the open Settings section) scrolls into view inside its swipeable row
+  _jhRowIntoView() {
+    try {
+      for (const sel of ['.tab-bar .tab.active', '.settings-subnav .settings-subnav-btn.active']) {
+        const a = this.shadowRoot.querySelector(sel), bar = a && a.parentElement;
+        if (bar && bar.scrollWidth > bar.clientWidth + 2) bar.scrollLeft = Math.max(0, a.offsetLeft - (bar.clientWidth - a.offsetWidth) / 2);
+      }
+    } catch (e) { /* cosmetic only */ }
   }
 
   _styles() {
@@ -19706,6 +19720,7 @@ ${this._renderExcludedEntities(d)}
 
 // Register the custom element — must match webcomponent_name in panel registration
 JarvisPanel._jhMobileStatic = "\n@media (pointer: coarse) and (max-width: 940px) {\n  /* jh-mobile-210 touch: at least 44 x 44 px for everything that is tapped */\n  button, select, [role=tab], [role=button], [role=switch], .camchip, .floor-tab, .view-btn, .area-light, .chip, .seg button {\n    min-height: 44px !important; min-width: 44px !important; box-sizing: border-box; }\n  input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), textarea { min-height: 44px !important; box-sizing: border-box; }\n  input[type=checkbox], input[type=radio] { min-width: 22px; min-height: 22px; }\n  label:has(> input[type=checkbox]), label:has(> input[type=radio]) { min-height: 44px; display: flex; align-items: center; gap: 8px; }\n  .cfg-row > label[for] { min-height: 44px; display: flex; flex-direction: column; justify-content: center; }\n  .camchip, .area-light { display: inline-flex !important; align-items: center; justify-content: center; }\n  .tab-bar { gap: 4px; }\n  .view-presets { flex-wrap: wrap; gap: 6px; }\n  .house3d-scene { touch-action: pan-y; overflow: hidden; }   /* two fingers zoom the house, the page does not */\n  /* the settings switches keep their pill shape at the touch size */\n  .settings-page .toggle-btn { min-width: 80px !important; height: 44px; border-radius: 22px; padding: 0 12px 0 40px; }\n  .settings-page .toggle-btn.on { padding: 0 40px 0 12px; }\n  .settings-page .toggle-btn::before { top: 50%; left: 7px; width: 26px; height: 26px; margin-top: -13px; }\n  .settings-page .toggle-btn.on::before { transform: none; left: auto; right: 7px; }\n}\n@media (max-width: 600px), (pointer: coarse) and (max-width: 940px) {\n  /* jh-mobile-210: with 12 px text the two face badges no longer fit side by side: the source goes to the photo's bottom */\n  .faces-srcchip { top: auto; bottom: 6px; letter-spacing: 0; }\n  .faces-badge { letter-spacing: 0; }\n  /* the bigger CLEAN reaches under the question's first line: its buttons start below CLEAN, so a double tap hits no button */\n  .chat-ask > .chat-clean { margin-top: 14px; }\n}\n@media (max-width: 600px) {\n  /* jh-mobile-210: a setting with a dropdown puts the dropdown under its label, so long explanations are not squeezed */\n  .settings-page .cfg-row:has(> select), .settings-page .toggle-row:has(> select) { grid-template-columns: minmax(0, 1fr); }\n  .settings-page .cfg-row:has(> select) > select, .settings-page .toggle-row:has(> select) > select {\n    grid-column: 1; grid-row: auto; width: 100%; min-width: 0; max-width: 100%; }\n}\n";   // jh-mobile-210
+JarvisPanel._jhPolishStatic = "\n/* jh-ui-polish-574 */\n@media (min-width: 601px) {\n  .tab-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; scrollbar-color: rgba(0, 242, 254, 0.35) transparent; }\n  .tab { flex: 0 0 auto; white-space: nowrap; }\n}\n@media (min-width: 601px) and (max-width: 1700px) {\n  .tab { padding: 10px 12px; letter-spacing: 0.08em; }\n}\n@media (min-width: 601px) and (max-width: 1100px) {\n  .masthead { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: \"menu brand\" \"right right\"; }\n  .masthead > .greeting { display: none; }\n  .masthead > .brand { flex-wrap: nowrap; }\n}\n@media (min-width: 1101px) and (max-width: 1500px) {\n  .masthead { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: \"brand right\"; align-items: center; }\n  .masthead > .greeting { display: none; }\n  .masthead > .brand { flex-wrap: nowrap; }\n  .masthead > .brand > .status-badge { display: none; }\n  .masthead > .brand { white-space: nowrap; }\n  .masthead > .brand > span:not(.status-badge) { display: none; }   /* the version text gives way when the header is tight */\n  .masthead-right { flex-wrap: nowrap; }\n  .masthead-right .gsearch-input { width: 130px; }\n}\n@media (max-width: 600px) {\n  .masthead { padding: 6px 8px; row-gap: 6px; }\n  .tab-bar { display: flex !important; flex-wrap: nowrap; overflow-x: auto; gap: 2px; padding: 0; scroll-snap-type: x proximity; scrollbar-width: none; }\n  .tab-bar::-webkit-scrollbar { display: none; }\n  .tab { flex: 0 0 auto !important; min-height: 44px; padding: 0 14px !important; white-space: nowrap !important; letter-spacing: 0.08em !important; scroll-snap-align: center; }\n  .settings-subnav { flex-wrap: nowrap; overflow-x: auto; padding: 6px 8px; scrollbar-width: none; }\n  .settings-subnav::-webkit-scrollbar { display: none; }\n  .settings-subnav > * { flex: 0 0 auto; }\n  .settings-subnav-btn { white-space: nowrap; min-height: 44px; }\n}\n/* residence controls: with the 12 px floor the view buttons no longer fit one row beside the style picker; let them wrap */\n.res-controls { flex-wrap: wrap; row-gap: 8px; }\n.res-controls .view-presets { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }\n";   // jh-ui-polish-574
 if (!customElements.get("jarvis-panel")) {
   customElements.define("jarvis-panel", JarvisPanel);
 }

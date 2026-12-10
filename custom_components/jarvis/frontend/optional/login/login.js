@@ -648,3 +648,103 @@
     blip();
   }, true);
 })();
+
+/* Multimedia sign-in switch (jh_login_multimedia). Only when the administrator switched "Multimedia login" on in the JARVIS
+   settings and gave its address: a small "JARVIS | Multimedia" switch sits in the card's bottom row between the language
+   picker and Help. JARVIS (the default, never remembered) leaves Home Assistant's own form completely alone. With Multimedia
+   selected, LOG IN (button or Enter) does not go to Home Assistant's login: the name and password are sent once, over the
+   page's own https connection, to <address>/jarvis-signin/check, which checks them against Home Assistant's own login and
+   answers a one-time code (or an error shown above the button). The page then opens <address>/jarvis-signin/go?code=...
+   there. The password is never stored, never put in an address and cleared from the field once it has been sent. */
+(function () {
+  "use strict";
+  try {
+    var me = document.currentScript || document.querySelector("script[data-jarvis-login]");
+    var base = ((me && me.dataset && me.dataset.mmUrl) || "").replace(/\/+$/, "");
+    var doc = document, root = doc.documentElement;
+    if (!/^https?:\/\/[^\/?#\s]+$/.test(base) || !root.classList.contains("jl-skin")) return;
+    var target = "jarvis", busy = false, box = null, msg = null, ticks = 0;
+    function stop(e) { e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation(); }
+    function auth() { return doc.querySelector("ha-authorize"); }
+    function field(name) { var a = auth(); return a ? a.querySelector('input[name="' + name + '"]') : null; }
+    function say(text, ok) {
+      var a = auth(), action = a && a.querySelector(".action");
+      if (!action) return;
+      if (!msg || !msg.parentNode) {
+        msg = doc.createElement("div");
+        msg.className = "jl-mm-msg";
+        msg.setAttribute("role", "alert");
+        action.parentNode.insertBefore(msg, action);
+      }
+      msg.textContent = text || "";
+      msg.className = "jl-mm-msg" + (ok ? " ok" : "") + (text ? " show" : "");
+    }
+    function pick(t) {
+      target = t;
+      root.classList.toggle("jl-mm", t === "multimedia");
+      if (box) Array.prototype.forEach.call(box.querySelectorAll("button"), function (b) {
+        b.setAttribute("aria-checked", b.getAttribute("data-t") === t ? "true" : "false");
+      });
+      say("");
+      if (window.jhHaptic) try { window.jhHaptic("selection", box); } catch (e) {}
+    }
+    function mount() {
+      var a = auth(), footer = a && a.querySelector(".footer");
+      if (!footer) return false;
+      if (box && box.parentNode === footer) return true;
+      box = doc.createElement("div");
+      box.className = "jl-target";
+      box.setAttribute("role", "radiogroup");
+      box.setAttribute("aria-label", "Log in to");
+      box.innerHTML = '<button type="button" role="radio" data-t="jarvis" aria-checked="' + (target === "jarvis") + '">JARVIS</button>' +
+                      '<button type="button" role="radio" data-t="multimedia" aria-checked="' + (target === "multimedia") + '">Multimedia</button>';
+      box.addEventListener("click", function (e) {
+        var b = e.target && e.target.closest ? e.target.closest("button[data-t]") : null;
+        if (b) { stop(e); if (!busy) pick(b.getAttribute("data-t")); }
+      });
+      var help = footer.querySelector(":scope > ha-button");
+      footer.insertBefore(box, help);
+      return true;
+    }
+    function failure(text) { busy = false; root.classList.remove("jl-mm-busy"); say(text); }
+    function submit() {
+      if (busy) return;
+      var u = field("username"), p = field("password");
+      var user = u ? u.value.trim() : "", pass = p ? p.value : "";
+      if (!user || !pass) { say("Enter your username and password."); return; }
+      busy = true; root.classList.add("jl-mm-busy"); say("Checking...", true);
+      var done = false;
+      fetch(base + "/jarvis-signin/check", { method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: user, password: pass }) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); })
+        .then(function (x) {
+          done = true;
+          if (p) p.value = "";
+          if (x.ok && x.j && x.j.code) { say("Opening Multimedia...", true); location.assign(base + "/jarvis-signin/go?code=" + encodeURIComponent(x.j.code)); return; }
+          failure((x.j && x.j.error) || "Sign-in failed.");
+        })
+        .catch(function () { if (!done) failure("Multimedia cannot be reached from here. It works at home only."); });
+    }
+    doc.addEventListener("click", function (e) {
+      if (target !== "multimedia") return;
+      var path = e.composedPath ? e.composedPath() : [];
+      for (var i = 0; i < path.length; i++) {
+        var n = path[i];
+        if (n && n.tagName === "HA-BUTTON" && n.closest && n.closest("ha-authorize .action")) { stop(e); submit(); return; }
+      }
+    }, true);
+    doc.addEventListener("keydown", function (e) {
+      if (target !== "multimedia" || e.key !== "Enter") return;
+      var t = e.target;
+      if (t && t.tagName === "INPUT" && t.closest && t.closest("ha-authorize") && (t.name === "username" || t.name === "password")) { stop(e); submit(); }
+    }, true);
+    doc.addEventListener("submit", function (e) { if (target === "multimedia" && auth() && auth().contains(e.target)) stop(e); }, true);
+    (function wait() {
+      if (!mount() && ++ticks < 100) setTimeout(wait, 200);
+      else if (ticks < 100) {
+        var a = auth();
+        if (a && window.MutationObserver) new MutationObserver(function () { mount(); }).observe(a, { childList: true, subtree: true });
+      }
+    })();
+  } catch (err) { if (window.console) console.warn("JARVIS login: Multimedia switch skipped", err); }
+})();

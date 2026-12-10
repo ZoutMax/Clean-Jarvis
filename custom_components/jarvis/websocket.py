@@ -2560,6 +2560,7 @@ PANEL_WRITABLE_KEYS = {
     "jh_watch_days",   # int 1-90: days the answer watcher keeps flagged answers
     "jh_watch_notify",   # bool: answer watcher notifies admins (no chat text)
     "jh_opt_login", "jh_login_status", "jh_login_voice",   # bool: jh-login-screen (step 136): the page, its status, its voice
+    "jh_login_multimedia", "jh_login_multimedia_url",   # jh-login-mm: bool switch + address (https://host[:port]) of the Multimedia sign-in
     "jh_opt_brand", "jh_opt_mediabar", "jh_opt_tuya",   # bool: jh-optional-looks (step 137)
     "jh_opt_assist",   # bool: jh-assist-history (step 139)
     "jh_opt_rooms", "jh_rooms_cams_all", "jh_rooms_url",   # jh-rooms-dashboard (step 182): bool, bool, dashboard address
@@ -3376,6 +3377,15 @@ async def ws_update_config(
     if key in ("jh_opt_login", "jh_login_status", "jh_login_voice") and not isinstance(value, bool):   # jh-login-screen
         connection.send_error(msg["id"], "invalid_" + key, "On or off only")
         return
+    if key == "jh_login_multimedia" and not isinstance(value, bool):   # jh-login-mm
+        connection.send_error(msg["id"], "invalid_" + key, "On or off only")
+        return
+    if key == "jh_login_multimedia_url":   # jh-login-mm: empty, or scheme://host[:port] only
+        from .login_screen import clean_mm_url as _jh_mm_clean
+        value = str(value or "").strip().rstrip("/")
+        if value and _jh_mm_clean(value) != value:
+            connection.send_error(msg["id"], "invalid_" + key, "Use an address like https://home.example.com:88 (no path)")
+            return
     if key == "jh_notify_private":   # jh-notify-private: admin_phones or notify_service
         try:
             from .jh_notify import clean_choice

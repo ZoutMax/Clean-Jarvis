@@ -664,7 +664,7 @@ def layout_view(home: Home, area, ents) -> dict:
             if j == len(runs) - 1 and j >= side and n_bottom < bottom:   # fewer groups than columns: the last fills the row
                 sec["column_span"] = bottom - n_bottom + 1
             sections.append(sec)
-    return {"type": "sections", "title": area["name"], "path": view_path(area["area_id"]), "icon": area.get("icon") or "mdi:home",
+    return {"type": "sections", "title": area["name"], "path": view_path(area["area_id"]),   # no icon: the tab shows the room name (step 574)
             "max_columns": ncols, "sections": sections}
 
 

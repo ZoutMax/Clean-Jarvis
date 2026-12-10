@@ -156,3 +156,26 @@ html.jl-skin ha-authorize .footer ha-language-picker{min-height:44px;display:inl
   #jl-bg *,#jl-core *,.jl-hud *,html.jl-skin body>.content{animation:none!important;transition:none!important}
   #jl-core .jl-scan{display:none}
 }
+
+/* ---------- Multimedia sign-in switch (jh_login_multimedia): "JARVIS | Multimedia" in the bottom row ---------- */
+html.jl-skin ha-authorize .footer .jl-target{display:inline-flex;gap:2px;padding:3px;border:1px solid rgba(95,212,255,.35);border-radius:10px;
+  background:rgba(2,10,18,.78)}
+html.jl-skin ha-authorize .footer .jl-target button{appearance:none;border:0;margin:0;cursor:pointer;min-height:34px;padding:0 12px;border-radius:7px;
+  background:transparent;color:#8fb8cc;font-family:Orbitron,Inter,sans-serif;font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;
+  white-space:nowrap;transition:background-color .2s,color .2s,box-shadow .2s}
+html.jl-skin ha-authorize .footer .jl-target button:hover{color:var(--jl-c3)}
+html.jl-skin ha-authorize .footer .jl-target button[aria-checked="true"]{background:linear-gradient(90deg,#1e9fd8,var(--jl-c));color:#021019;
+  box-shadow:0 0 12px rgba(95,212,255,.35)}
+html.jl-skin ha-authorize .footer .jl-target button:focus-visible{outline:2px solid var(--jl-c);outline-offset:1px}
+@media (pointer:coarse){html.jl-skin ha-authorize .footer .jl-target button{flex:1 1 0;min-height:40px}}
+html.jl-skin ha-authorize .jl-mm-msg{display:none;margin:0 0 10px;padding:9px 12px;border-radius:10px;border:1px solid rgba(255,77,94,.55);
+  background:rgba(40,6,12,.6);color:#ffd5da;font-family:Inter,system-ui,sans-serif;font-size:13px;line-height:1.4;text-align:left}
+html.jl-skin ha-authorize .jl-mm-msg.show{display:block}
+html.jl-skin ha-authorize .jl-mm-msg.ok{border-color:rgba(95,212,255,.45);background:rgba(2,18,30,.6);color:var(--jl-txt)}
+html.jl-skin.jl-mm-busy ha-authorize .action{opacity:.6;pointer-events:none}
+html.jl-skin ha-authorize .footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 12px}
+html.jl-skin ha-authorize .footer .jl-target{margin:0}
+/* the card is only ~320 px wide: language and Help share the first row, the switch gets its own full row below */
+html.jl-skin ha-authorize .footer .jl-target{order:3;flex:0 0 100%;box-sizing:border-box}
+html.jl-skin ha-authorize .footer .jl-target button{flex:1 1 0}
+@media (max-width:480px){html.jl-skin ha-authorize .footer .jl-target button{min-height:40px}}

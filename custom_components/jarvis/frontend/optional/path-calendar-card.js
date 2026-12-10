@@ -410,6 +410,7 @@ class PathCalendarCard extends HTMLElement {
           input[type=date]{flex:1 1 128px;min-width:0}
           .seg{flex:1 1 210px} .seg button{flex:1 1 auto;padding:8px 6px}
           .legend{font-size:13px;gap:4px 12px}
+          .map{min-height:max(320px,72vh)} /* step 574: the people sheet covers the lower half, the map above it stays usable */
         }
         /* jh-mobile-210: touch screens, 44 px buttons and fields */
         @media (pointer:coarse) and (max-width:940px){button,input{min-height:44px;box-sizing:border-box}}` }));
