@@ -49,7 +49,7 @@ AUTO_ALIAS = "Heating controller (all heater rooms)"
 RETIRED = (hr.AUTO_ID, hr.SW_AUTO_ID)   # the automations this one replaces (switched off once, never deleted)
 GN_LABEL = ("JARVIS good night", "jarvis_good_night")
 GN_SCRIPT = "good_night"
-REV = 604   # step 602: the revision of this automation (kit_automations.upgrade)
+REV = 605   # step 602: the revision of this automation (kit_automations.upgrade)
 
 SETTINGS = dict(hr.SETTINGS)
 SETTINGS.update({"hand_on_margin": 0, "empty_off_minutes": 10, "seen_through_trust_seconds": 60, "entry_seconds": 120,
@@ -223,7 +223,7 @@ DECIDE = "".join([
     "{%- set hop_w = ('affects heating: ' ~ (area_name(a) or a)) | lower -%}{%- set hop = namespace(x=[], o=[]) -%}",
     "{%- for l in labels() if l == affects_prefix ~ a or (label_name(l) or '') | lower == hop_w -%}{%- set hop.x = hop.x + label_entities(l) -%}{%- endfor -%}",
     "{%- for e in (aents + hop.x) | select('match', 'binary_sensor[.]') | unique if states[e] is not none -%}{%- set s = states[e] -%}",
-    "{%- if (s.attributes.device_class in opening_classes or (e in nrl and s.attributes.device_class is not defined)) and ((s.state != 'off' and (s.state != 'on' or nowts - as_timestamp(s.last_changed) >= door_open_seconds)) or e in nrl or s.attributes.restored is defined) %}{% set hop.o = hop.o + [e] %}{% endif -%}",
+    "{%- if (s.attributes.device_class in opening_classes or (e in nrl and s.attributes.device_class is not defined)) and ((s.state != 'off' and (s.state != 'on' or nowts - as_timestamp(s.last_changed) >= door_open_seconds)) or e in nrl or s.attributes.restored is defined) and (s.state == 'on' or nowts >= started + start_grace_seconds) %}{% set hop.o = hop.o + [e] %}{% endif -%}",   # step 604: after a start, a door sensor not back yet is no open door
     "{%- endfor -%}",
     "{%- set not_closed = hop.o -%}",
     # hand marks in 'Heating manual pauses': room=time (switched OFF by hand) / room=-time (switched ON by hand)
@@ -250,7 +250,8 @@ DECIDE = "".join([
     "{%- elif not_closed -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'door or window open' -%}",
     "{%- elif empty_long -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'room empty ' ~ (em.v | int) ~ ' min' -%}",
     "{%- elif hand_off and not kw -%}{%- set dv.why = 'switched off by hand: no start until the pause ends' -%}",
-    "{%- elif hot and not warm.v -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'target reached' -%}",
+    # step 604 (2026-12-11): the target ends the minimum on-time, so the heater stops at the set temperature
+    "{%- elif hot -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'target reached' -%}",
     "{%- elif unk -%}{%- set blong = namespace(v=false) -%}{%- for e in rd.sw + rd.c + rd.swc if states[e] is not none and states[e].state in ['on', 'heat'] and nowts - as_timestamp(states[e].last_changed) >= blind_off_minutes * 60 %}{% set blong.v = true %}{% endfor -%}"
     "{%- if blong.v -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'presence sensors offline: on ' ~ (blind_off_minutes | int) ~ ' min, off for safety' -%}{%- else -%}{%- set dv.why = 'presence sensors offline: kept as it is' -%}{%- endif -%}",
     "{%- elif night -%}{%- set ki = hand_on or kw or present or khold -%}{%- set dv.w = 'keep' -%}{%- set dv.c = dv.w -%}{%- set dv.why = 'night: never started, a heater that is on runs to the target' if ki else 'night: nobody in the room, off after ' ~ (em.v | int) ~ ' min empty' -%}",

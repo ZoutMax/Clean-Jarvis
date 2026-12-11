@@ -821,6 +821,12 @@ light_memory_restore:
       selector:
         area:
           multiple: true
+    dark_only:  # jh-lights-604 yaml
+      name: Only when it is dark
+      required: false
+      default: false
+      selector:
+        boolean:
     hand_until_empty:  # jh-lights-601 yaml
       name: Hand change holds until the room was empty
       required: false

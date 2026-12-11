@@ -90,7 +90,7 @@ SKIP_LABEL = "No presence lighting"
 SKIP_LABEL_2 = "Not on presence"           # step 602: a second label with the same meaning (a home that already had one)
 SCENE_LABEL = "Always Scene"               # step 602: an area label: arriving switches every lamp on in the effect below, no memory
 SCENE_EFFECT = "Scene"
-REV = 603                                  # step 602: the revision of the automations made here (kit_automations.upgrade)
+REV = 604                                  # step 602: the revision of the automations made here (kit_automations.upgrade)
 RETIRE_WAIT_S = 600                        # step 602: old automations still not loaded this long after the start: go on without them
 NIGHT_LABEL = "Night mode"
 # step 450 (2026-11-25, the owner's presence audit)
@@ -615,7 +615,8 @@ def automation_config(area_id, area_name, off_minutes=DEFAULT_OFF, pause_minutes
                       "action": "jarvis.light_memory_restore", "continue_on_error": True,
                       "data": {"area_id": "{{ area }}", "pause_minutes": "{{ pause_minutes }}", "keep_hours": "{{ keep_hours }}",
                                "room_keep_hours": "{{ room_keep_hours | default(1) }}",
-                               "hand_until_empty": "{{ hand_until_empty | default(false) }}"},
+                               "hand_until_empty": "{{ hand_until_empty | default(false) }}",
+                               "dark_only": True, "sun_elevation": "{{ sun_elevation }}", "lux_below": "{{ lux_below }}"},   # step 604
                       "response_variable": "memory"},
                      {"alias": "No memory: the lamps go on when it is dark and no lamp was switched by hand lately",
                       "if": [{"condition": "template",
@@ -1007,7 +1008,7 @@ def reconnect_off(room) -> bool:
 
 async def restore_memory(hass, area_ids=None, pause_minutes=DEFAULT_PAUSE, keep_hours=KEEP_HOURS, only_dark=False,
                          source=None, sun_elevation=SUN_ELEVATION, lux_below=LUX_BELOW, context=None,
-                         room_keep_hours=ROOM_KEEP_HOURS, hand_until_empty=False) -> dict:
+                         room_keep_hours=ROOM_KEEP_HOURS, hand_until_empty=False, dark_only=False) -> dict:
     """Bring rooms back from their memory. only_dark (welcome home): only rooms where it is dark, no night mode, no lamp on and
     no hand change within pause_minutes. Returns {restored: [entity ids], memory: bool, paused: bool, areas: {area: what}}."""
     home = read_home(hass)
@@ -1039,6 +1040,11 @@ async def restore_memory(hass, area_ids=None, pause_minutes=DEFAULT_PAUSE, keep_
             mem["memory"].pop(aid, None)
             changed = True
             out["areas"][aid] = "stay only"
+            continue
+        if dark_only and not is_dark(home, aid, sun_elevation, lux_below):
+            # step 604 (the owner 2026-12-11): a room's look comes back only when it is dark (sun, room light sensor, or an
+            # 'Always dark room'), the same rule as switching on; by day nothing goes on. The memory is kept.
+            out["areas"][aid] = "not dark"
             continue
         if only_dark:
             if is_night(home, aid) or not is_dark(home, aid, sun_elevation, lux_below) or paused \
@@ -1205,7 +1211,8 @@ async def _svc_restore(hass, call):
                                 bool(d.get("only_dark", False)), d.get("source") or None, num("sun_elevation", SUN_ELEVATION),
                                 num("lux_below", LUX_BELOW), context=_child(call),
                                 room_keep_hours=num("room_keep_hours", ROOM_KEEP_HOURS),
-                                hand_until_empty=flag(d.get("hand_until_empty", False)))
+                                hand_until_empty=flag(d.get("hand_until_empty", False)),
+                                dark_only=flag(d.get("dark_only", False)))
 
 
 async def _svc_forget(hass, call):
