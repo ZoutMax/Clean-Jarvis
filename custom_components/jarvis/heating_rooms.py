@@ -893,16 +893,29 @@ async def _retire(hass) -> None:
         _LOGGER.warning("JARVIS presence heating: the replaced automations were not switched off: %s", exc)
 
 
+async def _upgrade(hass) -> None:
+    """Step 602: the heating controller made by an earlier JARVIS gets this version's rules (your variable values stay; the old
+    night window "" becomes 23:30 to 07:00). The old version is kept in jarvis/automation_backups."""
+    if not PACK.enabled(hass):
+        return
+    try:
+        from . import heating_controller as hc
+        await ka.upgrade(hass, await _configs(hass), hc.REV, reset={"night_from": "", "night_to": "", "hand_on_margin": 2})
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("JARVIS presence heating: the heating controller was not updated: %s", exc)
+
+
 async def async_sync(hass) -> dict:
     status = await PACK.sync(hass, _configs, _helpers)
     await _retire(hass)
+    await _upgrade(hass)
     return status
 
 
 async def async_switch(hass, on: bool) -> None:
     await PACK.switch(hass, on, _configs, _helpers)
     if on:
-        hass.async_create_task(_retire_later(hass))
+        hass.async_create_background_task(_retire_later(hass), "jarvis heating retire")
 
 
 async def _retire_later(hass) -> None:
@@ -911,13 +924,18 @@ async def _retire_later(hass) -> None:
         await asyncio.sleep(10)
         await _retire(hass)
         mem = await PACK.mem(hass)
-        if mem.get("retired_600") is not None or not PACK.enabled(hass):
+        if not PACK.enabled(hass):
+            return
+        if mem.get("retired_600") is not None and getattr(hass, "is_running", True):
+            await _upgrade(hass)   # step 602: the controller made by an earlier JARVIS gets this version's rules at once
             return
 
 
 async def async_setup(hass, entry) -> None:
     await PACK.setup(hass, entry, _configs, _helpers)
-    hass.async_create_task(_retire_later(hass))   # step 600: an existing install gets the controller at start, then the old ones go off
+    # step 600: an existing install gets the controller at start, then the old ones go off; step 602: a background task (the
+    # start never waits for it) that also updates the controller once Home Assistant runs
+    hass.async_create_background_task(_retire_later(hass), "jarvis heating retire")
     from homeassistant.helpers.event import async_track_time_interval
     from datetime import timedelta
 

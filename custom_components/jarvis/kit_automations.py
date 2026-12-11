@@ -98,6 +98,74 @@ async def follow_aliases(hass, renames: dict) -> list:
     return done
 
 
+REV_KEY = "kit_rev"   # step 602: the revision of an automation JARVIS made (a trigger variable)
+
+
+def upgrade_configs(data: list, configs: list, rev: int, reset=None) -> list:
+    """Step 602: automations JARVIS made, found by id, whose trigger variable kit_rev is below rev are replaced by the new config
+    (in place in data). The alias stays (yours, or the one the room rename gave it), and every trigger variable you set keeps its
+    value, except those in reset ({key: old default}) that still have the old default. Returns [(id, old config)]."""
+    new_by_id = {str(c.get("id")): c for c in configs or []}
+    done = []
+    for i, a in enumerate(data or []):
+        if not isinstance(a, dict):
+            continue
+        c = new_by_id.get(str(a.get("id")))
+        if c is None:
+            continue
+        old_tv = a.get("trigger_variables") if isinstance(a.get("trigger_variables"), dict) else {}
+        try:
+            have = int(old_tv.get(REV_KEY) or 0)
+        except (TypeError, ValueError):
+            have = 0
+        if have >= int(rev):
+            continue
+        import copy
+        n = copy.deepcopy(c)
+        tv = dict(n.get("trigger_variables") or {})
+        for k, v in old_tv.items():
+            if k == REV_KEY or k not in tv:
+                continue
+            if reset and k in reset and v == reset[k]:
+                continue
+            tv[k] = v
+        tv[REV_KEY] = int(rev)
+        n["trigger_variables"] = tv
+        if a.get("alias"):
+            n["alias"] = a["alias"]
+        data[i] = n
+        done.append((str(a.get("id")), a))
+    return done
+
+
+async def upgrade(hass, configs: list, rev: int, reset=None) -> list:
+    """Step 602: upgrade_configs on automations.yaml; each replaced automation is kept as it was in
+    /config/jarvis/automation_backups/<id>-<time>.json; then automations are reloaded. Returns the ids replaced."""
+    if not configs:
+        return []
+    async with _lock(hass):
+        p = path(hass)
+        data = await hass.async_add_executor_job(read_file, p)
+        done = upgrade_configs(data, configs, rev, reset)
+        if not done:
+            return []
+
+        def _backup():
+            import json
+            import time as _t
+            d = hass.config.path("jarvis", "automation_backups")
+            os.makedirs(d, exist_ok=True)
+            for i, old in done:
+                with open(os.path.join(d, "%s-%d.json" % (i, int(_t.time()))), "w", encoding="utf-8") as f:
+                    json.dump(old, f, indent=1, default=str)
+        await hass.async_add_executor_job(_backup)
+        await hass.async_add_executor_job(write_file, p, data)
+    await hass.services.async_call("automation", "reload", {}, blocking=True)
+    _LOGGER.warning("JARVIS: %s updated to revision %s (the old version is in jarvis/automation_backups)",
+                    ", ".join(i for i, _ in done), rev)
+    return [i for i, _ in done]
+
+
 async def existing_ids(hass) -> set:
     try:
         return ids_in(await hass.async_add_executor_job(read_file, path(hass)))
