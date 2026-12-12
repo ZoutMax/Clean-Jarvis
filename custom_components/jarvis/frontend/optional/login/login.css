@@ -97,6 +97,9 @@ html.jl-skin ha-auth-textfield .base.invalid:not(.disabled){border-color:var(--j
 html.jl-skin ha-auth-textfield input{color:#f2fbff;caret-color:var(--jl-c);font-family:Inter,system-ui,sans-serif;font-size:16px}
 html.jl-skin ha-auth-textfield label{color:var(--jl-mut);font-family:Inter,system-ui,sans-serif}
 html.jl-skin ha-auth-textfield .base:focus-within label{color:var(--jl-c)}
+html.jl-skin ha-auth-textfield.jl-filled label{padding-top:var(--ha-space-3,12px);font-size:var(--ha-font-size-xs,12px)}   /* 1.0.8: a filled field's label stays on top */
+html.jl-skin ha-authorize .jl-mm-code{display:block;margin-bottom:24px}
+html.jl-skin ha-authorize .jl-mm-code-tip{margin:0 0 12px;color:var(--jl-txt);font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.4}
 html.jl-skin ha-auth-textfield ha-icon-button{color:var(--jl-mut)}
 
 /* "Keep me logged in", "Forgot password?" */

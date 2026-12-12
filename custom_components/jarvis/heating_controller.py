@@ -49,7 +49,7 @@ AUTO_ALIAS = "Heating controller (all heater rooms)"
 RETIRED = (hr.AUTO_ID, hr.SW_AUTO_ID)   # the automations this one replaces (switched off once, never deleted)
 GN_LABEL = ("JARVIS good night", "jarvis_good_night")
 GN_SCRIPT = "good_night"
-REV = 606   # step 602: the revision of this automation (kit_automations.upgrade)
+REV = 608   # step 602: the revision of this automation (kit_automations.upgrade)
 
 SETTINGS = dict(hr.SETTINGS)
 SETTINGS.update({"hand_on_margin": 0, "empty_off_minutes": 10, "seen_through_trust_seconds": 60, "entry_seconds": 120,
@@ -173,7 +173,8 @@ STUCK = hr.STUCK.replace(
 SEEN = hr.SEEN.replace(
     "{%- set camd = states.camera | map(attribute='entity_id') | map('device_id') | reject('none') | list -%}", "").replace(
     "{%- if e not in dbt.l and (", "{%- if e not in dbt.l and nowts - eon < seen_through_trust_seconds and (")
-BLIP = ("{%- set bq = namespace(l=[]) -%}{%- for e in rd.pres if states[e].state == 'on' -%}{%- set ebl = as_timestamp(states[e].last_changed) -%}"
+# step 608 (2026-12-12, live): a presence sensor that came on in the restart itself is not a heater blip (every entity changes then)
+BLIP = ("{%- set bq = namespace(l=[]) -%}{%- for e in rd.pres if states[e].state == 'on' and as_timestamp(states[e].last_changed) > started + start_grace_seconds -%}{%- set ebl = as_timestamp(states[e].last_changed) -%}"
         "{%- for h in (rd.sw + rd.swc + rd.c + rd.p + rd.mp) | unique if states[h] is not none -%}{%- set dbl = ebl - as_timestamp(states[h].last_changed) -%}"
         "{%- if dbl >= 0 and dbl <= heater_blip_seconds and e not in bq.l %}{% set bq.l = bq.l + [e] %}{% endif -%}{%- endfor -%}{%- endfor -%}")
 GHOST = "".join([

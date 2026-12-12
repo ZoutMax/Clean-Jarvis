@@ -674,6 +674,7 @@
     var doc = document, root = doc.documentElement;
     if (!/^https?:\/\/[^\/?#\s]+$/.test(base) || !root.classList.contains("jl-skin")) return;
     var target = "jarvis", busy = false, box = null, msg = null, ticks = 0;
+    var mfa = null, codeRow = null, hidden = [];   // two-factor accounts (1.0.8): the code step of the Multimedia sign-in
     function stop(e) { e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation(); }
     function auth() { return doc.querySelector("ha-authorize"); }
     function field(name) { var a = auth(); return a ? a.querySelector('input[name="' + name + '"]') : null; }
@@ -691,6 +692,7 @@
     }
     function pick(t) {
       target = t;
+      if (t !== "multimedia") endCode();
       root.classList.toggle("jl-mm", t === "multimedia");
       if (box) Array.prototype.forEach.call(box.querySelectorAll("button"), function (b) {
         b.setAttribute("aria-checked", b.getAttribute("data-t") === t ? "true" : "false");
@@ -717,22 +719,64 @@
       return true;
     }
     function failure(text) { busy = false; root.classList.remove("jl-mm-busy"); say(text); }
+    // the code step: the user name and password fields make way for a 6-digit code field drawn by Home Assistant's own text field
+    function startCode(token) {
+      mfa = token;
+      var a = auth(), holder = a && a.querySelector("ha-auth-form .root");
+      if (!holder) { mfa = null; failure("Two-factor sign-in could not be shown. Use JARVIS."); return; }
+      hidden = Array.prototype.slice.call(holder.querySelectorAll("ha-auth-form-string"));
+      hidden.forEach(function (n) { n.style.display = "none"; });
+      codeRow = doc.createElement("div");
+      codeRow.className = "jl-mm-code";
+      var tip = doc.createElement("p");
+      tip.className = "jl-mm-code-tip";
+      tip.textContent = "Open your authenticator app and enter the 6-digit code.";
+      var f = doc.createElement("ha-auth-textfield");
+      f.label = "Two-factor authentication code"; f.name = "code"; f.type = "text"; f.inputmode = "numeric";
+      f.autocomplete = "one-time-code"; f.maxlength = 6; f.required = true;
+      codeRow.appendChild(tip); codeRow.appendChild(f);
+      holder.insertBefore(codeRow, holder.firstChild);
+      setTimeout(function () { var i = codeInput(); if (i) { i.setAttribute("inputmode", "numeric"); i.setAttribute("autocomplete", "one-time-code"); i.setAttribute("maxlength", "6"); i.focus(); } }, 50);
+    }
+    function codeInput() { return codeRow ? codeRow.querySelector("input") : null; }
+    function endCode() {
+      mfa = null;
+      if (codeRow && codeRow.parentNode) codeRow.parentNode.removeChild(codeRow);
+      codeRow = null;
+      hidden.forEach(function (n) { n.style.display = ""; });
+      hidden = [];
+    }
+    function answer(x, p) {
+      if (p) p.value = "";
+      if (x.ok && x.j && x.j.code) { say("Opening Multimedia...", true); location.assign(base + "/jarvis-signin/go?code=" + encodeURIComponent(x.j.code)); return; }
+      if (x.ok && x.j && x.j.mfa) { busy = false; root.classList.remove("jl-mm-busy"); startCode(String(x.j.mfa)); say(""); return; }
+      if (mfa && x.j && x.j.mfa) { var c = codeInput(); if (c) { c.value = ""; c.focus(); } failure(x.j.error || "Wrong code. Try again."); return; }   // wrong code: try again
+      if (mfa) endCode();   // the code step is over (expired or too many tries): back to the password
+      failure((x.j && x.j.error) || "Sign-in failed.");
+    }
+    function post(body) {
+      return fetch(base + "/jarvis-signin/check", { method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); });
+    }
     function submit() {
       if (busy) return;
+      if (mfa) {
+        var ci = codeInput(), code = ci ? ci.value.replace(/\s+/g, "") : "";
+        if (!/^\d{6}$/.test(code)) { say("Enter the 6-digit code from your authenticator app."); return; }
+        busy = true; root.classList.add("jl-mm-busy"); say("Checking...", true);
+        var sent = false;
+        post({ mfa: mfa, code: code }).then(function (x) { sent = true; answer(x, null); })
+          .catch(function () { if (!sent) failure("Multimedia cannot be reached from here. It works at home only."); });
+        return;
+      }
       var u = field("username"), p = field("password");
       var user = u ? u.value.trim() : "", pass = p ? p.value : "";
       if (!user || !pass) { say("Enter your username and password."); return; }
       busy = true; root.classList.add("jl-mm-busy"); say("Checking...", true);
       var done = false;
-      fetch(base + "/jarvis-signin/check", { method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: user, password: pass }) })
-        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); })
-        .then(function (x) {
-          done = true;
-          if (p) p.value = "";
-          if (x.ok && x.j && x.j.code) { say("Opening Multimedia...", true); location.assign(base + "/jarvis-signin/go?code=" + encodeURIComponent(x.j.code)); return; }
-          failure((x.j && x.j.error) || "Sign-in failed.");
-        })
+      post({ username: user, password: pass })
+        .then(function (x) { done = true; answer(x, p); })
         .catch(function () { if (!done) failure("Multimedia cannot be reached from here. It works at home only."); });
     }
     doc.addEventListener("click", function (e) {
@@ -746,7 +790,7 @@
     doc.addEventListener("keydown", function (e) {
       if (target !== "multimedia" || e.key !== "Enter") return;
       var t = e.target;
-      if (t && t.tagName === "INPUT" && t.closest && t.closest("ha-authorize") && (t.name === "username" || t.name === "password")) { stop(e); submit(); }
+      if (t && t.tagName === "INPUT" && t.closest && t.closest("ha-authorize") && (t.name === "username" || t.name === "password" || t.name === "code")) { stop(e); submit(); }
     }, true);
     doc.addEventListener("submit", function (e) { if (target === "multimedia" && auth() && auth().contains(e.target)) stop(e); }, true);
     (function wait() {
@@ -757,4 +801,21 @@
       }
     })();
   } catch (err) { if (window.console) console.warn("JARVIS login: Multimedia switch skipped", err); }
+})();
+
+// A filled field keeps its label small and on top (1.0.8): Home Assistant floats the label only while the browser reports
+// ':placeholder-shown' as false, which autofill and password managers on phones do not always trigger, so the label sat on the text.
+(function () {
+  "use strict";
+  try {
+    if (!document.documentElement.classList.contains("jl-skin")) return;
+    function mark() {
+      Array.prototype.forEach.call(document.querySelectorAll("ha-authorize ha-auth-textfield"), function (t) {
+        var i = t.querySelector("input");
+        t.classList.toggle("jl-filled", !!(i && i.value));
+      });
+    }
+    ["input", "change", "focusout", "animationstart"].forEach(function (k) { document.addEventListener(k, mark, true); });
+    setInterval(mark, 500);
+  } catch (err) { if (window.console) console.warn("JARVIS login: label check skipped", err); }
 })();
