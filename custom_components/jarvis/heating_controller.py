@@ -49,7 +49,7 @@ AUTO_ALIAS = "Heating controller (all heater rooms)"
 RETIRED = (hr.AUTO_ID, hr.SW_AUTO_ID)   # the automations this one replaces (switched off once, never deleted)
 GN_LABEL = ("JARVIS good night", "jarvis_good_night")
 GN_SCRIPT = "good_night"
-REV = 605   # step 602: the revision of this automation (kit_automations.upgrade)
+REV = 606   # step 602: the revision of this automation (kit_automations.upgrade)
 
 SETTINGS = dict(hr.SETTINGS)
 SETTINGS.update({"hand_on_margin": 0, "empty_off_minutes": 10, "seen_through_trust_seconds": 60, "entry_seconds": 120,
@@ -254,7 +254,9 @@ DECIDE = "".join([
     "{%- elif hot -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'target reached' -%}",
     "{%- elif unk -%}{%- set blong = namespace(v=false) -%}{%- for e in rd.sw + rd.c + rd.swc if states[e] is not none and states[e].state in ['on', 'heat'] and nowts - as_timestamp(states[e].last_changed) >= blind_off_minutes * 60 %}{% set blong.v = true %}{% endfor -%}"
     "{%- if blong.v -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'presence sensors offline: on ' ~ (blind_off_minutes | int) ~ ' min, off for safety' -%}{%- else -%}{%- set dv.why = 'presence sensors offline: kept as it is' -%}{%- endif -%}",
-    "{%- elif night -%}{%- set ki = hand_on or kw or present or khold -%}{%- set dv.w = 'keep' -%}{%- set dv.c = dv.w -%}{%- set dv.why = 'night: never started, a heater that is on runs to the target' if ki else 'night: nobody in the room, off after ' ~ (em.v | int) ~ ' min empty' -%}",
+    # step 606 (2026-12-12): a Heater switch a person turned on DURING the night is a hand request: it starts and runs to the target;
+    # one turned on in the evening and left on does not start a heater at night
+    "{%- elif night and not (kwu.v > 0 and kwu.v >= nstart) -%}{%- set ki = hand_on or kw or present or khold -%}{%- set dv.w = 'keep' -%}{%- set dv.c = dv.w -%}{%- set dv.why = 'night: never started, a heater that is on runs to the target' if ki else 'night: nobody in the room, off after ' ~ (em.v | int) ~ ' min empty' -%}",
     "{%- elif kw or hand_on -%}{%- set dv.w = 'on' if (temp is not none and temp < on_below and can and not cool.v) else 'keep' -%}{%- set dv.c = 'on' if can else 'keep' -%}{%- set dv.why = 'keep-warm switch on' if kw else 'switched on by hand' -%}",
     "{%- elif present or khold -%}{%- set dv.w = 'on' if (temp is not none and temp < on_below and pt.long and can and not cool.v) else 'keep' -%}{%- set dv.c = 'on' if (pt.long and can) else 'keep' -%}{%- set dv.why = 'someone in the room' if present else 'kept after leaving' -%}",
     # step 603 (agreed 2026-12-10): an emptied room is switched off after 'Heater off after N min empty' (default empty_off_minutes, 10), not at once; never started meanwhile

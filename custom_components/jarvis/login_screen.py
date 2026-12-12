@@ -43,6 +43,7 @@ SWITCH = "jh_opt_login"
 STATUS_KEY = "jh_login_status"
 VOICE_KEY = "jh_login_voice"
 MM_KEY = "jh_login_multimedia"          # "Multimedia login": a JARVIS | Multimedia switch on the login screen (off by default)
+MM_OUT_KEY = "jh_login_multimedia_outside_url"   # the same Multimedia reached from outside the home (a public address); the page picks the right one itself
 MM_URL_KEY = "jh_login_multimedia_url"  # where Multimedia (for example Jellyfin) answers: https://host[:port]
 AUTHORIZE_URL = "/auth/authorize"
 STATUS_URL = "/api/jarvis/login_status"
@@ -221,6 +222,13 @@ def multimedia_url(hass) -> str:
     return clean_mm_url(_opt(hass, MM_URL_KEY, ""))
 
 
+def multimedia_outside_url(hass) -> str:
+    """The Multimedia address for a login page opened from outside the home; "" when not set (the home address is used everywhere)."""
+    if not enabled(hass) or _opt(hass, MM_KEY, False) is not True:
+        return ""
+    return clean_mm_url(_opt(hass, MM_OUT_KEY, ""))
+
+
 def asset_dir(hass) -> Path:
     return Path(hass.config.path(*ASSET_SUBDIR))
 
@@ -247,6 +255,8 @@ def inject_skin(html: str, version: str, flags: dict) -> str | None:
     css = f'<link rel="stylesheet" href="{SKIN_URL}login.css?v={v}" data-jarvis-login>'
     js = (f'<script src="{SKIN_URL}login.js?v={v}" data-jarvis-login{data} data-base="{ASSET_URL}" '
           f'data-status-url="{STATUS_URL}" data-voice-url="{SKIN_URL}identify.mp3?v={v}"></script>')
+    if flags.get("mm_out"):   # the outside address; login.js uses it when the page was opened from a public address
+        js = js.replace(' data-base=', ' data-mm-outside-url="%s" data-base=' % re.sub(r"[^0-9A-Za-z.:/-]", "", str(flags["mm_out"])), 1)
     if flags.get("mm"):   # Multimedia login: the address the JARVIS | Multimedia switch signs in to (already checked by clean_mm_url)
         js = js.replace(' data-base=', ' data-mm-url="%s" data-base=' % re.sub(r"[^0-9A-Za-z.:/-]", "", str(flags["mm"])), 1)
     return html[:head] + css + html[head:body] + js + html[body:]
@@ -300,7 +310,8 @@ def _views():
                     folder = asset_dir(self.hass)
                     flags = {"assets": await self.hass.async_add_executor_job(assets_ready, folder),
                              "status": status_on(self.hass) and local_request(request),   # step 250: home network only
-                             "voice": voice_on(self.hass), "mm": multimedia_url(self.hass)}
+                             "voice": voice_on(self.hass), "mm": multimedia_url(self.hass),
+                             "mm_out": multimedia_outside_url(self.hass)}
                     html = await self.hass.async_add_executor_job(build_page, self.original, SKIN_DIR, flags)
             except Exception:  # noqa: BLE001 - never lose the login page
                 _LOGGER.exception("JARVIS login screen: could not build the page, serving Home Assistant's own")
@@ -625,6 +636,7 @@ def panel_config(hass) -> dict:
     assets = dict(st.get("assets") or {"state": "missing"})   # review round 4: read at setup, never a file read in the loop
     return {STATUS_KEY: _opt(hass, STATUS_KEY, False) is True, VOICE_KEY: _opt(hass, VOICE_KEY, True) is not False,
             MM_KEY: _opt(hass, MM_KEY, False) is True, MM_URL_KEY: clean_mm_url(_opt(hass, MM_URL_KEY, "")),
+            MM_OUT_KEY: clean_mm_url(_opt(hass, MM_OUT_KEY, "")),
             "jh_login_assets": assets, "jh_login_active": st.get("registered") is True}
 
 

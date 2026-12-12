@@ -660,7 +660,17 @@
   "use strict";
   try {
     var me = document.currentScript || document.querySelector("script[data-jarvis-login]");
-    var base = ((me && me.dataset && me.dataset.mmUrl) || "").replace(/\/+$/, "");
+    var homeUrl = ((me && me.dataset && me.dataset.mmUrl) || "").replace(/\/+$/, "");
+    var outUrl = ((me && me.dataset && me.dataset.mmOutsideUrl) || "").replace(/\/+$/, "");
+    // at home (private address, localhost, .local/.lan, or the home address's own host) the home address; from a public address the outside one
+    function atHome(h) {
+      h = String(h || "").toLowerCase();
+      if (h === "localhost" || h.indexOf(".") < 0 || /(^|\.)(local|lan|home\.arpa|internal)$/.test(h)) return true;
+      if (/^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) || h.indexOf(":") >= 0 || h === "[::1]") return true;
+      var m = /^https?:\/\/([^\/:]+)/.exec(homeUrl);
+      return !!m && m[1].toLowerCase() === h;
+    }
+    var base = outUrl && !atHome(location.hostname) ? outUrl : (homeUrl || outUrl);
     var doc = document, root = doc.documentElement;
     if (!/^https?:\/\/[^\/?#\s]+$/.test(base) || !root.classList.contains("jl-skin")) return;
     var target = "jarvis", busy = false, box = null, msg = null, ticks = 0;

@@ -52,54 +52,46 @@ REQUIRED_ADDONS = {
 }
 
 
-def supervisor_token() -> str:
-    return os.environ.get("SUPERVISOR_TOKEN", "")
+def supervisor_token() -> str:   # jh-supervisor-client: kept for callers; JARVIS no longer sends it (deprecated, ends in HA 2027.6)
+    return ""
 
 
 def is_supervised() -> bool:
-    """True only when running under the Supervisor (HA OS / Supervised)."""
-    return bool(supervisor_token())
+    """True only when running under the Supervisor (HA OS / Supervised): the SUPERVISOR address Home Assistant itself checks."""
+    return bool(os.environ.get("SUPERVISOR"))
 
 
-# ── Supervisor REST ──────────────────────────────────────────────────────────
+# ── Supervisor: through Home Assistant's own client (the hassio integration), never a raw token ─────────
 
-async def _sup(hass: HomeAssistant, method: str, path: str,
-               *, timeout: int = 60) -> tuple[int, Optional[dict]]:
-    """Call the Supervisor REST API. Returns (status, body|None)."""
-    session = async_get_clientsession(hass)
-    headers = {"Authorization": f"Bearer {supervisor_token()}"}
-    try:
-        async with session.request(
-            method, f"{SUPERVISOR}{path}", headers=headers,
-            timeout=aiohttp.ClientTimeout(total=timeout),
-        ) as resp:
-            try:
-                body = await resp.json()
-            except Exception:
-                body = None
-            return resp.status, body
-    except Exception as exc:
-        _LOGGER.warning("JARVIS bootstrap: supervisor %s %s failed: %s", method, path, exc)
-        return 0, None
+def _client(hass: HomeAssistant):
+    from homeassistant.components.hassio import get_supervisor_client
+    return get_supervisor_client(hass)
 
 
 async def _addon_info(hass: HomeAssistant, slug: str) -> Optional[dict]:
-    status, body = await _sup(hass, "GET", f"/addons/{slug}/info")
-    if status == 200 and body and "data" in body:
-        return body["data"]
-    return None
+    """{'version', 'state'} of an installed add-on, None when it is not installed or the Supervisor did not answer."""
+    try:
+        info = await _client(hass).addons.addon_info(slug)
+    except Exception as exc:  # noqa: BLE001 - not installed (not found) or no answer
+        _LOGGER.debug("JARVIS bootstrap: add-on %s info: %s", slug, exc)
+        return None
+    state = getattr(info, "state", None)
+    return {"version": getattr(info, "version", None), "state": getattr(state, "value", state)}
 
 
 async def _addon_action(hass: HomeAssistant, slug: str, action: str,
                         *, timeout: int = 600) -> bool:
-    if action == "install":
-        status, _ = await _sup(hass, "POST", f"/store/addons/{slug}/install", timeout=timeout)
-        if status in (200, 202):
-            return True
-        status, _ = await _sup(hass, "POST", f"/addons/{slug}/install", timeout=timeout)
-        return status in (200, 202)
-    status, _ = await _sup(hass, "POST", f"/addons/{slug}/{action}", timeout=timeout)
-    return status in (200, 202)
+    client = _client(hass)
+    try:
+        if action == "install":
+            call = client.store.install_addon(slug)
+        else:
+            call = getattr(client.addons, f"{action}_addon")(slug)
+        await asyncio.wait_for(call, timeout)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("JARVIS bootstrap: add-on %s %s failed: %s", slug, action, exc)
+        return False
 
 
 async def _wait_addon_state(hass: HomeAssistant, slug: str, target: str,
