@@ -477,6 +477,56 @@ def empty_groups(cfg, before=None) -> int:
     return n
 
 
+def climate_features(home: Home, e) -> tuple:
+    """Step 611: a climate entity's tile shows its controls on the card: target temperature (+ / -) and the entity's own
+    modes as one-click icon buttons (never a dropdown); an icon of its own, else mdi:thermostat (some thermostats have none, so
+    the tile was blank). Returns (features, icon)."""
+    st = home.states.get(e["entity_id"]) or {}
+    attrs = st.get("attributes") or {}
+    feats = []
+    sf = attrs.get("supported_features")
+    if not isinstance(sf, int) or sf & 3:   # unknown: assume it has a target; a known mask needs bit 1 or 2
+        feats.append({"type": "target-temperature"})
+    modes = [m for m in (attrs.get("hvac_modes") or []) if isinstance(m, str)]
+    mode = {"type": "climate-hvac-modes", "style": "icons"}
+    if modes:
+        mode["hvac_modes"] = modes
+    feats.append(mode)
+    icon = attrs.get("icon") or e.get("icon") or e.get("original_icon") or "mdi:thermostat"
+    return feats, icon
+
+
+def climate_cards(home: Home, cfg, done) -> set:
+    """Step 611: tile cards of climate entities (new, from an older layout, or the owner's own) get the controls and the icon
+    once, where the card has none of its own; a feature list or icon the owner set is never changed, and a card the owner
+    stripped later is not filled again (done = the climate entities handled before). Returns the entities changed."""
+    changed = set()
+    by_eid = {e["entity_id"]: e for e in home.entities}
+
+    def walk(obj):
+        if isinstance(obj, dict):
+            eid = str(obj.get("entity") or "")
+            if obj.get("type") == "tile" and eid.startswith("climate.") and eid in by_eid and eid not in done:
+                feats, icon = climate_features(home, by_eid[eid])
+                if "features" not in obj:
+                    obj["features"], obj["features_position"] = feats, "bottom"
+                    changed.add(eid)
+                if "icon" not in obj:
+                    obj["icon"] = icon
+                    changed.add(eid)
+            for v in obj.values():
+                walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                walk(v)
+    walk(cfg)
+    return changed
+
+
+def climate_ids(home: Home) -> set:
+    return {e["entity_id"] for e in home.entities if e["entity_id"].startswith("climate.")}
+
+
 def card_for(home: Home, e, kind=None):
     """A tile with Home Assistant's own (live) name, never a stored one; a slider or options where they help."""
     eid = e["entity_id"]
@@ -486,7 +536,10 @@ def card_for(home: Home, e, kind=None):
     card = {"type": "tile", "entity": eid}
     if domain == "button" or (domain == "select" and e.get("platform") == "tapo_control"):
         card["hide_state"] = True   # step 526: a button is "unknown" until pressed; show a plain tappable tile
-    if domain == "light" and home.dims(e):
+    if domain == "climate":
+        card["features"], card["icon"] = climate_features(home, e)
+        card["features_position"] = "bottom"
+    elif domain == "light" and home.dims(e):
         card["features"], card["features_position"] = [{"type": "light-brightness"}], "bottom"
     elif domain == "select" and kind == HEATERS:
         card["features"], card["features_position"] = [{"type": "select-options"}], "bottom"
@@ -641,7 +694,7 @@ def _cards_height(cards) -> float:
             if c is not None:
                 h += _H_HEAD
             continue
-        row.append(_H_FEATURE if c.get("features") else _H_TILE)
+        row.append(_H_TILE + len(c["features"]) * (_H_FEATURE - _H_TILE) if c.get("features") else _H_TILE)
     return h
 
 
@@ -895,7 +948,8 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
             prints = {v["path"]: fingerprint(v) for v in out["views"]}
             note = "built %d tabs" % len(out["views"])
         new_mem = dict(mem, offered=sorted(_all_keys(home, rooms)), areas=sorted(set(mem.get("areas") or []) | set(rooms)),
-                       seen_area=areas_now(home), layout=prints, names=_names(home), eids=eids_now(home))
+                       seen_area=areas_now(home), layout=prints, names=_names(home), eids=eids_now(home),
+                       climate_done=sorted(climate_ids(home)))
         if not arrange or fresh or cfg is None:
             new_mem["built"] = True
         return (out if out != cfg else None), new_mem, [note]
@@ -923,6 +977,9 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
         notes.append("camera cards use their fast stream")
     if no_tap_cards(cfg):   # step 450: a press on a live picture opens no pop-up video
         notes.append("camera cards open nothing on a press")
+    cdone = set(mem.get("climate_done") or [])
+    if climate_cards(home, cfg, cdone):   # step 611: a thermostat's card shows its controls and an icon (once per entity)
+        notes.append("thermostat cards show their controls")
     for area in home.areas:
         aid = area["area_id"]
         ents = rooms.get(aid) or []
@@ -999,7 +1056,8 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
     offered = {k for k in offered if k.split("|", 1)[1] in live}
     paths = {v.get("path") for v in views if isinstance(v, dict)}
     new_mem = dict(mem, offered=sorted(offered), areas=sorted(areas_done), seen_area=current, names=_names(home),
-                   layout={p: f for p, f in auto.items() if p in paths}, eids=eids_now(home))
+                   layout={p: f for p, f in auto.items() if p in paths}, eids=eids_now(home),
+                   climate_done=sorted(cdone | climate_ids(home)))
     return (cfg if notes else None), new_mem, notes
 
 

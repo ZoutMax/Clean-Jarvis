@@ -7492,6 +7492,17 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   }
 
   _wireResidenceControls() {
+    // jh-presence-link-613: the PRESENCE label opens the Zigbee (ZHA) network map inside HA, shown only when ZHA is set up
+    const pl = this.shadowRoot.getElementById('res-presence-link');
+    if (pl && !pl._wired) {
+      pl._wired = true;
+      pl.addEventListener('click', (ev) => {
+        if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button === 1) return;
+        ev.preventDefault();
+        window.history.pushState(null, '', pl.getAttribute('href'));
+        window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+      });
+    }
     const sel = this.shadowRoot.getElementById('res-style-sel');
     if (sel && !sel._wired) {
       sel._wired = true;
@@ -8715,7 +8726,9 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     <div class="res-main panel floorplan-panel">
       <div class="head">
         <span>Residence Overview</span>
-        <span class="side">◉ PRESENCE</span>
+        ${(this._hass && this._hass.config && (this._hass.config.components || []).includes('zha'))
+          ? `<a class="side res-presence-link" id="res-presence-link" href="/config/zha/visualization" title="Open the Zigbee network map">◉ PRESENCE</a>`
+          : `<span class="side">◉ PRESENCE</span>`}
       </div>
 
       <!-- style template + floor controls -->
@@ -16251,7 +16264,7 @@ ${this._renderExcludedEntities(d)}
     const inline = [];
     for (let v = 5; v < 12; v += 0.5) inline.push(`[style*="font-size:${v}px"]`, `[style*="font-size: ${v}px"]`);
     C._jhMobileCssText = '<style id="jh-mobile-210">\n@media all {   /* jh-ui-polish-574: the 12 px floor on every screen */\n  '
-      + rules.join('\n  ') + '\n  ' + inline.join(', ') + ' { font-size: 12px !important; }\n}\n@media (max-width: 600px), (pointer: coarse) and (max-width: 940px) {\n  ' + rulesM.join('\n  ') + '\n}\n' + C._jhMobileStatic + C._jhPolishStatic + '</style>';
+      + rules.join('\n  ') + '\n  ' + inline.join(', ') + ' { font-size: 12px !important; }\n}\n@media (max-width: 600px), (pointer: coarse) and (max-width: 940px) {\n  ' + rulesM.join('\n  ') + '\n}\n' + C._jhMobileStatic + C._jhPolishStatic + C._jhHeaderFitStatic + '</style>';
     return C._jhMobileCssText;
   }
 
@@ -16648,6 +16661,8 @@ ${this._renderExcludedEntities(d)}
   }
   .panel .head > span:first-child { color: var(--text-main, var(--text)); }
   .panel:hover .head > span:first-child { color: var(--cyan); transition: color 0.4s; }
+  a.res-presence-link { text-decoration: none; cursor: pointer; }
+  a.res-presence-link:hover, a.res-presence-link:focus-visible { color: var(--accent, #00e5ff); text-decoration: underline; }
   .panel .head .side {
     font-family: var(--font-mono);
     color: var(--text-dim);
@@ -19721,6 +19736,7 @@ ${this._renderExcludedEntities(d)}
 // Register the custom element — must match webcomponent_name in panel registration
 JarvisPanel._jhMobileStatic = "\n@media (pointer: coarse) and (max-width: 940px) {\n  /* jh-mobile-210 touch: at least 44 x 44 px for everything that is tapped */\n  button, select, [role=tab], [role=button], [role=switch], .camchip, .floor-tab, .view-btn, .area-light, .chip, .seg button {\n    min-height: 44px !important; min-width: 44px !important; box-sizing: border-box; }\n  input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), textarea { min-height: 44px !important; box-sizing: border-box; }\n  input[type=checkbox], input[type=radio] { min-width: 22px; min-height: 22px; }\n  label:has(> input[type=checkbox]), label:has(> input[type=radio]) { min-height: 44px; display: flex; align-items: center; gap: 8px; }\n  .cfg-row > label[for] { min-height: 44px; display: flex; flex-direction: column; justify-content: center; }\n  .camchip, .area-light { display: inline-flex !important; align-items: center; justify-content: center; }\n  .tab-bar { gap: 4px; }\n  .view-presets { flex-wrap: wrap; gap: 6px; }\n  .house3d-scene { touch-action: pan-y; overflow: hidden; }   /* two fingers zoom the house, the page does not */\n  /* the settings switches keep their pill shape at the touch size */\n  .settings-page .toggle-btn { min-width: 80px !important; height: 44px; border-radius: 22px; padding: 0 12px 0 40px; }\n  .settings-page .toggle-btn.on { padding: 0 40px 0 12px; }\n  .settings-page .toggle-btn::before { top: 50%; left: 7px; width: 26px; height: 26px; margin-top: -13px; }\n  .settings-page .toggle-btn.on::before { transform: none; left: auto; right: 7px; }\n}\n@media (max-width: 600px), (pointer: coarse) and (max-width: 940px) {\n  /* jh-mobile-210: with 12 px text the two face badges no longer fit side by side: the source goes to the photo's bottom */\n  .faces-srcchip { top: auto; bottom: 6px; letter-spacing: 0; }\n  .faces-badge { letter-spacing: 0; }\n  /* the bigger CLEAN reaches under the question's first line: its buttons start below CLEAN, so a double tap hits no button */\n  .chat-ask > .chat-clean { margin-top: 14px; }\n}\n@media (max-width: 600px) {\n  /* jh-mobile-210: a setting with a dropdown puts the dropdown under its label, so long explanations are not squeezed */\n  .settings-page .cfg-row:has(> select), .settings-page .toggle-row:has(> select) { grid-template-columns: minmax(0, 1fr); }\n  .settings-page .cfg-row:has(> select) > select, .settings-page .toggle-row:has(> select) > select {\n    grid-column: 1; grid-row: auto; width: 100%; min-width: 0; max-width: 100%; }\n}\n";   // jh-mobile-210
 JarvisPanel._jhPolishStatic = "\n/* jh-ui-polish-574 */\n@media (min-width: 601px) {\n  .tab-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; scrollbar-color: rgba(0, 242, 254, 0.35) transparent; }\n  .tab { flex: 0 0 auto; white-space: nowrap; }\n}\n@media (min-width: 601px) and (max-width: 1700px) {\n  .tab { padding: 10px 12px; letter-spacing: 0.08em; }\n}\n@media (min-width: 601px) and (max-width: 1100px) {\n  .masthead { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: \"menu brand\" \"right right\"; }\n  .masthead > .greeting { display: none; }\n  .masthead > .brand { flex-wrap: nowrap; }\n}\n@media (min-width: 1101px) and (max-width: 1500px) {\n  .masthead { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: \"brand right\"; align-items: center; }\n  .masthead > .greeting { display: none; }\n  .masthead > .brand { flex-wrap: nowrap; }\n  .masthead > .brand > .status-badge { display: none; }\n  .masthead > .brand { white-space: nowrap; }\n  .masthead > .brand > span:not(.status-badge) { display: none; }   /* the version text gives way when the header is tight */\n  .masthead-right { flex-wrap: nowrap; }\n  .masthead-right .gsearch-input { width: 130px; }\n}\n@media (max-width: 600px) {\n  .masthead { padding: 6px 8px; row-gap: 6px; }\n  .tab-bar { display: flex !important; flex-wrap: nowrap; overflow-x: auto; gap: 2px; padding: 0; scroll-snap-type: x proximity; scrollbar-width: none; }\n  .tab-bar::-webkit-scrollbar { display: none; }\n  .tab { flex: 0 0 auto !important; min-height: 44px; padding: 0 14px !important; white-space: nowrap !important; letter-spacing: 0.08em !important; scroll-snap-align: center; }\n  .settings-subnav { flex-wrap: nowrap; overflow-x: auto; padding: 6px 8px; scrollbar-width: none; }\n  .settings-subnav::-webkit-scrollbar { display: none; }\n  .settings-subnav > * { flex: 0 0 auto; }\n  .settings-subnav-btn { white-space: nowrap; min-height: 44px; }\n}\n/* residence controls: with the 12 px floor the view buttons no longer fit one row beside the style picker; let them wrap */\n.res-controls { flex-wrap: wrap; row-gap: 8px; }\n.res-controls .view-presets { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }\n";   // jh-ui-polish-574
+JarvisPanel._jhHeaderFitStatic = "\n/* jh-header-fit-612 */\n@media (min-width: 1101px) and (max-width: 1500px) {\n  .masthead { grid-template-columns: auto minmax(0, 1fr); }\n  .masthead > .brand { min-width: 0; }\n  .masthead-right { flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; min-width: 0; }\n}\n";   // jh-header-fit-612
 if (!customElements.get("jarvis-panel")) {
   customElements.define("jarvis-panel", JarvisPanel);
 }
