@@ -351,8 +351,11 @@ def renames_since(home: Home, known) -> dict:
 def gone_entities(home: Home, known) -> set:
     """Step 450: entity ids whose cards can never work again: every disabled entity, and every entity JARVIS saw in the
     registry earlier that is now neither registered (by its registry id or its entity id) nor has a state. An entity that was
-    never in the registry (a YAML entity) is never dropped, and an empty registry (read too early) drops nothing."""
-    gone = {e["entity_id"] for e in home.entities if e.get("disabled_by")}
+    never in the registry (a YAML entity) is never dropped, and an empty registry (read too early) drops nothing.
+    Step 609 (2026-12-12, the owner): every hidden entity too (Settings > Entities > Visible off, or hidden by its integration),
+    in every section, like Home Assistant's own area page; it is offered again once it is visible."""
+    twins = set(home.fast_twins().values())   # a hidden "(fast stream)" twin is shown inside its camera's card (step 302)
+    gone = {e["entity_id"] for e in home.entities if e.get("disabled_by") or (e.get("hidden_by") and e["entity_id"] not in twins)}
     if not home.entities:
         return gone
     ids, eids = {e.get("id") for e in home.entities}, {e["entity_id"] for e in home.entities}
@@ -872,7 +875,7 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
     if rename_cards(cfg, ren):
         notes.append("%d renamed entities followed" % len(ren))
     if drop_cards(cfg, gone_entities(home, known)):
-        notes.append("cards of removed or disabled entities dropped")
+        notes.append("cards of removed, disabled or hidden entities dropped")
     current = areas_now(home)   # step 185: a device that changed room takes its own cards along (first time: remembered)
     notes += move_cards(home, views, mem["seen_area"], current, offered, auto) if mem.get("seen_area") is not None else []
     old_names = mem.get("names") or {}
@@ -952,7 +955,7 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
         if put:
             notes.append("%s: %s" % (area["name"], ", ".join(sorted(set(put)))))
     # forget what no longer exists (a re-used id is new again); a disabled entity too, so it is offered again once enabled
-    live = {e.get("id") or e["entity_id"] for e in home.entities if not e.get("disabled_by")}
+    live = {e.get("id") or e["entity_id"] for e in home.entities if not e.get("disabled_by") and not e.get("hidden_by")}
     offered = {k for k in offered if k.split("|", 1)[1] in live}
     paths = {v.get("path") for v in views if isinstance(v, dict)}
     new_mem = dict(mem, offered=sorted(offered), areas=sorted(areas_done), seen_area=current, names=_names(home),
