@@ -440,6 +440,43 @@ def drop_cards(cfg, gone) -> int:
     return n
 
 
+def _groups(cfg):
+    """Every heading on the dashboard with the cards after it up to the next heading: [(view index, section, heading index, count)]."""
+    out = []
+    for vi, v in enumerate((cfg or {}).get("views") or []):
+        for s in (v.get("sections") or []) if isinstance(v, dict) else []:
+            cs = s.get("cards") if isinstance(s, dict) else None
+            if not isinstance(cs, list):
+                continue
+            for i, c in enumerate(cs):
+                if isinstance(c, dict) and c.get("type") == "heading":
+                    j = i + 1
+                    while j < len(cs) and not (isinstance(cs[j], dict) and cs[j].get("type") == "heading"):
+                        j += 1
+                    out.append((vi, s, i, j - i - 1))
+    return out
+
+
+def empty_groups(cfg, before=None) -> int:
+    """Step 610 (2026-12-12, the owner): a group heading with no card left under it goes, and a section left without cards goes
+    too. Only JARVIS's own group headings (the kinds, Cameras) or a heading whose cards were all dropped in this run (`before`:
+    the headings that still had cards before the drop, by view and text); an owner's own empty heading stays. When a card of
+    that group is shown again, place() makes the group again. Returns how many headings were removed."""
+    mine = set(KINDS) | {CAMERAS}
+    n = 0
+    for vi, sec, i, count in reversed(_groups(cfg)):
+        h = sec["cards"][i]
+        if count == 0 and (h.get("heading") in mine or (vi, h.get("heading")) in (before or set())):
+            del sec["cards"][i]
+            n += 1
+    for v in (cfg or {}).get("views") or []:
+        if isinstance(v, dict) and isinstance(v.get("sections"), list):
+            keep = [x for x in v["sections"] if not (isinstance(x, dict) and isinstance(x.get("cards"), list) and not x["cards"])]
+            if len(keep) != len(v["sections"]):
+                v["sections"] = keep
+    return n
+
+
 def card_for(home: Home, e, kind=None):
     """A tile with Home Assistant's own (live) name, never a stored one; a slider or options where they help."""
     eid = e["entity_id"]
@@ -874,8 +911,11 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
     notes = []
     if rename_cards(cfg, ren):
         notes.append("%d renamed entities followed" % len(ren))
+    had = {(vi, sec["cards"][i].get("heading")) for vi, sec, i, count in _groups(cfg) if count}
     if drop_cards(cfg, gone_entities(home, known)):
         notes.append("cards of removed, disabled or hidden entities dropped")
+    if empty_groups(cfg, had):   # step 610: an empty group heading (all its cards hidden or gone) leaves too
+        notes.append("empty groups removed")
     current = areas_now(home)   # step 185: a device that changed room takes its own cards along (first time: remembered)
     notes += move_cards(home, views, mem["seen_area"], current, offered, auto) if mem.get("seen_area") is not None else []
     old_names = mem.get("names") or {}
