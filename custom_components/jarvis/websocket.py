@@ -2571,6 +2571,8 @@ PANEL_WRITABLE_KEYS = {
     "jh_opt_away", "jh_admin_alerts_label",   # jh-away-189: bool, str (the label of the persons whose phones get admin alerts)
     "jh_opt_whereis", "jh_opt_health", "jh_opt_heating", "jh_presence_day_look",   # jh-whereis-198 / jh-health-199 / jh-heating-200 / jh-daylook-201: bools
     "jh_opt_report",   # jh-report-480: bool
+    "jh_opt_smartrooms",   # jh-smartrooms-617: bool
+    "jh_opt_housekeeping",   # jh-housekeeping-618: bool
     "jh_weather_entity",   # jh-weather-pick (step 196): str, "" (automatic) or a weather entity (checked)
     "jh_opt_noads",   # bool: jh-noads (step 195), Home Assistant Cloud adverts hidden
     "jh_opt_sidebar",   # bool: jh-sidebar-203, the default sidebar for normal users
@@ -3331,7 +3333,7 @@ async def ws_update_config(
     if key == "jh_automations_as_jarvis" and not isinstance(value, bool):   # jh-identity-187
         connection.send_error(msg["id"], "invalid_" + key, "On or off only")
         return
-    if key in ("jh_opt_whereis", "jh_opt_health", "jh_opt_heating", "jh_presence_day_look", "jh_opt_report") and not isinstance(value, bool):   # jh-whereis-198 / 199 / 200 / 201
+    if key in ("jh_opt_whereis", "jh_opt_health", "jh_opt_heating", "jh_presence_day_look", "jh_opt_report", "jh_opt_smartrooms", "jh_opt_housekeeping") and not isinstance(value, bool):   # jh-whereis-198 / 199 / 200 / 201
         connection.send_error(msg["id"], "invalid_" + key, "On or off only")
         return
     if key in ("jh_opt_presence", "jh_opt_away") and not isinstance(value, bool):   # jh-presence-188 / jh-away-189
@@ -3533,7 +3535,7 @@ async def ws_update_config(
         if key in ("jh_opt_presence", "jh_presence_off_minutes"):   # jh-presence-188: make / switch the room automations now
             from .presence_lighting import async_switch as _jh_pl_switch
             await _jh_pl_switch(hass, key == "jh_opt_presence" and value is True)
-        for _jh_k, _jh_m in (("jh_opt_whereis", "people_rooms"), ("jh_opt_health", "sensor_health"), ("jh_opt_heating", "heating_rooms"), ("jh_opt_report", "morning_report")):   # jh-report-480   # jh-whereis-198 / jh-health-199 / jh-heating-200
+        for _jh_k, _jh_m in (("jh_opt_whereis", "people_rooms"), ("jh_opt_health", "sensor_health"), ("jh_opt_heating", "heating_rooms"), ("jh_opt_report", "morning_report"), ("jh_opt_smartrooms", "smartlife_rooms"), ("jh_opt_housekeeping", "housekeeping_round")):   # jh-housekeeping-618   # jh-smartrooms-617   # jh-report-480   # jh-whereis-198 / jh-health-199 / jh-heating-200
             if key == _jh_k:
                 await __import__(__package__ + "." + _jh_m, fromlist=["async_switch"]).async_switch(hass, value is True)
         if key in ("jh_opt_away", "jh_admin_alerts_label"):   # jh-away-189: make / switch the away automations now

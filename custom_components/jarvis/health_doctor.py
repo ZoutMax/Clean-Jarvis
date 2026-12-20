@@ -10,7 +10,8 @@ read live, never a fixed name) and the NEXT STEP in plain words. Nothing to fix:
   batteries        a battery under 20 percent (sensor_watch rules)
   integrations     Home Assistant integrations that wait to retry (setup_retry) or failed to set up
   options          a JARVIS option that is switched on while what it needs is missing (the table OPTION_NEEDS, one line each)
-  system           an announcement queue that never opened (the boot guard) and long stalls of Home Assistant's event loop (the loop watch)
+  system           an announcement queue that never opened (the boot guard) and long stalls of Home Assistant's event loop (the loop watch);
+                   step 619: a camera whose voice stream could not be brought in sync with the Tapo cloud password (the computer's camera script)
 
 The command jarvis/health_doctor is administrator only (a login that is no administrator gets the usual refusal and no data). English and
 French. Nothing here names a home, a room, a person or a device.
@@ -31,12 +32,20 @@ LOOP_CORE_REPEAT = 3       # step 539: a stall inside Home Assistant itself is r
 BOOT_WAIT_S = 600          # the announcement queue must be open this long after the integration started
 PRESENCE_CLASSES = ("occupancy", "presence", "motion")
 SENSOR_KINDS = {"unavailable": "sensors", "quiet": "sensors", "missing": "sensors", "battery": "batteries"}
-GROUPS = ("inputs", "sensors", "batteries", "integrations", "options", "system")
+GROUPS = ("inputs", "sensors", "batteries", "integrations", "options", "housekeeping", "system")
 
 TEXT = {
     "en": {
         "g_inputs": "Missing set-up", "g_sensors": "Sensors", "g_batteries": "Batteries", "g_integrations": "Integrations",
-        "g_options": "Options", "g_system": "System",
+        "g_options": "Options", "g_system": "System", "g_housekeeping": "Housekeeper",
+        "hk_silent": "%(n)d of its entities have been silent since %(d)s.", "hk_silent_1": "It has been silent since %(d)s.",
+        "hk_unavailable": "%(n)d of its entities are unavailable.", "hk_unavailable_1": "It is unavailable.",
+        "hk_other": "Housekeeper has %(n)d finding(s) here that need a person.", "hk_other_1": "Housekeeper has a finding here that needs a person.",
+        "hk_n": "Check its power, battery or app. If it is really fine, mark it \"Fine as is\" in Housekeeper. JARVIS already marked the harmless ones (Settings, Optional pages, Housekeeping round).",
+        "voice_w": "JARVIS cannot speak through the camera \"%(cam)s\": its voice stream is not in sync with the Tapo account (%(why)s).",
+        "voice_n": "It is tried again every 2 minutes. Check that go2rtc (the camera relay) runs on the computer, and that the cloud password in Settings > Devices > Tapo control is the one of the Tapo app. See the SYSTEM tab, Camera voice.",
+        "mon_w": "The Uptime Kuma monitor \"%(cam)s\" could not be pointed at the camera's new address (%(why)s), so it may show the camera as down.",
+        "mon_n": "It is tried again every 15 minutes. Check that Uptime Kuma runs and its login is right, or change the monitor's address by hand in Uptime Kuma. See the SYSTEM tab, Camera monitors.",
         "no_room": "No room", "whole": "The whole house",
         "vision_w": "No vision model is set, so JARVIS cannot look at pictures.", "vision_where": "%(n)d camera(s)",
         "vision_n": "Open Settings, AI Models, and choose a vision model (or switch cameras off if you do not want pictures judged).",
@@ -82,7 +91,15 @@ TEXT = {
     },
     "fr": {
         "g_inputs": "Réglages manquants", "g_sensors": "Capteurs", "g_batteries": "Piles", "g_integrations": "Intégrations",
-        "g_options": "Options", "g_system": "Système",
+        "g_options": "Options", "g_system": "Système", "g_housekeeping": "Housekeeper",
+        "hk_silent": "%(n)d de ses entités sont muettes depuis le %(d)s.", "hk_silent_1": "Il est muet depuis le %(d)s.",
+        "hk_unavailable": "%(n)d de ses entités sont indisponibles.", "hk_unavailable_1": "Il est indisponible.",
+        "hk_other": "Housekeeper signale ici %(n)d point(s) qui demandent une personne.", "hk_other_1": "Housekeeper signale ici un point qui demande une personne.",
+        "hk_n": "Vérifiez son alimentation, sa pile ou son application. Si tout va bien, marquez-le « Tel quel » dans Housekeeper. JARVIS a déjà marqué les cas sans danger (Réglages, Pages optionnelles, Tour de ménage).",
+        "voice_w": "JARVIS ne peut pas parler par la caméra « %(cam)s » : son flux vocal n'est pas à jour avec le compte Tapo (%(why)s).",
+        "voice_n": "Un nouvel essai a lieu toutes les 2 minutes. Vérifiez que go2rtc (le relais des caméras) tourne sur l'ordinateur, et que le mot de passe cloud dans Réglages > Appareils > Tapo control est celui de l'application Tapo. Voir l'onglet SYSTÈME, Voix des caméras.",
+        "mon_w": "Le moniteur Uptime Kuma « %(cam)s » n'a pas pu être dirigé vers la nouvelle adresse de la caméra (%(why)s) : il peut la montrer hors ligne.",
+        "mon_n": "Un nouvel essai a lieu toutes les 15 minutes. Vérifiez qu'Uptime Kuma tourne et que son identifiant est bon, ou changez l'adresse du moniteur à la main dans Uptime Kuma. Voir l'onglet SYSTÈME, Moniteurs des caméras.",
         "no_room": "Sans pièce", "whole": "Toute la maison",
         "vision_w": "Aucun modèle de vision n'est choisi : JARVIS ne peut pas regarder les images.", "vision_where": "%(n)d caméra(s)",
         "vision_n": "Ouvrez Réglages, Modèles IA, et choisissez un modèle de vision (ou coupez les caméras si vous ne voulez pas d'analyse d'images).",
@@ -163,6 +180,15 @@ OPTION_NEEDS = (
 )
 
 
+def _day(ts) -> str:
+    """A date in Home Assistant's time zone (the shared helper; the process clock only when it cannot be read)."""
+    try:
+        from .const import jh_local_dt
+        return jh_local_dt(ts).strftime("%Y-%m-%d")
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
 def diagnose(ctx: dict, lang: str = "en") -> list:
     """ctx (see read_house) -> [{"id", "group", "level", "what", "where", "next"}], urgent first, then by group and place. Pure."""
     t = _t(lang)
@@ -178,7 +204,7 @@ def diagnose(ctx: dict, lang: str = "en") -> list:
         add("notify", "inputs", "warn", t["notify_w"], "", t["notify_n"])
     for r in ctx.get("rooms", []):
         name = r.get("name") or t["no_room"]
-        if opts.get("jh_opt_presence") is True and r.get("lights", 0) > 0 and r.get("presence", 0) == 0:
+        if opts.get("jh_opt_presence") is True and r.get("lights_presence", r.get("lights", 0)) > 0 and r.get("presence", 0) == 0:
             add("presence:" + str(r.get("area_id")), "inputs", "warn", t["pres_w"], name, t["pres_n"])
         if r.get("heaters", 0) > 0 and r.get("temps", 0) == 0:
             add("heat:" + str(r.get("area_id")), "inputs", "warn", t["heat_w"], name, t["heat_n"])
@@ -239,6 +265,15 @@ def diagnose(ctx: dict, lang: str = "en") -> list:
             else:
                 add("loop", "system", "warn", t["loop_w"] % {"s": worst["ms"] / 1000.0, "n": per[worst.get("where")]}, worst.get("where") or "",
                     t["loop_core_n"] if worst.get("kind") == "core" else t["loop_n"])
+    for g in ctx.get("housekeeping", []):   # step 618: what the Housekeeping round left for a person (kinds: silent, unavailable, other)
+        kind, n = g.get("kind") if g.get("kind") in ("silent", "unavailable") else "other", int(g.get("n") or 1)
+        day = _day(g["since"]) if g.get("since") else "?"
+        add("hk:%s:%s" % (g.get("device"), kind), "housekeeping", "warn", t["hk_" + kind + ("_1" if n == 1 else "")] % {"n": n, "d": day},
+            str(g.get("device") or ""), t["hk_n"])
+    for v in ctx.get("voice", []):   # step 619: a camera whose voice stream could not be brought in sync (the computer's camera script says so)
+        mon = str(v.get("id")).startswith("binary_sensor.jarvis_pc_monitor_")   # step 619b: an Uptime Kuma camera monitor, not a voice stream
+        add("voice:" + str(v.get("id")), "system", "warn" if mon else "bad", t["mon_w" if mon else "voice_w"] % {"cam": v.get("name") or "?", "why": v.get("why") or "?"},
+            v.get("name") or "", t["mon_n" if mon else "voice_n"])
     order = {g: i for i, g in enumerate(GROUPS)}
     out.sort(key=lambda x: (0 if x["level"] == "bad" else 1, order.get(x["group"], 9), x["where"].casefold(), x["id"]))
     for x in out:
@@ -262,6 +297,33 @@ def _opt(hass, key, default=None):
         return o(hass, key, default)
     except Exception:  # noqa: BLE001
         return default
+
+
+def _presence_skips(lab: set, ent) -> bool:
+    """Step 616: True when presence lighting does not switch this lamp - the same rule as presence_lighting.lamps() (its two skip labels
+    and its configuration/diagnostic lights, its own constants and its own name matching)."""
+    try:
+        from . import presence_lighting as pl
+        skip = {pl._norm(pl.SKIP_LABEL), pl._norm(pl.SKIP_LABEL_2)}
+        return bool(skip & {pl._norm(x) for x in lab}) or pl.is_setting({"category": getattr(ent, "entity_category", None)})
+    except Exception:  # noqa: BLE001 - no presence helper: count the lamp (the old behaviour)
+        return False
+
+
+def voice_problems(hass) -> list:
+    """Step 619: [{id, name, why}] for every camera voice line of the computer's camera script that is a problem (state on). The script
+    pushes binary_sensor.jarvis_pc_voice_<stream> (attributes friendly_name, reason). No such sensor (no Tapo cameras, no computer
+    script) = nothing. The reason text never holds a password (the script masks it)."""
+    out = []
+    try:
+        for st in hass.states.async_all("binary_sensor"):
+            if st.entity_id.startswith(("binary_sensor.jarvis_pc_voice_", "binary_sensor.jarvis_pc_monitor_")) and st.state == "on":
+                a = st.attributes
+                name = re.sub(r"\s+(?:voice|monitor)$", "", str(a.get("friendly_name") or st.entity_id))
+                out.append({"id": st.entity_id, "name": name, "why": re.sub(r"^could not update:\s*", "", str(a.get("reason") or a.get("detail") or ""))[:100]})
+    except Exception:  # noqa: BLE001
+        return []
+    return out
 
 
 def read_house(hass) -> dict:
@@ -289,11 +351,13 @@ def read_house(hass) -> dict:
         aid = ent.area_id or (dev.area_id if dev else None)
         if not aid or areg.async_get_area(aid) is None:
             continue
-        r = rooms.setdefault(aid, {"area_id": aid, "name": areg.async_get_area(aid).name, "lights": 0, "presence": 0, "heaters": 0, "temps": 0})
+        r = rooms.setdefault(aid, {"area_id": aid, "name": areg.async_get_area(aid).name, "lights": 0, "lights_presence": 0, "presence": 0, "heaters": 0, "temps": 0})
         dc = st.attributes.get("device_class")
         lab = labels(ent) | (labels(dev) if dev else set())
         if ent.domain == "light":
             r["lights"] += 1
+            if not _presence_skips(lab, ent):   # step 616: a lamp presence lighting leaves alone does not need a presence sensor
+                r["lights_presence"] += 1
         elif ent.domain == "binary_sensor" and dc in PRESENCE_CLASSES:
             r["presence"] += 1
         elif ent.domain in ("switch", "climate") and "heater" in lab and "self-regulating heater" not in lab:
@@ -346,7 +410,7 @@ def read_house(hass) -> dict:
             "tuya": any(e["domain"] in ("tuya", "tuya_local") for e in entries),
             "boot": {"exists": buf is not None, "ready": bool(getattr(buf, "ready", True)),
                      "pending": buf.pending() if buf is not None else 0, "age": time.time() - started if started else 0},
-            "loop": loop, "sensor_findings": []}
+            "loop": loop, "sensor_findings": [], "voice": voice_problems(hass)}
 
 
 async def run(hass, lang="en") -> dict:
@@ -361,6 +425,11 @@ async def run(hass, lang="en") -> dict:
     except Exception as exc:  # noqa: BLE001 - the rest of the Doctor still answers
         _LOGGER.debug("JARVIS: doctor could not read the sensors: %s", type(exc).__name__)
         ctx["sensors_checked"] = False
+    try:   # step 618: the findings the Housekeeping round did not mark (nothing while its switch is off)
+        from . import housekeeping_round
+        ctx["housekeeping"] = housekeeping_round.current_problems(hass)
+    except Exception:  # noqa: BLE001
+        ctx["housekeeping"] = []
     found = diagnose(ctx, lang)
     return {"findings": found, "summary": summary(found, lang), "bad": sum(1 for f in found if f["level"] == "bad"),
             "sensors_checked": ctx["sensors_checked"], "at": time.time()}

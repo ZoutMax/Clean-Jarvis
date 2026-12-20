@@ -52,6 +52,8 @@ FEATURES += ("presence", "away")   # step 188: presence lighting (presence_light
 FEATURES += ("campad",)   # step 370: camera control pad on every camera picture that can move (ON by default, optional_looks.py)
 DEFAULT_ON = ("campad",)   # options that are on until an administrator switches them off
 FEATURES += ("whereis", "health", "heating", "sidebar")   # steps 198-200, 203: where is each person, sensor health alerts, presence heating, default sidebar
+FEATURES += ("smartrooms",)   # step 617: Rooms follow SmartLife (smartlife_rooms.py)
+FEATURES += ("housekeeping",)   # step 618: Housekeeping round (housekeeping_round.py)
 # the ones with Setup / Remove (dashboards); chat and the answer watcher are the switch alone (step 128 added overview,
 # history and chatlog; see optional_extras.py)
 PAGES = ("map", "people", "phone", "overview", "history", "chatlog")
@@ -263,7 +265,7 @@ def panel_config(hass: HomeAssistant) -> dict:
         out.update(_guard_cfg(hass))
     except Exception:  # noqa: BLE001
         pass
-    for _jh_cfg_mod in ("presence_lighting", "away_pack", "people_rooms", "sensor_health", "heating_rooms", "morning_report"):   # + steps 198-200   # steps 188 / 189: their settings and last run
+    for _jh_cfg_mod in ("presence_lighting", "away_pack", "people_rooms", "sensor_health", "heating_rooms", "morning_report", "smartlife_rooms", "housekeeping_round"):   # + steps 198-200, 617, 618   # steps 188 / 189: their settings and last run
         try:
             out.update(__import__(__package__ + "." + _jh_cfg_mod, fromlist=["panel_config"]).panel_config(hass))
         except Exception:  # noqa: BLE001
@@ -551,7 +553,7 @@ async def async_setup(hass: HomeAssistant, entry) -> None:
         await login_screen.async_setup(hass, entry)
     except Exception as exc:  # noqa: BLE001 - Home Assistant's own login page stays
         _LOGGER.warning("JARVIS: login screen did not start: %s", type(exc).__name__)
-    for _jh_mod in ("optional_looks", "tuya_tidy", "camera_ptz", "rooms_dashboard", "apps_lead", "camera_preload", "login_guard") + ("presence_lighting", "away_pack", "people_rooms", "sensor_health", "heating_rooms", "morning_report") + ("app_follow",) + ("good_night",):   # jh-goodnight-547:   # steps 262-267: follow Home Assistant's current names and rooms by id (app_follow.py); steps 198-200: where is each person, sensor health, presence heating; steps 188 / 189: presence lighting, away pack; step 194: login protection; step 193: camera streams; step 185: apps lead; step 182: Rooms dashboard; step 137: logo, media bar, Tuya clean-up (each does nothing while off); step 145: camera pan/tilt commands
+    for _jh_mod in ("optional_looks", "tuya_tidy", "camera_ptz", "rooms_dashboard", "apps_lead", "camera_preload", "login_guard") + ("presence_lighting", "away_pack", "people_rooms", "sensor_health", "heating_rooms", "morning_report") + ("app_follow",) + ("good_night", "smartlife_rooms", "housekeeping_round"):   # jh-goodnight-547, steps 617, 618:   # steps 262-267: follow Home Assistant's current names and rooms by id (app_follow.py); steps 198-200: where is each person, sensor health, presence heating; steps 188 / 189: presence lighting, away pack; step 194: login protection; step 193: camera streams; step 185: apps lead; step 182: Rooms dashboard; step 137: logo, media bar, Tuya clean-up (each does nothing while off); step 145: camera pan/tilt commands
         try:
             mod = __import__(__package__ + "." + _jh_mod, fromlist=["async_setup"])
             await mod.async_setup(hass, entry)

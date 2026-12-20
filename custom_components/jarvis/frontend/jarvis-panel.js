@@ -4960,6 +4960,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       health: { key: "jh_opt_health", title: "Sensor health alerts", sub: "One automation (label \"JARVIS sensor health\", yours to edit): every 10 minutes, a Zigbee / Z-Wave sensor or any battery device that is offline for 15 minutes, or sent nothing for 4 hours, is pushed once to the admin alerts phones and listed in the bell; it is forgotten when it recovers. The label \"No health alerts\" leaves an entity out. Admins only.", alone: true, jhText: "_jhHealthText" },   // jh-health-199
       heating: { key: "jh_opt_heating", title: "Presence heating", sub: "One automation, \"Room heating (all heater rooms)\" (label \"JARVIS presence heating\", yours to edit), heats every room with a heater and a presence sensor, found live by area: a plug heater (switch labelled \"Heater\": the plug is the heating), a remote-controlled heater (climate labelled \"Heater\": heat / off, its power level set to medium when it starts from off, its plug only ever switched on) or a self-regulating heater (switch labelled \"Self-regulating heater\": presence only). Plug and remote-controlled heaters need a temperature sensor in the room; rooms that lack a sensor are listed in a notification. Each heater room gets a slider \"<Room> heating target\" (label \"Heating target\", on the Rooms dashboard under Heaters); hysteresis, the default target and \"Heating: presence before start\" (5 minutes: walking through never starts a heater) are helpers too. Off at once when the room is empty or a door or window is open (also those labelled \"Affects heating: <room>\"). Night mode ignores presence gaps. A heater switched by hand pauses its room for 2 hours. \"Manual heater\" is never switched. Admins only.", alone: true, jhText: "_jhHeatingText" },   // jh-heating-200 / jh-heat-290
       report: { key: "jh_opt_report", title: "Morning report", sub: "One automation (label \"JARVIS morning report\", yours to edit): once a day, at the wake time (an entity labelled \"Wake time\") or at report_time (08:00), ONE quiet message (the Info channel) to the admin phones with only what needs attention: devices offline for 30 minutes (not those labelled \"Offline is normal\"), integrations failing, low batteries, heaters on for 6 hours, and watchdog findings. Nothing to report: \"All fine\". Admins only.", alone: true, jhText: "_jhReportText" },   // jh-report-480
+      smartrooms: { key: "jh_opt_smartrooms", title: "Rooms follow SmartLife", sub: "The Smart Life app is the reference for rooms: every Tuya device (and its Tuya Local twin) is put in the Home Assistant area with the same name as its room in the app, read through Home Assistant's own Tuya login at most every 15 minutes. An area is never created (an app room without an area is listed below). A device with a light that is not labelled \"No presence lighting\" or \"Not on presence\", or with a motion / occupancy / presence sensor, is not moved but listed as held back, because moving it would change presence lighting. Switching it off leaves the devices where they are. Admins only.", alone: true, jhText: "_jhSmartRoomsText" },   // jh-smartrooms-617
+      housekeeping: { key: "jh_opt_housekeeping", title: "Housekeeping round", sub: "Once a day JARVIS reads Housekeeper's open findings and marks \"Fine as is\" only the clearly harmless ones, by two fixed rules: a battery level that is not low, and a sensor that rarely changes, on a device that reports normally (other entities of it updated in the last day / hours). Everything else, such as a device that is silent as a whole, is never marked: it is listed below and on the Maintenance page. It needs Housekeeper with its switches \"AI access\" and \"Change the list\" on (Housekeeper > Settings > AI access; only a person can turn those on). Every mark has a reason in Housekeeper's own log and can be taken back there. Switching it off leaves the marks where they are. Admins only.", alone: true, jhText: "_jhHousekeepingText" },   // jh-housekeeping-618
       sidebar: { key: "jh_opt_sidebar", title: "Normal users' sidebar", sub: "One sidebar order for every login that is not an administrator: press USE MY SIDEBAR to make your own order (and hidden pages) the default; each normal login gets it once at its next page load, new users at their first login, and keeps its own changes after that. Below: Home Assistant's own setting whether the Security page is for administrators only. Admins only.", alone: true },   // jh-sidebar-203
       campad: { key: "jh_opt_campad", title: "Camera control pad", sub: "An always-visible arrow pad in the bottom right corner of every camera picture that has controls (dashboard picture cards, the Rooms live cards, the camera pop-up, the Media page camera player), including the fast-stream twin of a moving camera. Not on this JARVIS page, never on a camera without controls, and a login only sees it for a camera it may control. On by default; the switch alone.", alone: true, dflt: true },   // jh-campad-370
       watch: { key: "jh_opt_watch", title: "Answer watcher", sub: "Flags answers that look wrong (slow, unsure, another language, an action claimed but nothing switched, a gendered guess, no reply). Admins only; the switch alone.", watch: true },
@@ -5223,6 +5225,47 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
 
   _jhReportText(c, on) { return this._jhPackLine(c && c.jh_report_status, on); }   // jh-report-480
 
+  // jh-smartrooms-617 (step 617): the state line and the lists of Rooms follow SmartLife
+  _jhSmartRoomsText(c, on) {
+    const st = (c && c.jh_smartrooms_status) || {};
+    if (!on) return "Off: devices stay in the rooms they are in";
+    if (st.note) return "On: " + st.note;
+    if (!st.read_at) return "On: reads the app's rooms within a minute";
+    return "On: " + (st.moved || []).length + " moved so far \u00b7 " + (st.held || []).length + " held back \u00b7 " + (st.unknown || []).length + " app room(s) without an area";
+  }
+
+  // jh-housekeeping-618 (step 618): the state line and the lists of the Housekeeping round
+  _jhHousekeepingText(c, on) {
+    const st = (c && c.jh_housekeeping_status) || {};
+    if (!on) return "Off: Housekeeper's findings stay untouched";
+    if (st.note) return "On: " + st.note;
+    if (!st.ran_at) return "On: first round within a few minutes";
+    return "On: " + (st.marked || []).length + " marked as fine so far \u00b7 " + (st.problems || []).length + " need a person" + (st.waiting ? " \u00b7 " + st.waiting + " more marks follow in a few minutes" : "");
+  }
+
+  _jhHousekeepingList(c) {
+    const st = (c && c.jh_housekeeping_status) || {}, e = (v) => this._esc(v);
+    const when = (t) => { try { return new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (_) { return ""; } };
+    const day = (t) => { try { return new Date(t * 1000).toLocaleDateString([], { day: "numeric", month: "short" }); } catch (_) { return ""; } };
+    const sec = (title, items, none) => `<div class="jh-sr-sec"><div class="jh-sr-h">${title} (${items.length})</div>${items.length ? items.map(i => `<div class="jh-sr-item">${i}</div>`).join("") : `<div class="jh-sr-item jh-sr-none">${none}</div>`}</div>`;
+    const why = { battery: "battery level, device reports normally", rare: "changes rarely, device reports normally" };
+    const marked = (st.marked || []).slice().reverse().map(m => `<b>${e(m.name || m.entity)}</b> (${e(m.entity)}): ${e(why[m.rule] || m.rule)} <span class="jh-sr-when">${e(when(m.at))}</span>`);
+    const nm = (n, one, many) => n === 1 ? one : n + " " + many;
+    const kind = { silent: ["1 entity", "entities", "silent"], unavailable: ["1 entity", "entities", "unavailable"], other: ["1 finding", "findings", "to look at"] };
+    const probs = (st.problems || []).map(p => { const k = kind[p.kind] || kind.other; return `<b>${e(p.device)}</b>: ${e(nm(p.n, k[0], k[1]))} ${k[2]}${p.since ? " since " + e(day(p.since)) : ""}`; });
+    return `<div class="jh-sr" data-jh-housekeeping="1">${sec("Marked as fine", marked, "Nothing marked yet")}${sec("Needs a person", probs, "Nothing")}</div>`;
+  }
+
+  _jhSmartRoomsList(c) {
+    const st = (c && c.jh_smartrooms_status) || {}, e = (v) => this._esc(v);
+    const when = (t) => { try { return new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (_) { return ""; } };
+    const sec = (title, items, none) => `<div class="jh-sr-sec"><div class="jh-sr-h">${title} (${items.length})</div>${items.length ? items.map(i => `<div class="jh-sr-item">${i}</div>`).join("") : `<div class="jh-sr-item jh-sr-none">${none}</div>`}</div>`;
+    const moved = (st.moved || []).slice().reverse().map(m => `<b>${e(m.device)}</b>${m.twin ? " (Tuya Local)" : ""}: ${e(m.from)} \u2192 ${e(m.to)} <span class="jh-sr-when">${e(when(m.at))}</span>`);
+    const held = (st.held || []).map(h => `<b>${e(h.device)}</b>: ${e(h.why)} (app room ${e(h.room)})`);
+    const unk = (st.unknown || []).map(u => `<b>${e(u.room)}</b>: no area with this name (${e(u.device)})`);
+    return `<div class="jh-sr" data-jh-smartrooms="1">${sec("Moved", moved, "Nothing moved yet")}${sec("Held back", held, "Nothing held back")}${sec("App rooms without an area", unk, "None")}</div>`;
+  }
+
   // jh-whereis-198 (step 198): what the last run of Where is each person did
   _jhWhereisText(c, on) {
     const st = (c && c.jh_whereis_status) || {};
@@ -5370,6 +5413,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           ${f === "presence" && admin && on ? `<div class="cfg-row jh-opt-days"><!-- jh-presence-188 --><label>Lamps off after (minutes) <span class="mode-bind-sub">an empty room; for rooms whose automation is made from now on (each automation keeps its own off_minutes)</span></label><input class="cfg-field jh-presence-min-in" type="number" min="1" max="240" step="1" aria-label="Lamps off after minutes" value="${this._esc(c.jh_presence_off_minutes || 5)}"></div>` : ""}
           ${f === "presence" && admin && on ? `<div class="cfg-row"><!-- jh-daylook-201 --><label>Day look after the night <span class="mode-bind-sub">when a room's Night mode helper goes on, its look is remembered; the next morning presence brings that look back, not the night light</span></label><button class="toggle-btn ${c.jh_presence_day_look === true ? "on" : "off"}" data-cfg-key="jh_presence_day_look" data-cfg-val="${c.jh_presence_day_look === true ? "false" : "true"}">${c.jh_presence_day_look === true ? "ON" : "OFF"}</button></div>` : ""}
           ${f === "sidebar" && admin && on ? `<div class="cfg-row"><!-- jh-sidebar-203 --><label>Default order <span class="mode-bind-sub">your sidebar now (order and hidden pages) becomes the default; normal users get it once</span></label><button class="ctrl jh-sidebar-use">USE MY SIDEBAR</button></div>` : ""}
+          ${f === "smartrooms" && on ? this._jhSmartRoomsList(c) : ""}   <!-- jh-smartrooms-617 -->
+          ${f === "housekeeping" && on ? this._jhHousekeepingList(c) : ""}   <!-- jh-housekeeping-618 -->
           ${f === "sidebar" && admin ? this._jhSecurityRow() : ""}
           ${f === "away" && admin && on ? `<div class="cfg-row"><!-- jh-away-189 --><label>Admin alerts label <span class="mode-bind-sub">the phones of the people with this Home Assistant label get the alerts</span></label><input class="cfg-field jh-away-label-in" type="text" maxlength="60" aria-label="Admin alerts label" value="${this._esc(c.jh_admin_alerts_label || "Admin alerts")}"></div>` : ""}
           ${f === "watch" && admin && on ? `<div class="cfg-row jh-opt-days"><label>Keep flagged answers (days) <span class="mode-bind-sub">1 to 90</span></label><input class="cfg-field jh-watch-days-in" type="number" min="1" max="90" step="1" aria-label="Keep flagged answers in days" value="${this._esc(c.jh_watch_days || 14)}"></div>
@@ -7192,6 +7237,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     const tot = (d.areasGrid || []).length || 14;
     const occEl = this.shadowRoot.getElementById('res-occ');
     if (occEl) occEl.textContent = occ + ' / ' + tot;
+    const pdot = this.shadowRoot.getElementById('res-pdot');   // jh-presence-dot-615
+    if (pdot) { pdot.classList.toggle('on', occ > 0); pdot.title = occ > 0 ? (occ + ' room(s) occupied') : 'Nobody detected'; }
   }
 
   // jh-identity-187 (step 187): JARVIS shows in a room for a few minutes after acting there, like a person moving around
@@ -8727,8 +8774,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       <div class="head">
         <span>Residence Overview</span>
         ${(this._hass && this._hass.config && (this._hass.config.components || []).includes('zha'))
-          ? `<a class="side res-presence-link" id="res-presence-link" href="/config/zha/visualization" title="Open the Zigbee network map">◉ PRESENCE</a>`
-          : `<span class="side">◉ PRESENCE</span>`}
+          ? `<a class="side res-presence-link" id="res-presence-link" href="/config/zha/visualization" title="Open the Zigbee network map"><span class="res-pdot" id="res-pdot">◉</span> PRESENCE</a>`
+          : `<span class="side"><span class="res-pdot" id="res-pdot">◉</span> PRESENCE</span>`}
       </div>
 
       <!-- style template + floor controls -->
@@ -8754,7 +8801,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           <div class="res-callouts" id="res-callouts"></div>
           <div class="res-banner">
             <div class="res-banner-t">PROPERTY · <span id="res-addr">ADDRESS NOT SET</span></div>
-            <div class="res-banner-s">SATELLITE + ARCHITECTURAL DATA MERGE</div>
+            <!-- jh-no-sat-banner-614 -->
           </div>
           <div class="res-stat">
             <div class="res-stat-i"><label id="res-area-lbl">${this._jhMetric() ? 'EST AREA M²' : 'EST SQ FT'}</label><b id="res-sqft">—</b></div>   <!-- jh-residence-245 -->
@@ -16662,7 +16709,9 @@ ${this._renderExcludedEntities(d)}
   .panel .head > span:first-child { color: var(--text-main, var(--text)); }
   .panel:hover .head > span:first-child { color: var(--cyan); transition: color 0.4s; }
   a.res-presence-link { text-decoration: none; cursor: pointer; }
-  a.res-presence-link:hover, a.res-presence-link:focus-visible { color: var(--accent, #00e5ff); text-decoration: underline; }
+  .res-pdot { color: var(--text-dim); transition: color 0.4s, text-shadow 0.4s; }
+  .res-pdot.on { color: var(--green, #00f5a0); text-shadow: 0 0 8px rgba(0,245,160,0.85); }
+  a.res-presence-link:hover, a.res-presence-link:focus-visible { color: var(--green, #00f5a0); text-decoration: none; text-shadow: 0 0 8px rgba(0,245,160,0.75); outline: none; }
   .panel .head .side {
     font-family: var(--font-mono);
     color: var(--text-dim);
@@ -18004,6 +18053,12 @@ ${this._renderExcludedEntities(d)}
   .jh-opt-row:first-of-type { border-top: none; }
   .jh-opt-state { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); }
   .jh-opt-where { overflow-wrap: anywhere; min-width: 0; }
+  .jh-sr { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; font-family: var(--font-mono); font-size: 11px; }   /* jh-smartrooms-617 */
+  .jh-sr-h { color: var(--cyan); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 2px; }
+  .jh-sr-item { color: var(--text-dim); overflow-wrap: anywhere; min-width: 0; padding: 2px 0; border-top: 1px solid var(--border, rgba(255,255,255,0.08)); }
+  .jh-sr-item b { color: var(--text, #e8f4ff); font-weight: 600; }
+  .jh-sr-none { font-style: italic; }
+  .jh-sr-when { white-space: nowrap; opacity: 0.8; }
   .jh-opt-btns { display: flex; flex-wrap: wrap; gap: 6px; }
   .jh-opt-btns .ctrl { padding: 6px 10px; letter-spacing: 0.08em; }
   .jh-opt-btns .ctrl:disabled { opacity: 0.35; cursor: default; }
