@@ -901,14 +901,27 @@ async def _upgrade(hass) -> None:
     try:
         from . import heating_controller as hc
         await ka.upgrade(hass, await _configs(hass), hc.REV, reset={"night_from": "", "night_to": "", "hand_on_margin": 2})
+        await ka.patch_text(hass, [hc.AUTO_ID], hc.CAMERA_PATCH)   # step 621: camera label rule, the rest of an edited controller kept
     except Exception as exc:  # noqa: BLE001
         _LOGGER.warning("JARVIS presence heating: the heating controller was not updated: %s", exc)
+
+
+async def _tiles(hass) -> None:
+    """Step 622: one switch per heater room with a status text (heater_tiles.py), only while the option is on."""
+    if not PACK.enabled(hass):
+        return
+    try:
+        from . import heater_tiles
+        await heater_tiles.async_sync(hass, read_home(hass))
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("JARVIS presence heating: the heater switches were not updated: %s", exc)
 
 
 async def async_sync(hass) -> dict:
     status = await PACK.sync(hass, _configs, _helpers)
     await _retire(hass)
     await _upgrade(hass)
+    await _tiles(hass)
     return status
 
 

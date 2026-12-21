@@ -90,7 +90,7 @@ SKIP_LABEL = "No presence lighting"
 SKIP_LABEL_2 = "Not on presence"           # step 602: a second label with the same meaning (a home that already had one)
 SCENE_LABEL = "Always Scene"               # step 602: an area label: arriving switches every lamp on in the effect below, no memory
 SCENE_EFFECT = "Scene"
-REV = 604                                  # step 602: the revision of the automations made here (kit_automations.upgrade)
+REV = 621                                  # step 621 (camera label rule; 604 before) / step 602: the revision of the automations made here (kit_automations.upgrade)
 RETIRE_WAIT_S = 600                        # step 602: old automations still not loaded this long after the start: go on without them
 NIGHT_LABEL = "Night mode"
 # step 450 (2026-11-25, the owner's presence audit)
@@ -172,8 +172,11 @@ CAMERA_PLATFORMS = ("onvif",)   # step 603: a camera whose motion / person senso
 
 
 def camera_devices(home: dict) -> set:
-    return {e.get("device_id") for eid, e in (home.get("entities") or {}).items()
-            if e.get("device_id") and (eid.startswith("camera.") or e.get("platform") in CAMERA_PLATFORMS)}
+    """Devices of a camera: one with a camera entity, an ONVIF device, or (step 621) one that owns ANY camera entity in the registry,
+    disabled or not (home["camera_devices"]) or carries the label "Camera" (home["camera_label_devices"])."""
+    return ({e.get("device_id") for eid, e in (home.get("entities") or {}).items()
+             if e.get("device_id") and (eid.startswith("camera.") or e.get("platform") in CAMERA_PLATFORMS)}
+            | set(home.get("camera_devices") or ()) | set(home.get("camera_label_devices") or ()))
 
 
 def presence_sensors(home: dict, area_id) -> list:
@@ -400,7 +403,7 @@ def extras_off(saved_lamps, on_now) -> list:
 
 # ---- the automation (one per room)
 _T_ENTS = "{%- set ents = area_entities(area) -%}"
-_T_OCC = ("{%- set camd = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list -%}"   # step 603: as the heating controller (ONVIF cameras too)
+_T_OCC = ("{%- set camd = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}"   # step 603: as the heating controller (ONVIF cameras too)
           "{%- set occ = namespace(l=[]) -%}"
           "{%- for s in states.binary_sensor if s.entity_id in ents and s.attributes.device_class in presence_classes -%}"
           "{%- set dv = device_id(s.entity_id) -%}"
@@ -649,7 +652,7 @@ _T_STAY = ("{%- set sq = namespace(l=[]) -%}"
            "{%- set occ = area_entities(la) | select('match', 'binary_sensor[.]') | select('is_state_attr', 'device_class', 'occupancy') | list"
            " + area_entities(la) | select('match', 'binary_sensor[.]') | select('is_state_attr', 'device_class', 'presence') | list"
            " + area_entities(la) | select('match', 'binary_sensor[.]') | select('is_state_attr', 'device_class', 'motion') | list -%}"
-           "{%- set occ = occ | reject('in', (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | map('device_entities') | sum(start=[])) | list -%}"
+           "{%- set occ = occ | reject('in', ((states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera'))) | map('device_entities') | sum(start=[])) | list -%}"
            "{%- set nt = area_entities(la) | select('match', 'input_boolean[.]') | select('in', label_entities(night_label | default('Night mode'))) | select('is_state', 'on') | list | count > 0 -%}"
            "{%- set ow = la in label_areas(own_label | default('Own presence automation')) -%}"
            "{%- if not nt and not ow and (occ | count == 0 or occ | select('is_state', 'on') | list | count > 0) %}{% set sq.l = sq.l + [l] %}{% endif -%}"
@@ -788,7 +791,16 @@ def read_home(hass) -> dict:
     for s in hass.states.async_all():
         if s.entity_id in ents or s.entity_id == "sun.sun":
             states[s.entity_id] = {"state": s.state, "attributes": dict(s.attributes)}
-    return {"areas": areas, "entities": ents, "labels": labels, "states": states}
+    cam_devs, lab_devs = set(), set()   # step 621: camera devices from the registry, disabled camera entities included
+    try:
+        from .kit_automations import camera_device_ids, CAMERA_LABEL
+        cam_devs = set(camera_device_ids(hass))
+        cam_label = next((i for i, n in labels.items() if str(n).strip().casefold() == CAMERA_LABEL.casefold()), None)
+        from .integration_sync import jh_devices
+        lab_devs = {d.id for d in jh_devices(devs) if cam_label and cam_label in (getattr(d, "labels", None) or ())}
+    except Exception:  # noqa: BLE001
+        pass
+    return {"areas": areas, "entities": ents, "labels": labels, "states": states, "camera_devices": cam_devs, "camera_label_devices": lab_devs}
 
 
 async def async_sync(hass) -> dict:
@@ -1424,6 +1436,11 @@ async def async_setup(hass, entry) -> None:
     from homeassistant.helpers.event import async_call_later, async_track_time_interval
     st = _st(hass)
     _register(hass, entry)
+    try:
+        from .kit_automations import setup_camera_label   # step 621: label "Camera" on every camera device
+        setup_camera_label(hass, entry)
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("JARVIS: camera label not set up: %s", exc)
     await _mem(hass)
     _index_devices(hass)
     if getattr(hass, "is_running", True):

@@ -54,6 +54,7 @@ SKIP_LABELS = ("no health alerts", "offline is normal")
 URGENT_CLASSES = frozenset(("door", "window", "opening", "garage_door", "smoke", "moisture", "gas", "carbon_monoxide", "safety", "tamper"))
 PRESENCE_CLASSES = frozenset(("occupancy", "presence", "motion"))
 CONTACT_CLASSES = frozenset(("door", "window", "opening", "garage_door"))
+HISTORY_CLASSES = PRESENCE_CLASSES | CONTACT_CLASSES   # step 620: the binary sensors whose history is read
 DEFAULT_SETTINGS = {"enabled": True, "urgent": True, "day": 0, "hour": 9}
 UNUSABLE = ("unavailable", "unknown")
 TEXT = {
@@ -283,7 +284,8 @@ def gather(hass, now: float) -> tuple:
         d["entities"].append({"eid": ent.entity_id, "domain": ent.domain, "dc": dc, "state": st.state, "changed": st.last_changed.timestamp(),
                               "updated": st.last_updated.timestamp(), "battery": bat, "low": low,
                               "sched": ent.domain == "sensor" and dc in SCHEDULED_CLASSES})
-        ids.append(ent.entity_id)
+        if (ent.domain == "sensor" and dc in SCHEDULED_CLASSES) or (ent.domain == "binary_sensor" and dc in HISTORY_CLASSES):
+            ids.append(ent.entity_id)   # step 620: only the entities whose history is read below (rhythm of the scheduled sensors, room presence / contacts)
         if ent.area_id and not d["area_id"]:
             d["area_id"] = ent.area_id
     for d in devs.values():

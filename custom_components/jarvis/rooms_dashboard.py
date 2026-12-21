@@ -536,6 +536,11 @@ def card_for(home: Home, e, kind=None):
     card = {"type": "tile", "entity": eid}
     if domain == "button" or (domain == "select" and e.get("platform") == "tapo_control"):
         card["hide_state"] = True   # step 526: a button is "unknown" until pressed; show a plain tappable tile
+    if _jh_tpl_switch(e):   # step 622: shows the status text, a press switches the helper behind it
+        card["state_content"] = ["status"]
+        card["tap_action"] = {"action": "toggle"}
+        card["icon_tap_action"] = {"action": "toggle"}
+        card["grid_options"] = {"columns": "full"}
     if domain == "climate":
         card["features"], card["icon"] = climate_features(home, e)
         card["features_position"] = "bottom"
@@ -560,6 +565,7 @@ class _Ctx:
 
     def __init__(self, home: Home, ents):
         self.camera_devices = {e.get("device_id") for e in ents if e["entity_id"].startswith("camera.") and e.get("device_id")}
+        self.tpl_heat = any(_jh_tpl_switch(e) for e in ents)   # step 622
         self.sensing_devices = {e.get("device_id") for e in ents if e.get("device_id")
                                 and e["entity_id"].split(".")[0] in ("sensor", "binary_sensor") and home.device_class(e) in CLIMATE_CLASSES}
         heat = set()
@@ -582,12 +588,22 @@ def _jh_target_slider(e) -> bool:
             or (eid.startswith("input_text.") and "heater_status" in labels))        # ... and its status text
 
 
+def _jh_tpl_switch(e) -> bool:
+    """Step 622: the template switch heater_tiles.py makes for a heater room (state = the room's heater switch helper, attribute status)."""
+    return (str(e.get("entity_id") or "").startswith("switch.") and e.get("platform") == "template"
+            and str(e.get("unique_id") or "").startswith("jh_heater_switch_"))
+
+
 def kind_of(home: Home, e, ctx: _Ctx):
     """The group of an entity on a room tab; None: not shown (a camera's or a sensor's extras)."""
     eid = e["entity_id"]
     domain, dc, dev = eid.split(".")[0], home.device_class(e), e.get("device_id")
     if domain == "camera":
         return CAMERAS
+    if _jh_tpl_switch(e):   # step 622: the room's heater switch with its status text
+        return HEATERS
+    if ctx.tpl_heat and (eid.startswith("input_boolean.") or eid.startswith("input_text.")) and _jh_target_slider(e):
+        return None             # ... stands in for the two helpers behind it (the helper switch and its status text)
     if dev and dev in ctx.camera_devices:   # a camera's motion / person sensors go with its picture; its switches never
         return CAMERAS if domain == "binary_sensor" else None
     if home.is_energy(e):
@@ -1135,7 +1151,7 @@ def _build_registry_view(dev_list, ent_list, private_entries):
         labels = _label_ids(e)
         caps = getattr(e, "capabilities", None)
         entities.append({"id": getattr(e, "id", None), "entity_id": e.entity_id, "device_id": e.device_id, "area_id": e.area_id,
-                         "platform": e.platform, "hidden_by": e.hidden_by, "disabled_by": e.disabled_by,
+                         "platform": e.platform, "unique_id": getattr(e, "unique_id", None), "hidden_by": e.hidden_by, "disabled_by": e.disabled_by,
                          "entity_category": e.entity_category, "labels": labels, "device_class": getattr(e, "device_class", None),
                          "original_device_class": getattr(e, "original_device_class", None),
                          "capabilities": dict(caps) if isinstance(caps, dict) else {}})   # step 270: a light's dimmer

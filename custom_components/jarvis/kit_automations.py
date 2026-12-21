@@ -166,6 +166,66 @@ async def upgrade(hass, configs: list, rev: int, reset=None) -> list:
     return [i for i, _ in done]
 
 
+def patch_strings(o, pairs):
+    """(new object, number of replacements): every string inside o with the exact text old replaced by new (pairs: [(old, new)]).
+    A text that already holds new is left as it is."""
+    if isinstance(o, str):
+        n = 0
+        for old, new in pairs:
+            if old in o and new not in o:
+                n += o.count(old)
+                o = o.replace(old, new)
+        return o, n
+    if isinstance(o, list):
+        out, n = [], 0
+        for x in o:
+            y, k = patch_strings(x, pairs)
+            out.append(y)
+            n += k
+        return out, n
+    if isinstance(o, dict):
+        out, n = {}, 0
+        for key, x in o.items():
+            y, k = patch_strings(x, pairs)
+            out[key] = y
+            n += k
+        return out, n
+    return o, 0
+
+
+async def patch_text(hass, automation_ids, pairs) -> list:
+    """Step 621: in the automations with these ids (in automations.yaml) replace exact texts (pairs: [(old, new)]), nothing else: for
+    an automation that is yours to edit and so is not replaced by a new revision. The automation as it was is kept in
+    /config/jarvis/automation_backups/<id>-<time>.json; automations are reloaded when something changed. Returns the ids changed."""
+    wanted = {str(i) for i in automation_ids or []}
+    async with _lock(hass):
+        p = path(hass)
+        data = await hass.async_add_executor_job(read_file, p)
+        done = []
+        for i, a in enumerate(data or []):
+            if isinstance(a, dict) and str(a.get("id")) in wanted:
+                new, n = patch_strings(a, pairs)
+                if n:
+                    done.append((str(a.get("id")), a))
+                    data[i] = new
+        if not done:
+            return []
+
+        def _backup():
+            import json
+            import time as _t
+            d = hass.config.path("jarvis", "automation_backups")
+            os.makedirs(d, exist_ok=True)
+            for i, old in done:
+                with open(os.path.join(d, "%s-%d.json" % (i, int(_t.time()))), "w", encoding="utf-8") as f:
+                    json.dump(old, f, indent=1, default=str)
+        await hass.async_add_executor_job(_backup)
+        await hass.async_add_executor_job(write_file, p, data)
+    await hass.services.async_call("automation", "reload", {}, blocking=True)
+    _LOGGER.warning("JARVIS: %s updated (camera label rule; the old version is in jarvis/automation_backups)", ", ".join(i for i, _ in done))
+    return [i for i, _ in done]
+
+
 async def existing_ids(hass) -> set:
     try:
         return ids_in(await hass.async_add_executor_job(read_file, path(hass)))
@@ -212,6 +272,107 @@ def ensure_label(hass, name: str, icon: str | None = None, color: str | None = N
     except Exception as exc:  # noqa: BLE001
         _LOGGER.debug("JARVIS: label %r not made: %s", name, exc)
         return None
+
+
+# ---- step 621: the label "Camera" on every device that owns a camera entity (disabled or not)
+CAMERA_LABEL = "Camera"
+_CAM_KEY = "jh_camera_label"
+
+
+def camera_device_ids(hass) -> set:
+    """Devices that own ANY camera entity in the entity registry, user-disabled ones too (a Jinja template cannot see a disabled
+    entity, so a camera whose camera entities are all switched off would not look like a camera)."""
+    from homeassistant.helpers import entity_registry as er
+    return {e.device_id for e in list(er.async_get(hass).entities.values())
+            if str(e.entity_id).startswith("camera.") and getattr(e, "device_id", None)}
+
+
+def sync_camera_label(hass, remembered=None) -> list:
+    """Put the label "Camera" on the devices that own a camera entity (any brand, nothing named). The label is what the room
+    logic reads (label_devices): a camera's motion / person / sound sensors never count as someone in the room. You can take the
+    label off a device or put it on another one in Settings > Devices; a device JARVIS labelled once (remembered) is never labelled
+    again. Returns the device ids labelled now."""
+    ids = camera_device_ids(hass)
+    done = []
+    if not ids:
+        return done
+    lab = ensure_label(hass, CAMERA_LABEL, icon="mdi:cctv",
+                       description="Made by JARVIS: motion, person and sound sensors of a camera are not someone in the room")
+    if not lab:
+        return done
+    from homeassistant.helpers import device_registry as dr
+    reg = dr.async_get(hass)
+    seen = remembered if remembered is not None else set()
+    for did in sorted(ids):
+        dev = reg.async_get(did)
+        if dev is None or did in seen:
+            continue
+        seen.add(did)
+        if lab in (getattr(dev, "labels", None) or ()):
+            continue
+        reg.async_update_device(did, labels=set(getattr(dev, "labels", None) or ()) | {lab})
+        done.append(did)
+    return done
+
+
+def setup_camera_label(hass, entry) -> None:
+    """Step 621: the camera label is kept up to date: once Home Assistant runs, and 20 s after a camera entity or a new device is
+    added to the registry. Safe to call from every option's setup (it sets itself up once)."""
+    st = hass.data.setdefault(_CAM_KEY, {})
+    if st.get("on"):
+        return
+    st["on"] = True
+    from homeassistant.core import callback
+    from homeassistant.helpers.event import async_call_later
+
+    async def run(_now=None):
+        st["wait"] = None
+        try:
+            from homeassistant.helpers.storage import Store
+            if st.get("store") is None:
+                st["store"] = Store(hass, 1, "jarvis_camera_label", private=True)
+                st["seen"] = set((await st["store"].async_load() or {}).get("devices") or [])
+            done = sync_camera_label(hass, st["seen"])
+            await st["store"].async_save({"devices": sorted(st["seen"])})
+            if done:
+                _LOGGER.info("JARVIS: label %s put on %d camera device(s)", CAMERA_LABEL, len(done))
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("JARVIS: camera label not synced: %s", exc)
+
+    @callback
+    def changed(event=None):
+        data = getattr(event, "data", None) or {}
+        eid = str(data.get("entity_id") or "")
+        if eid and not eid.startswith("camera."):
+            return
+        if st.get("wait"):
+            st["wait"]()
+        st["wait"] = async_call_later(hass, 20, run)
+
+    for ev in ("entity_registry_updated", "device_registry_updated"):
+        entry.async_on_unload(hass.bus.async_listen(ev, changed))
+
+    def cancel():
+        w = st.pop("wait", None)
+        if w:
+            w()
+    entry.async_on_unload(cancel)
+    if getattr(hass, "is_running", True):
+        hass.async_create_background_task(run(), "jarvis camera label")
+    else:
+        from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+
+        @callback
+        def _started(_e=None):
+            hass.async_create_task(run())
+        unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
+
+        def _drop():
+            try:
+                unsub()
+            except Exception:  # noqa: BLE001 - already fired
+                pass
+        entry.async_on_unload(_drop)
 
 
 def add_label(hass, entity_id: str, label_id: str) -> bool:

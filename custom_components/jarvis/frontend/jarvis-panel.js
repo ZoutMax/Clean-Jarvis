@@ -1821,7 +1821,7 @@ class JarvisPanel extends HTMLElement {
       this._fetchInterval = setInterval(() => this._jhPollTick(), 20000);   // jh-panel-poll-230: one call at a time, backs off
     }
     if (!this._jhVisHook && typeof document !== "undefined") {   // jh-panel-poll-230: a hidden page does not poll
-      this._jhVisHook = () => { if (!document.hidden) this._jhPollTick(true); };
+      this._jhVisHook = () => { if (!document.hidden) { this._jhRtStale = false; this._jhPollTick(true); } };
       document.addEventListener("visibilitychange", this._jhVisHook);
     }
     this._subscribeCameraEvents();
@@ -4017,8 +4017,14 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     if (force) { this._jhDoc = undefined; this._jhDocPaint(); }
     let lang = "en";
     try { lang = this._resolveUiLang() || "en"; } catch (_) { /* English */ }
-    this._hass.callWS({ type: "jarvis/health_doctor", lang }).then((r) => { this._jhDoc = r || null; }).catch(() => { this._jhDoc = null; })
-      .then(() => { this._jhDocBusy = false; this._jhDocPaint(); this._jhDocBadgePaint(); });
+    this._hass.callWS({ type: "jarvis/health_doctor", lang, fresh: !!force }).then((r) => { this._jhDoc = r || null; }).catch(() => { this._jhDoc = null; })
+      .then(() => {
+        this._jhDocBusy = false; this._jhDocPaint(); this._jhDocBadgePaint();
+        // jh-doctor-620 (step 620): the sensor group is still being read: ask again in 4 s (the fast checks are shown already)
+        if (this._jhDoc && this._jhDoc.pending && !this._jhDocPoll) {
+          this._jhDocPoll = setTimeout(() => { this._jhDocPoll = null; if (this.isConnected) this._jhDocLoad(false); }, 4000);
+        }
+      });
   }
 
   // jh-doctor-538: the count badge on the DOCTOR tab label (nothing at zero), and the first read + a refresh every 5 minutes
@@ -4153,8 +4159,9 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         <div class="jh-doc-next"><b>Next step</b>${e(f.next)}</div></div>`;
     const groups = order.map((g) => `<div class="jh-doc-group"><div class="jh-doc-gh"><span>${e(by[g].name)}</span><span class="jh-doc-n">${by[g].items.length}</span></div>
       <div class="jh-doc-list">${by[g].items.map(row).join("")}</div></div>`).join("");
-    return `<div class="panel jh-doc"><div class="head"><span>Maintenance</span><span class="side">${list.length ? (d.bad ? "⚠ " : "") + e(d.summary) : "✓"}</span></div>
-      ${list.length ? `<div class="jh-doc-total"><b>${list.length}</b> to fix</div>${groups}` : `<div class="jh-doc-ok">✓ ${e(d.summary)}</div>`}
+    return `<div class="panel jh-doc"><div class="head"><span>Maintenance</span><span class="side">${list.length ? (d.bad ? "⚠ " : "") + e(d.summary) : (d.pending ? "…" : "✓")}</span></div>
+      ${list.length ? `<div class="jh-doc-total"><b>${list.length}</b> to fix</div>${groups}` : (d.pending ? "" : `<div class="jh-doc-ok">✓ ${e(d.summary)}</div>`)}
+      ${d.pending ? `<div class="mem-sub">${e(d.pending_text || "")}</div>` : ""}
       <div class="jh-doc-bar">${btn}</div></div>`;
   }
 
@@ -16224,6 +16231,7 @@ ${this._renderExcludedEntities(d)}
   }
 
   _scheduleRealtimeRefresh() {
+    if (typeof document !== "undefined" && document.hidden) { this._jhRtStale = true; return; }   // jh-panel-hidden-623: the visibility hook refreshes on return
     // Throttle with a trailing edge: refresh immediately if we haven't in a
     // while, otherwise coalesce a burst (e.g. a scene firing many entities
     // at once) into a single refresh at the end of the window — never more

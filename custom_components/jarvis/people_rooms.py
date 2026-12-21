@@ -91,7 +91,7 @@ PLAN = (
     "{%- set cur = (pr.state if pr else '{}') | from_json(default={}) -%}\n"
     '{%- set cur = cur if cur is mapping else {} -%}\n'
     '{%- set placed = as_timestamp(pr.last_changed, 0) if pr else 0 -%}\n'
-    "{%- set camdevs = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list -%}\n"
+    "{%- set camdevs = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}\n"
     '{%- set ns = namespace(on={}, last={}, cam={}, camlast={}, delayed={}, held={}) -%}\n'
     "{%- for s in states.binary_sensor if s.attributes.device_class in ['presence', 'occupancy', 'motion'] and s.state in ['on', 'off'] and area_id(s.entity_id) -%}\n"
     '{%- set a = area_id(s.entity_id) -%}\n'
@@ -308,7 +308,7 @@ def action_config() -> dict:
 # long (no motion sensor on the device: no_motion_minutes).
 TPL_CAMERA_STUCK = (
     "{%- set nowts = as_timestamp(now()) -%}{%- set out = namespace(l=[]) -%}"
-    "{%- set camdevs = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list -%}"
+    "{%- set camdevs = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}"
     "{%- for d in camdevs -%}{%- set ents = device_entities(d) | select('match', 'binary_sensor[.]') | list -%}"
     "{%- set motion = ents | select('is_state_attr', 'device_class', 'motion') | list -%}"
     "{%- for e in ents if states[e] is not none and states[e].state == 'on' and e not in motion"
@@ -368,7 +368,7 @@ TPL_HEAL_RADARS = (
 TPL_HEAL_CAMERAS = (
     _NIGHT_ROOM +
     "{%- set out = namespace(l=[]) -%}"
-    "{%- set camdevs = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list -%}"
+    "{%- set camdevs = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}"
     "{%- for d in camdevs -%}{%- for e in device_entities(d) | select('match', 'binary_sensor[.]') | list"
     " if states[e] is not none and states[e].state == 'on' and as_timestamp(states[e].last_changed) <= started_ts"
     " and (states[e].attributes.device_class == 'motion' or (e ~ ' ' ~ (states[e].name | lower)) is search('person|people|human'))"
@@ -529,12 +529,24 @@ def panel_config(hass) -> dict:
     return {"jh_whereis_status": dict(PACK.st(hass).get("status") or {})}
 
 
+PEOPLE_REV = 621   # step 621: the automations that use the camera expression carry this revision (kit_automations.upgrade)
+
+
+async def _before(hass) -> None:
+    await _helpers(hass)
+    try:   # step 621: automations made before this revision get the camera label rule (the old one is kept in jarvis/automation_backups)
+        cfgs = [c for c in await _configs(hass) if c["id"] in (IDS[1], IDS[4], IDS[5])]
+        await ka.upgrade(hass, cfgs, PEOPLE_REV)
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("JARVIS where is each person: the automations were not updated: %s", exc)
+
+
 async def async_sync(hass) -> dict:
-    return await PACK.sync(hass, _configs, _helpers)
+    return await PACK.sync(hass, _configs, _before)
 
 
 async def async_switch(hass, on: bool) -> None:
-    await PACK.switch(hass, on, _configs, _helpers)
+    await PACK.switch(hass, on, _configs, _before)
 
 
 async def async_setup(hass, entry) -> None:
@@ -542,4 +554,8 @@ async def async_setup(hass, entry) -> None:
         _register_service(hass)   # step 420: jarvis.clear_stuck_sensor (always there; the automation needs the option)
     except Exception as exc:  # noqa: BLE001
         _LOGGER.warning("JARVIS: clear_stuck_sensor service not registered: %s", exc)
-    await PACK.setup(hass, entry, _configs, _helpers)
+    try:
+        ka.setup_camera_label(hass, entry)   # step 621: label "Camera" on every camera device
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("JARVIS: camera label not set up: %s", exc)
+    await PACK.setup(hass, entry, _configs, _before)

@@ -18,6 +18,7 @@ French. Nothing here names a home, a room, a person or a device.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -47,6 +48,7 @@ TEXT = {
         "mon_w": "The Uptime Kuma monitor \"%(cam)s\" could not be pointed at the camera's new address (%(why)s), so it may show the camera as down.",
         "mon_n": "It is tried again every 15 minutes. Check that Uptime Kuma runs and its login is right, or change the monitor's address by hand in Uptime Kuma. See the SYSTEM tab, Camera monitors.",
         "no_room": "No room", "whole": "The whole house",
+        "sensors_pending": "Still checking the sensors and batteries (this can take a minute right after a restart). The rest is already checked.",
         "vision_w": "No vision model is set, so JARVIS cannot look at pictures.", "vision_where": "%(n)d camera(s)",
         "vision_n": "Open Settings, AI Models, and choose a vision model (or switch cameras off if you do not want pictures judged).",
         "notify_w": "JARVIS has nowhere to send alerts: no notify service is chosen and no phone with the Home Assistant app is found.",
@@ -101,6 +103,7 @@ TEXT = {
         "mon_w": "Le moniteur Uptime Kuma « %(cam)s » n'a pas pu être dirigé vers la nouvelle adresse de la caméra (%(why)s) : il peut la montrer hors ligne.",
         "mon_n": "Un nouvel essai a lieu toutes les 15 minutes. Vérifiez qu'Uptime Kuma tourne et que son identifiant est bon, ou changez l'adresse du moniteur à la main dans Uptime Kuma. Voir l'onglet SYSTÈME, Moniteurs des caméras.",
         "no_room": "Sans pièce", "whole": "Toute la maison",
+        "sensors_pending": "Vérification des capteurs et des piles en cours (cela peut prendre une minute juste après un redémarrage). Le reste est déjà vérifié.",
         "vision_w": "Aucun modèle de vision n'est choisi : JARVIS ne peut pas regarder les images.", "vision_where": "%(n)d caméra(s)",
         "vision_n": "Ouvrez Réglages, Modèles IA, et choisissez un modèle de vision (ou coupez les caméras si vous ne voulez pas d'analyse d'images).",
         "notify_w": "JARVIS n'a nulle part où envoyer les alertes : aucun service notify n'est choisi et aucun téléphone avec l'application Home Assistant n'est trouvé.",
@@ -413,26 +416,61 @@ def read_house(hass) -> dict:
             "loop": loop, "sensor_findings": [], "voice": voice_problems(hass)}
 
 
-async def run(hass, lang="en") -> dict:
-    """The Doctor's whole answer: [findings], the summary line and the time. Read-only."""
-    ctx = read_house(hass)
+SENSORS_KEY = "jh_health_doctor_sensors"
+SENSORS_FRESH_S = 300      # step 620: the sensor read (recorder history) is reused this long
+SENSORS_WARM_S = 150
+SENSORS_WAIT_S = 1.5       # step 620: the page waits this long for it, then shows the fast checks and "still checking"
+
+
+async def _read_sensors(hass, box) -> None:
+    """The slow group (history of the sensors from the recorder). Runs as a background job; stores its answer in box."""
     try:
         from . import sensor_watch
         now = time.time()
         devices, rooms = await sensor_watch.db_job(hass, sensor_watch.gather, hass, now)
-        ctx["sensor_findings"] = sensor_watch.collect(devices, rooms, now)
-        ctx["sensors_checked"] = True
+        box["findings"], box["ok"] = sensor_watch.collect(devices, rooms, now), True
     except Exception as exc:  # noqa: BLE001 - the rest of the Doctor still answers
         _LOGGER.debug("JARVIS: doctor could not read the sensors: %s", type(exc).__name__)
-        ctx["sensors_checked"] = False
+        box["findings"], box["ok"] = [], False
+    box["at"] = time.time() if box["ok"] else time.time() - SENSORS_FRESH_S + 30   # a failed read is tried again after 30 s
+    box["task"] = None
+
+
+def _start_sensors(hass, box):
+    """Starts the background read unless one is running; returns its task."""
+    task = box.get("task")
+    if task is None or task.done():
+        make = getattr(hass, "async_create_background_task", None)
+        coro = _read_sensors(hass, box)
+        task = box["task"] = make(coro, "jarvis health doctor sensors") if make else asyncio.ensure_future(coro)
+    return task
+
+
+async def sensors(hass, fresh: bool = False) -> tuple:
+    """(findings, checked, pending). Step 620: the first answer after a restart used to wait for the whole recorder read (127 s seen live).
+    Now: a read newer than SENSORS_FRESH_S is reused; otherwise the read runs in the background and the page waits at most SENSORS_WAIT_S
+    for it. When it is not done by then the last answer (if any) is used, else the sensor group is "pending" and the next call finds it."""
+    box = hass.data.setdefault(SENSORS_KEY, {})
+    if fresh or "at" not in box or time.time() - box["at"] >= SENSORS_FRESH_S:
+        await asyncio.wait({_start_sensors(hass, box)}, timeout=SENSORS_WAIT_S)
+    if "at" not in box:
+        return [], False, True
+    return box["findings"], box["ok"], bool(fresh and box.get("task") is not None)   # "fresh" asked and the new read is still running
+
+
+async def run(hass, lang="en", fresh: bool = False) -> dict:
+    """The Doctor's whole answer: [findings], the summary line and the time. Read-only."""
+    ctx = read_house(hass)
+    ctx["sensor_findings"], ctx["sensors_checked"], pending = await sensors(hass, fresh)
     try:   # step 618: the findings the Housekeeping round did not mark (nothing while its switch is off)
         from . import housekeeping_round
         ctx["housekeeping"] = housekeeping_round.current_problems(hass)
     except Exception:  # noqa: BLE001
         ctx["housekeeping"] = []
     found = diagnose(ctx, lang)
-    return {"findings": found, "summary": summary(found, lang), "bad": sum(1 for f in found if f["level"] == "bad"),
-            "sensors_checked": ctx["sensors_checked"], "at": time.time()}
+    text = _t(lang)["sensors_pending"] if pending else ""
+    return {"findings": found, "summary": text if (pending and not found) else summary(found, lang), "bad": sum(1 for f in found if f["level"] == "bad"),
+            "sensors_checked": ctx["sensors_checked"], "pending": pending, "pending_text": text, "at": time.time()}
 
 
 def register(hass) -> None:
@@ -444,9 +482,17 @@ def register(hass) -> None:
     from homeassistant.components import websocket_api
 
     @websocket_api.require_admin
-    @websocket_api.websocket_command({vol.Required("type"): "jarvis/health_doctor", vol.Optional("lang"): str})
+    @websocket_api.websocket_command({vol.Required("type"): "jarvis/health_doctor", vol.Optional("lang"): str, vol.Optional("fresh"): bool})
     @websocket_api.async_response
     async def ws_doctor(hass_, connection, msg):
-        connection.send_result(msg["id"], await run(hass_, msg.get("lang", "en")))
+        connection.send_result(msg["id"], await run(hass_, msg.get("lang", "en"), bool(msg.get("fresh"))))
 
     websocket_api.async_register_command(hass, ws_doctor)
+    try:   # step 620: the sensor read starts by itself 2.5 minutes after the start, so the first visit to the page finds it ready
+        from homeassistant.helpers.event import async_call_later
+
+        async def _warm(_now):
+            _start_sensors(hass, hass.data.setdefault(SENSORS_KEY, {}))
+        async_call_later(hass, SENSORS_WARM_S, _warm)
+    except Exception:  # noqa: BLE001 - no timer: the first visit starts the read
+        pass
