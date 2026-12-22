@@ -91,7 +91,7 @@ PLAN = (
     "{%- set cur = (pr.state if pr else '{}') | from_json(default={}) -%}\n"
     '{%- set cur = cur if cur is mapping else {} -%}\n'
     '{%- set placed = as_timestamp(pr.last_changed, 0) if pr else 0 -%}\n'
-    "{%- set camdevs = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}\n"
+    "{%- set camdevs = " + ka.CAMERA_ENTITIES + " | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}\n"
     '{%- set ns = namespace(on={}, last={}, cam={}, camlast={}, delayed={}, held={}) -%}\n'
     "{%- for s in states.binary_sensor if s.attributes.device_class in ['presence', 'occupancy', 'motion'] and s.state in ['on', 'off'] and area_id(s.entity_id) -%}\n"
     '{%- set a = area_id(s.entity_id) -%}\n'
@@ -308,7 +308,7 @@ def action_config() -> dict:
 # long (no motion sensor on the device: no_motion_minutes).
 TPL_CAMERA_STUCK = (
     "{%- set nowts = as_timestamp(now()) -%}{%- set out = namespace(l=[]) -%}"
-    "{%- set camdevs = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}"
+    "{%- set camdevs = " + ka.CAMERA_ENTITIES + " | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}"
     "{%- for d in camdevs -%}{%- set ents = device_entities(d) | select('match', 'binary_sensor[.]') | list -%}"
     "{%- set motion = ents | select('is_state_attr', 'device_class', 'motion') | list -%}"
     "{%- for e in ents if states[e] is not none and states[e].state == 'on' and e not in motion"
@@ -368,7 +368,7 @@ TPL_HEAL_RADARS = (
 TPL_HEAL_CAMERAS = (
     _NIGHT_ROOM +
     "{%- set out = namespace(l=[]) -%}"
-    "{%- set camdevs = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}"
+    "{%- set camdevs = " + ka.CAMERA_ENTITIES + " | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}"
     "{%- for d in camdevs -%}{%- for e in device_entities(d) | select('match', 'binary_sensor[.]') | list"
     " if states[e] is not none and states[e].state == 'on' and as_timestamp(states[e].last_changed) <= started_ts"
     " and (states[e].attributes.device_class == 'motion' or (e ~ ' ' ~ (states[e].name | lower)) is search('person|people|human'))"
@@ -529,7 +529,7 @@ def panel_config(hass) -> dict:
     return {"jh_whereis_status": dict(PACK.st(hass).get("status") or {})}
 
 
-PEOPLE_REV = 621   # step 621: the automations that use the camera expression carry this revision (kit_automations.upgrade)
+PEOPLE_REV = 627   # step 627 (tapo_control cameras); step 621: the automations that use the camera expression carry this revision (kit_automations.upgrade)
 
 
 async def _before(hass) -> None:

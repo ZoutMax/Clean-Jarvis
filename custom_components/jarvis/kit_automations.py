@@ -274,6 +274,14 @@ def ensure_label(hass, name: str, icon: str | None = None, color: str | None = N
         return None
 
 
+# ---- step 627: the integrations whose devices are cameras, in ONE place. A template cannot see a disabled camera entity, so every room
+# rule skips the sensors of a device that integration_entities() lists for one of these platforms (next to states.camera and the label
+# "Camera" below). A camera brand that is not listed here still works through the label; to list one more, add its platform name.
+CAMERA_PLATFORMS = ("onvif", "tapo_control")
+CAMERA_ENTITIES = ("(states.camera | map(attribute='entity_id') | list" + "".join(" + integration_entities('%s')" % p for p in CAMERA_PLATFORMS) + ")")
+CAMERA_ENTITIES_ONVIF = "(states.camera | map(attribute='entity_id') | list + integration_entities('onvif'))"   # before step 627
+
+
 # ---- step 621: the label "Camera" on every device that owns a camera entity (disabled or not)
 CAMERA_LABEL = "Camera"
 _CAM_KEY = "jh_camera_label"

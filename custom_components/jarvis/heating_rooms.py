@@ -143,6 +143,11 @@ AFFECTS_PREFIX, ROOM_SWITCH_PREFIX = "affects_heating_", "room_automation_"
 
 DELAY_HELPER = "input_number.heating_presence_before_start_min"
 HYST_HELPER = "input_number.heating_on_margin"
+MINRUN_HELPER = "input_number.heating_minimum_run_min"     # step 626: minimum run (min) of a heater the controller started for temperature
+MINREST_HELPER = "input_number.heating_minimum_rest_min"   # step 626: minimum rest (min) before the controller starts it again for temperature
+STARTS_HELPER = "input_text.heating_controller_starts"   # step 629: room=time of the heater starts the controller made for temperature (minimum run)
+DEFAULT_MINRUN = 10
+DEFAULT_MINREST = 5
 DEFAULT_HELPER = "input_number.heating_target_default"
 PAUSES_HELPER = "input_text.heating_manual_pauses"
 SW_AUTO_ID = "jh_heater_switches"   # step 545
@@ -831,6 +836,10 @@ async def _helpers(hass) -> None:
                             "unit_of_measurement": "min", "icon": "mdi:timer-sand"}, DEFAULT_DELAY),
             (HYST_HELPER, {"name": "Heating on margin", "min": 0.1, "max": 3, "step": 0.1, "mode": "box",
                            "unit_of_measurement": "°C", "icon": "mdi:arrow-expand-vertical"}, DEFAULT_HYST),
+            (MINRUN_HELPER, {"name": "Heating minimum run (min)", "min": 0, "max": 60, "step": 1, "mode": "box",
+                             "unit_of_measurement": "min", "icon": "mdi:timer-play-outline"}, DEFAULT_MINRUN),
+            (MINREST_HELPER, {"name": "Heating minimum rest (min)", "min": 0, "max": 60, "step": 1, "mode": "box",
+                              "unit_of_measurement": "min", "icon": "mdi:timer-pause-outline"}, DEFAULT_MINREST),
             (DEFAULT_HELPER, {"name": "Heating target (default)", "min": TARGET_MIN, "max": TARGET_MAX, "step": TARGET_STEP,
                               "mode": "slider", "unit_of_measurement": "°C", "icon": TARGET[2]}, DEFAULT_TARGET)):
         fresh = hass.states.get(eid) is None
@@ -839,6 +848,8 @@ async def _helpers(hass) -> None:
             await _set_once(hass, made, value)
     await ka.ensure_helper(hass, "input_text", PAUSES_HELPER.split(".", 1)[1],
                            {"name": "Heating manual pauses", "min": 0, "max": 255, "mode": "text", "icon": "mdi:hand-back-right"})
+    await ka.ensure_helper(hass, "input_text", STARTS_HELPER.split(".", 1)[1],
+                           {"name": "Heating controller starts", "min": 0, "max": 255, "mode": "text", "icon": "mdi:timer-play-outline"})
     home = read_home(hass)
     for area in rooms_without_slider(home):
         name = (home["areas"].get(area) or {}).get("name") or area

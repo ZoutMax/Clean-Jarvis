@@ -25,6 +25,7 @@ from homeassistant.components.media_player import (
 from homeassistant.core import Event, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_state_change_event
 
 from .jarvis_config import runtime_get
 
@@ -58,6 +59,15 @@ class SatelliteSpeaker(MediaPlayerEntity):
         self._music = False
         self._attr_unique_id = "satellite_room_speaker_" + reg_id
         self._attr_extra_state_attributes = {"satellite": sat}
+
+    async def async_added_to_hass(self) -> None:
+        """Step 628: `available` is read from the Assist satellite's state, so the speaker follows it: after a restart the satellite
+        comes up later than this entity, and without this the speaker stayed unavailable until something else wrote its state."""
+        @callback
+        def _satellite_changed(_event: Event) -> None:
+            self.async_write_ha_state()
+
+        self.async_on_remove(async_track_state_change_event(self.hass, [self._sat], _satellite_changed))
 
     @property
     def name(self) -> str:

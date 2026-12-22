@@ -45,18 +45,21 @@ Nothing here names a home, a person, a room or a device.
 from __future__ import annotations
 
 from . import heating_rooms as hr
+from . import kit_automations as ka
 
 AUTO_ID = "heating_controller"
 AUTO_ALIAS = "Heating controller (all heater rooms)"
 RETIRED = (hr.AUTO_ID, hr.SW_AUTO_ID)   # the automations this one replaces (switched off once, never deleted)
 GN_LABEL = ("JARVIS good night", "jarvis_good_night")
 GN_SCRIPT = "good_night"
-REV = 622   # step 602: the revision of this automation (kit_automations.upgrade); 622: the live rules of 10-20 Dec 2026 (hand OFF holds until a person turns it on, night hand-on hold, 'Auto - ...' status)
+REV = 629   # step 629: the minimum-run hold reads the controller's own start record (helper "Heating controller starts"); step 627: camera platforms list (tapo_control); step 626: minimum run / rest helpers; step 602: the revision of this automation (kit_automations.upgrade); 625: empty delay 5 min for radar rooms; 624: ONE plan template per run (Good night reuses it); 622: the live rules of 10-20 Dec 2026 (hand OFF holds until a person turns it on, night hand-on hold, 'Auto - ...' status)
 
 SETTINGS = dict(hr.SETTINGS)
 SETTINGS.update({"hand_on_margin": 0, "empty_off_minutes": 10, "seen_through_trust_seconds": 60, "entry_seconds": 120,
                  "heater_blip_seconds": 60, "night_from": "23:30", "night_to": "07:00",
-                 "blind_off_minutes": 120, "hand_on_hours": 12})   # step 602
+                 "blind_off_minutes": 120, "hand_on_hours": 12,
+                 "empty_off_radar_minutes": 5})   # step 602; 625
+SETTINGS.pop("min_off_minutes", None)   # step 626: the rest time is the number helper "Heating minimum rest (min)"
 SETTINGS.pop("empty_minutes", None)   # step 450's pause-ends-when-empty time: rule 3 (empty N min) replaces it
 
 _ids = hr._ids
@@ -64,7 +67,9 @@ _CAMD = "camd"
 # step 621: an installed controller (yours to edit, so it is not replaced by a new revision) gets the camera label rule by an exact text
 # replacement of its camera expression (kit_automations.patch_text); the rest of it stays as it is
 _CAM_OLD = "(states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list -%}"
-CAMERA_PATCH = [("{%- set camd = " + _CAM_OLD, "{%- set camd = " + _CAM_OLD.replace(" -%}", " + label_devices(camera_label | default('Camera')) -%}"))]
+CAMERA_PATCH = [("{%- set camd = " + _CAM_OLD, "{%- set camd = " + _CAM_OLD.replace(" -%}", " + label_devices(camera_label | default('Camera')) -%}")),
+                ("{%- set camd = " + ka.CAMERA_ENTITIES_ONVIF + " | map('device_id') | reject('none') | unique | list + label_devices(",
+                 "{%- set camd = " + ka.CAMERA_ENTITIES + " | map('device_id') | reject('none') | unique | list + label_devices(")]   # step 627: tapo_control too
 
 # ---- the template: global part
 HEAD = "".join([
@@ -84,15 +89,20 @@ HEAD = "".join([
     "{%- set nowts = as_timestamp(now()) -%}",
     "{%- set lt = as_timestamp(this.attributes.get('last_triggered'), 0) if this is defined and this.attributes is defined and this.attributes.get('last_triggered') else 0 -%}",
     "{%- set pdm = states(delay_helper) | float(5) -%}{%- set hyst = states(hyst_helper) | float(0.5) -%}{%- set dflt = states(default_helper) | float(23) -%}",
+    # step 626: minimum run / rest time of the thermostat cycle (global number helpers; the values below are used when a helper is missing)
+    "{%- set mrun = states(minrun_helper) | float(10) -%}{%- set mrest = states(minrest_helper) | float(5) -%}",
     "{%- set nrl = states(unreliable_helper) | regex_findall('[a-z_]+[.][a-z0-9_]+') -%}",
     "{%- set home = states.person | rejectattr('entity_id', 'in', label_entities(not_resident_label)) | selectattr('state', 'eq', 'home') | list | count > 0 -%}",
     "{%- set away = (states.person | rejectattr('entity_id', 'in', label_entities(not_resident_label)) | list | count > 0) and not home -%}",
     "{%- set settled = nowts > started + settle_seconds -%}",
     "{%- set pz = namespace(d={}) -%}",
     "{%- for p in states(pauses_helper).split(';') if '=' in p and p.split('=')[1] | is_number -%}{%- set pz.d = dict(pz.d, **{p.split('=')[0]: p.split('=')[1] | float(0)}) -%}{%- endfor -%}",
+    # step 629: the controller's own starts for temperature (room=time), written by the plan when it starts a heater
+    "{%- set sz = namespace(d={}) -%}{%- set sz_ok = states[starts_helper] is not none and states(starts_helper) != 'unavailable' -%}",
+    "{%- for p in states(starts_helper).split(';') if '=' in p and p.split('=')[1] | is_number -%}{%- set sz.d = dict(sz.d, **{p.split('=')[0]: p.split('=')[1] | float(0)}) -%}{%- endfor -%}",
     "{%- set rtl = label_entities(room_temp_label) -%}{%- set rtd = label_devices(room_temp_label) -%}",
     # camera devices: their motion / person sensors never count as presence (rule 3)
-    "{%- set camd = (states.camera | map(attribute='entity_id') | list + integration_entities('onvif')) | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}",
+    "{%- set camd = " + ka.CAMERA_ENTITIES + " | map('device_id') | reject('none') | unique | list + label_devices(camera_label | default('Camera')) -%}",
     # keep-warm switches and status texts (step 545 helpers), night helpers
     "{%- set kwall = label_entities(switch_label) | select('match', 'input_boolean[.]') | list -%}",
     "{%- set stall = label_entities(status_label) | select('match', 'input_text[.]') | list -%}",
@@ -208,7 +218,10 @@ PRESENCE = "".join([
     "{%- set pt.long = pt.long and present -%}",
     # rule 3: empty = every presence sensor clear (a stuck or blip sensor counts as clear) for N min (area label 'Heater off after N min empty')
     "{%- set unk = rd.pres | reject('is_state', ['unavailable', 'unknown']) | list | count == 0 -%}",
-    "{%- set em = namespace(v=empty_off_minutes | float(10), since=0, on=false) -%}",
+    # step 625: a room whose presence comes from a radar (mmWave) sensor waits empty_off_radar_minutes (5) instead of empty_off_minutes: a radar
+    # drops out for 1-5 minutes while someone sits still; the area label below still wins for a room
+    "{%- set rk = namespace(r=false) -%}{%- for e in rd.pres -%}" + hr.IS_RADAR + "{%- if isr %}{% set rk.r = true %}{% endif -%}{%- endfor -%}",
+    "{%- set em = namespace(v=(empty_off_radar_minutes if rk.r else empty_off_minutes) | float(10), since=0, on=false) -%}",
     "{%- for l in labels(a) -%}{%- set km = (label_name(l) or '') | lower | regex_findall('heater off after ([0-9]+) min empty') -%}{%- if km %}{% set em.v = km[0] | float(em.v) %}{% endif -%}{%- endfor -%}",
     "{%- for e in rd.pres -%}{%- set lc = as_timestamp(states[e].last_changed) -%}",
     "{%- if states[e].state == 'on' and e not in sk.l and e not in bq.l %}{% set em.on = true %}",
@@ -247,18 +260,25 @@ DECIDE = "".join([
     # min off; the owner's live fix (2026-12-09): a target raised by hand after the heater went off skips it
     # step 603: an off seen at the restart (last_changed reset) is no real off, and a keep-warm switch turned on by a person after the off skips it
     "{%- set kwu = namespace(v=0) -%}{%- for k in kwl if states[k] is not none and states[k].state == 'on' and states[k].context.user_id is not none %}{% set kwu.v = [kwu.v, as_timestamp(states[k].last_changed)] | max %}{% endfor -%}",
-    "{%- for e in rd.sw + rd.c if states[e] is not none and states[e].state == 'off' and nowts - as_timestamp(states[e].last_changed) < min_off_minutes * 60 and as_timestamp(states[e].last_changed) > started + start_grace_seconds and not tcu > as_timestamp(states[e].last_changed) and not kwu.v > as_timestamp(states[e].last_changed) %}{% set cool.v = true %}{% endfor -%}",
+    "{%- for e in rd.sw + rd.c if states[e] is not none and states[e].state == 'off' and nowts - as_timestamp(states[e].last_changed) < mrest * 60 and as_timestamp(states[e].last_changed) > started + start_grace_seconds and not tcu > as_timestamp(states[e].last_changed) and not kwu.v > as_timestamp(states[e].last_changed) %}{% set cool.v = true %}{% endfor -%}",
     "{%- set warm = namespace(v=false) -%}",
     "{%- for e in rd.sw + rd.c if states[e] is not none and states[e].state in ['on', 'heat'] and nowts - as_timestamp(states[e].last_changed) < min_on_minutes * 60 and states[e].context.user_id is none and (as_timestamp(states[e].last_changed) | int) > ((pts | abs) | int) and not hand_on and not kw %}{% set warm.v = true %}{% endfor -%}",
+    # step 626/629: a heater the controller started for temperature (its own start record, not the heater's context: a climate entity gets a fresh context
+    # at every attribute change; not a hand change, not the keep-warm hold of a night) may be switched off at
+    # the target only after it ran mrun minutes; this only holds the 'target reached' off: door open, empty room, hand off, Good night,
+    # the room switch off and a night room are decided by the branches before it and never wait
+    "{%- set young = namespace(v=false) -%}",
+    "{%- for e in rd.sw + rd.c + rd.swc if states[e] is not none and states[e].state in ['on', 'heat'] and nowts - as_timestamp(states[e].last_changed) < mrun * 60 and as_timestamp(states[e].last_changed) > started + start_grace_seconds and (as_timestamp(states[e].last_changed) | int) > ((pts | abs) | int) and ((sz_ok and sz.d.get(a, 0) > 0 and nowts - sz.d.get(a, 0) < mrun * 60 + 60 and as_timestamp(states[e].last_changed) >= sz.d.get(a, 0) - 2) or (not sz_ok and states[e].context.user_id is none and (states[e].context.parent_id is not none or states[e].context.id in actx))) and not hand_on %}{% set young.v = true %}{% endfor -%}",
     "{%- set can = settled and not away -%}",
     "{%- set hot = temp is not none and temp >= limit -%}",
+    "{%- set run_hold = young.v and not night and hot -%}",
     "{%- set dv = namespace(w='keep', c='keep', why='') -%}",
     "{%- if gated -%}{%- set dv.w = 'off' if hot else 'none' -%}{%- set dv.c = dv.w -%}{%- set dv.why = 'room automation off: only the target limit' -%}",
     "{%- elif not_closed -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'door or window open' -%}",
     "{%- elif empty_long -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'room empty ' ~ (em.v | int) ~ ' min' -%}",
     "{%- elif hand_off and not kw -%}{%- set dv.why = 'switched off by hand: no start until the pause ends' -%}",
     # step 604 (2026-12-11): the target ends the minimum on-time, so the heater stops at the set temperature
-    "{%- elif hot -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'target reached' -%}",
+    "{%- elif hot and not run_hold -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'target reached' -%}",
     "{%- elif unk -%}{%- set blong = namespace(v=false) -%}{%- for e in rd.sw + rd.c + rd.swc if states[e] is not none and states[e].state in ['on', 'heat'] and nowts - as_timestamp(states[e].last_changed) >= blind_off_minutes * 60 %}{% set blong.v = true %}{% endfor -%}"
     "{%- if blong.v -%}{%- set dv.w = 'off' -%}{%- set dv.c = 'off' -%}{%- set dv.why = 'presence sensors offline: on ' ~ (blind_off_minutes | int) ~ ' min, off for safety' -%}{%- else -%}{%- set dv.why = 'presence sensors offline: kept as it is' -%}{%- endif -%}",
     # step 606 (2026-12-12): a Heater switch a person turned on DURING the night is a hand request: it starts and runs to the target;
@@ -299,7 +319,7 @@ DECIDE = "".join([
     "{%- set near = temp is not none and temp >= target - hyst -%}",
     "{%- set status = ('On - heating' if hon else ('On - target reached' if near else 'On - waiting')) if kw else ('Auto - heating' if hon else (('Auto - target reached' if near else 'Auto - waiting') if autoh else 'Off')) -%}",
     "{%- set types = (['A'] if ab_ok and rd.sw else []) + (['B'] if ab_ok and rd.c else []) + (['C'] if rd.swc else []) -%}",
-    "{%- set out.rooms = out.rooms + [{'a': a, 'name': area_name(a), 'types': types, 'sw': rd.sw if ab_ok else [], 'swc': rd.swc, 'c': rd.c if ab_ok else [], 'm': rd.m if ab_ok else [], 'lv': rd.lv, 'p': rd.p if (ab_ok and rd.c) else [], 'ctrl': ctrl, 'mine': hd.mine, 'temp': temp, 'target': target, 'limit': limit, 'on_below': on_below, 'want': want, 'wantc': wantc, 'why': dv.why, 'need': need, 'hold': hd.hold, 'night': night, 'nstart': nstart, 'present': present, 'present_long': pt.long, 'empty_for': empty_for | int, 'empty_min': em.v, 'empty_long': empty_long, 'khold': khold, 'not_closed': not_closed, 'hand_on': hand_on, 'hand_off': hand_off, 'kw': kw, 'kwl': kwl, 'kwemp': kwemp, 'clr': clr, 'tchc': tchc, 'tcu': tcu, 'gated': gated, 'stuck': sk.l, 'blip': bq.l, 'ghost': gq.l, 'doubt': dbt.l, 'cool': cool.v, 'warm': warm.v, 'stale': rd.stale, 'st': stl[0] if stl else '', 'status': status}] -%}",
+    "{%- set out.rooms = out.rooms + [{'a': a, 'name': area_name(a), 'types': types, 'sw': rd.sw if ab_ok else [], 'swc': rd.swc, 'c': rd.c if ab_ok else [], 'm': rd.m if ab_ok else [], 'lv': rd.lv, 'p': rd.p if (ab_ok and rd.c) else [], 'ctrl': ctrl, 'mine': hd.mine, 'temp': temp, 'target': target, 'limit': limit, 'on_below': on_below, 'want': want, 'wantc': wantc, 'why': dv.why, 'need': need, 'hold': hd.hold, 'night': night, 'nstart': nstart, 'present': present, 'present_long': pt.long, 'empty_for': empty_for | int, 'empty_min': em.v, 'empty_long': empty_long, 'khold': khold, 'not_closed': not_closed, 'hand_on': hand_on, 'hand_off': hand_off, 'kw': kw, 'kwl': kwl, 'kwemp': kwemp, 'clr': clr, 'tchc': tchc, 'tcu': tcu, 'gated': gated, 'stuck': sk.l, 'blip': bq.l, 'ghost': gq.l, 'doubt': dbt.l, 'cool': cool.v, 'warm': warm.v, 'run_hold': run_hold, 'stale': rd.stale, 'st': stl[0] if stl else '', 'status': status}] -%}",
     # step 602: a heater room without a presence or temperature sensor gets no decision; a heater on there (by hand) for
     # blind_off_minutes goes off for safety (never a Manual heater)
     "{%- else -%}",
@@ -343,9 +363,15 @@ PLAN = CTRL + (
     "{%- set np = namespace(l=[]) -%}"
     "{%- for k, v in pz.d.items() if k not in hand.l and k not in clear and ((v > 0) or (v < 0 and nowts + v < hand_on_hours * 3600)) %}{% set np.l = np.l + [k ~ '=' ~ (v | int)] %}{% endfor -%}"
     "{%- for k in hand.l %}{% set np.l = np.l + [k ~ '=' ~ (hand.d[k] | int)] %}{% endfor -%}"
+    # step 629: the record of the controller's own starts: kept while the room's heater is on, set when this run starts it, gone when the
+    # heater is off, on a hand change, a cleared room or a hand-on room
+    "{%- set snp = namespace(l=[]) -%}{%- for r in out.rooms if r.a not in hand.l and r.a not in clear and not r.hand_on -%}"
+    "{%- set son = (r.sw + r.swc + r.c) | select('is_state', ['on', 'heat']) | list | count > 0 -%}{%- set sold = sz.d.get(r.a, 0) -%}"
+    "{%- set sv = sold if (sold > 0 and son) else (nowts if (r.need and (r.want == 'on' or r.wantc == 'on')) else 0) -%}"
+    "{%- if sv > 0 %}{% set snp.l = snp.l + [r.a ~ '=' ~ (sv | int)] %}{% endif -%}{%- endfor -%}"
     "{%- set sts = namespace(l=[]) -%}{%- for r in out.rooms if r.st and states(r.st) != r.status %}{% set sts.l = sts.l + [{'e': r.st, 'v': r.status}] %}{% endfor -%}"
     "{{ {'rooms': out.rooms, 'incomplete': out.incomplete, 'stale': out.stale, 'hand': hand.l, 'kwoff': hand.kwoff, 'hoff': hand.hoff | unique | list, "
-    "'kwx': hand.kwx | unique | list, 'clear': clear, 'pauses_new': np.l | join(';'), 'pauses_changed': (np.l | join(';')) != states(pauses_helper), "
+    "'kwx': hand.kwx | unique | list, 'clear': clear, 'pauses_new': np.l | join(';'), 'pauses_changed': (np.l | join(';')) != states(pauses_helper), 'starts_new': snp.l | join(';'), 'starts_changed': sz_ok and (snp.l | join(';')) != states(starts_helper), "
     "'kwemp': out.rooms | map(attribute='kwemp') | sum(start=[]) | unique | list, 'status': sts.l, "
     "'allsw': out.allsw | unique | list, 'allc': out.allc | unique | list, 'allm': out.allm | unique | list, 'kwall': kwall, 'stall': stall} }}")
 
@@ -356,7 +382,7 @@ DESCRIPTION = (
     "decision, shown in the trace as 'why'. In order:\n"
     "1. 'Room automation: <room>' off: only the target limit. 2. A door / window of the room (or labelled 'Affects heating: <room>') "
     "open for door_open_seconds: off. 3. Room empty for N minutes (every presence / occupancy / motion sensor clear, camera sensors "
-    "never count; N = area label 'Heater off after N min empty', else empty_off_minutes): heater off, keep-warm switch off, the "
+    "never count; N = area label 'Heater off after N min empty', else empty_off_radar_minutes for a room with a radar presence sensor, else empty_off_minutes): heater off, keep-warm switch off, the "
     "room's pause entry cleared - at night too. 4. Switched OFF by hand (heater, or the keep-warm switch): no start until a person turns it on again "
     "(an empty room no longer cancels it; Good night resets); the keep-warm switch goes off with the heater. 5. Target reached: off, also for a heater switched ON by hand "
     "(held until target + hand_on_margin, 0 by default, also at night, until the room is empty; then the hand hold ends; at most "
@@ -378,8 +404,10 @@ def trigger_variables(label_ids=None, nr_label="Not resident") -> dict:
     tv = hr.trigger_variables(label_ids, nr_label)
     tv.pop("empty_minutes", None)
     tv.pop("pause_empty_label", None)
+    tv.pop("min_off_minutes", None)   # step 626: the rest time is a number helper
     tv.update(SETTINGS)
     tv["kit_rev"] = REV
+    tv.update({"minrun_helper": hr.MINRUN_HELPER, "minrest_helper": hr.MINREST_HELPER, "starts_helper": hr.STARTS_HELPER})
     tv.update({"presence_classes": ["occupancy", "presence", "motion"],
                "switch_label": ids.get(hr.SWITCH[1], hr.SWITCH[1]), "status_label": ids.get(hr.STATUS[1], hr.STATUS[1]),
                "gn_label": ids.get(GN_LABEL[1], GN_LABEL[1]), "gn_script": "script." + GN_SCRIPT})
@@ -395,26 +423,29 @@ def _set_text(entity_tpl, value_tpl):
 
 
 PAUSES = hr.PAUSES_HELPER
+STARTS = hr.STARTS_HELPER   # step 629
 
+# step 624: Good night no longer computes its own copy of the plan: the wait comes first, then the ONE plan of this run is made, then
+# this list runs (it reads `plan`); the template text is the same, so the decisions are the same
+GOOD_NIGHT_WAIT = {"alias": "Rule 5: wait until the Good night script has finished (it may still be switching)",
+                   "if": [{"condition": "trigger", "id": "good_night"}],
+                   "then": [{"wait_template": "{{ is_state(trigger.event.data.entity_id, 'off') }}",
+                             "timeout": "00:02:00", "continue_on_timeout": True}]}
 GOOD_NIGHT = [
-    {"alias": "Rule 5: wait until the Good night script has finished (it may still be switching)",
-     "wait_template": "{{ is_state(trigger.event.data.entity_id, 'off') }}",
-     "timeout": "00:02:00", "continue_on_timeout": True},
-    {"variables": {"gplan": PLAN}},
     {"alias": "Every heater switch off (never a Manual heater)",
-     "if": [{"condition": "template", "value_template": "{{ gplan.allsw | select('is_state', 'on') | list | count > 0 }}"}],
-     "then": [{"action": "switch.turn_off", "target": {"entity_id": "{{ gplan.allsw | select('is_state', 'on') | list }}"}, "continue_on_error": True}]},
+     "if": [{"condition": "template", "value_template": "{{ plan.allsw | select('is_state', 'on') | list | count > 0 }}"}],
+     "then": [{"action": "switch.turn_off", "target": {"entity_id": "{{ plan.allsw | select('is_state', 'on') | list }}"}, "continue_on_error": True}]},
     {"alias": "Every power level off",
-     "if": [{"condition": "template", "value_template": "{{ gplan.allm | reject('is_state', ['off', 'unavailable', 'unknown']) | list | count > 0 }}"}],
-     "then": [{"action": "select.select_option", "target": {"entity_id": "{{ gplan.allm | reject('is_state', ['off', 'unavailable', 'unknown']) | list }}"}, "data": {"option": "off"}, "continue_on_error": True}]},
+     "if": [{"condition": "template", "value_template": "{{ plan.allm | reject('is_state', ['off', 'unavailable', 'unknown']) | list | count > 0 }}"}],
+     "then": [{"action": "select.select_option", "target": {"entity_id": "{{ plan.allm | reject('is_state', ['off', 'unavailable', 'unknown']) | list }}"}, "data": {"option": "off"}, "continue_on_error": True}]},
     {"alias": "Every remote-controlled heater off",
-     "if": [{"condition": "template", "value_template": "{{ gplan.allc | reject('is_state', ['off', 'unavailable', 'unknown']) | list | count > 0 }}"}],
-     "then": [{"action": "climate.set_hvac_mode", "target": {"entity_id": "{{ gplan.allc | reject('is_state', ['off', 'unavailable', 'unknown']) | list }}"}, "data": {"hvac_mode": "off"}, "continue_on_error": True}]},
+     "if": [{"condition": "template", "value_template": "{{ plan.allc | reject('is_state', ['off', 'unavailable', 'unknown']) | list | count > 0 }}"}],
+     "then": [{"action": "climate.set_hvac_mode", "target": {"entity_id": "{{ plan.allc | reject('is_state', ['off', 'unavailable', 'unknown']) | list }}"}, "data": {"hvac_mode": "off"}, "continue_on_error": True}]},
     {"alias": "Every keep-warm switch off",
-     "if": [{"condition": "template", "value_template": "{{ gplan.kwall | select('is_state', 'on') | list | count > 0 }}"}],
-     "then": [{"action": "input_boolean.turn_off", "target": {"entity_id": "{{ gplan.kwall | select('is_state', 'on') | list }}"}, "continue_on_error": True}]},
+     "if": [{"condition": "template", "value_template": "{{ plan.kwall | select('is_state', 'on') | list | count > 0 }}"}],
+     "then": [{"action": "input_boolean.turn_off", "target": {"entity_id": "{{ plan.kwall | select('is_state', 'on') | list }}"}, "continue_on_error": True}]},
     {"alias": "Every status text says Off",
-     "repeat": {"for_each": "{{ gplan.stall | reject('is_state', 'Off') | list }}", "sequence": [_set_text("{{ repeat.item }}", "Off")]}},
+     "repeat": {"for_each": "{{ plan.stall | reject('is_state', 'Off') | list }}", "sequence": [_set_text("{{ repeat.item }}", "Off")]}},
     {"alias": "Every pause entry gone",
      "if": [{"condition": "template", "value_template": "{{ states('" + PAUSES + "') not in ['', 'unknown', 'unavailable'] }}"}],
      "then": [_set_text(PAUSES, "")]},
@@ -446,11 +477,13 @@ def config(label_ids=None, nr_label="Not resident") -> dict:
                         "value_template": "{{ trigger.id != 'good_night' or trigger.event.data.entity_id in label_entities(gn_label) "
                                           "or trigger.event.data.entity_id == gn_script }}"}],
         "actions": [
+            GOOD_NIGHT_WAIT,
+            {"alias": "The plan of this run: one decision per room (made once; Good night and the steps below read it)",
+             "variables": {"plan": PLAN}},
             {"alias": "Good night", "if": [{"condition": "trigger", "id": "good_night"}], "then": GOOD_NIGHT},
-            {"variables": {"plan": PLAN}},
             {"alias": "Only when there is something to do",
              "condition": "template",
-             "value_template": "{{ trigger.id in ['restart', 'notify'] or plan.hand | count > 0 or plan.pauses_changed or plan.kwemp | count > 0 "
+             "value_template": "{{ trigger.id in ['restart', 'notify'] or plan.hand | count > 0 or plan.pauses_changed or plan.starts_changed or plan.kwemp | count > 0 "
                                "or plan.status | count > 0 or plan.rooms | selectattr('need') | list | count > 0 }}"},
             {"alias": "Notification: heater rooms that need a sensor (or remove it when none)",
              "if": [{"condition": "template", "value_template": "{{ trigger.id in ['restart', 'notify'] }}"}],
@@ -476,6 +509,9 @@ def config(label_ids=None, nr_label="Not resident") -> dict:
             {"alias": "The hand marks: new hand changes recorded, cleared rooms and old entries removed",
              "if": [{"condition": "template", "value_template": "{{ plan.pauses_changed }}"}],
              "then": [_set_text(PAUSES, "{{ plan.pauses_new }}")]},
+            {"alias": "Step 629: the controller's own starts recorded (minimum run), before the heaters are switched",
+             "if": [{"condition": "template", "value_template": "{{ plan.starts_changed }}"}],
+             "then": [_set_text(STARTS, "{{ plan.starts_new }}")]},
             {"alias": "A hand change was just recorded: the next run decides with it",
              "if": [{"condition": "template", "value_template": "{{ plan.hand | count > 0 }}"}],
              "then": [{"stop": "Hand change recorded"}]},
