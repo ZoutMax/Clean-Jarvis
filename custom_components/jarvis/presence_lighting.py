@@ -90,7 +90,7 @@ SKIP_LABEL = "No presence lighting"
 SKIP_LABEL_2 = "Not on presence"           # step 602: a second label with the same meaning (a home that already had one)
 SCENE_LABEL = "Always Scene"               # step 602: an area label: arriving switches every lamp on in the effect below, no memory
 SCENE_EFFECT = "Scene"
-REV = 627                                  # step 627 (tapo_control cameras, CAMERA_PLATFORMS) / step 621 (camera label rule; 604 before) / step 602: the revision of the automations made here (kit_automations.upgrade)
+REV = 632                                  # step 627 (tapo_control cameras, CAMERA_PLATFORMS) / step 621 (camera label rule; 604 before) / step 602: the revision of the automations made here (kit_automations.upgrade)
 RETIRE_WAIT_S = 600                        # step 602: old automations still not loaded this long after the start: go on without them
 NIGHT_LABEL = "Night mode"
 # step 450 (2026-11-25, the owner's presence audit)
@@ -416,8 +416,12 @@ _T_OCC = ("{%- set camd = " + CAMERA_ENTITIES + " | map('device_id') | reject('n
           # step 430: who is where (Where is each person's helper, when it is on): a long-"on" sensor is stuck only when no resident is
           # placed in this room and one is placed in another room whose presence sensor is on (or nobody is home); without the helper
           # the step 340 rule applies as it was. Someone sitting still (TV, desk) keeps the lamps.
-          "{%- set prm = states(people_helper | default('input_text.jarvis_people_in_rooms')) | from_json(default={}) -%}"
-          "{%- set prm_ok = prm is mapping and states(people_helper | default('input_text.jarvis_people_in_rooms')) not in ['unknown', 'unavailable'] -%}{%- set prm = prm if prm is mapping else {} -%}"
+          # step 632: people_helper is a user variable (kept by upgrade): a household's own helper of the same format; a helper that is missing,
+          # unknown / unavailable, not JSON, not an object or holds a non-text value counts as no helper at all
+          "{%- set ph = people_helper if people_helper is defined else 'input_text.jarvis_people_in_rooms' -%}"
+          "{%- set ph_ok = ph is string and '.' in ph -%}"
+          "{%- set prm0 = states(ph) | from_json(default=none) if ph_ok else none -%}"
+          "{%- set prm_ok = prm0 is mapping and (prm0.values() | reject('string') | list | count == 0) and states(ph) not in ['unknown', 'unavailable'] -%}{%- set prm = prm0 if prm_ok else {} -%}"
           "{%- set nrl = label_entities(not_resident_label | default('Not resident')) -%}"
           "{%- set nrp = nrl | select('match', 'person[.]') | map('replace', 'person.', '') | list -%}"
           "{%- set pn = namespace(here=false, els=false) -%}"
@@ -429,7 +433,7 @@ _T_OCC = ("{%- set camd = " + CAMERA_ENTITIES + " | map('device_id') | reject('n
           "{%- set someone_home = states.person | rejectattr('entity_id', 'in', nrl) | selectattr('state', 'eq', 'home') | list | count > 0 -%}"
           # step 450: "in another occupied room" counts only once the helper is unchanged for elsewhere_seconds (a flickering sensor
           # elsewhere that pulls the person back and forth is no evidence)
-          "{%- set pst = states[people_helper | default('input_text.jarvis_people_in_rooms')] -%}"
+          "{%- set pst = states[ph] if ph_ok else none -%}"
           "{%- set pn_els = pn.els and pst is not none and nowts - as_timestamp(pst.last_changed) >= (elsewhere_seconds | default(180) | float(180)) -%}"
           "{%- set pn_stuckok = (not pn.here and (pn_els or not someone_home)) if prm_ok else true -%}"
           "{%- set sk = namespace(l=[]) -%}"

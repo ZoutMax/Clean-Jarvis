@@ -232,7 +232,7 @@ def diagnose(ctx: dict, lang: str = "en") -> list:
             level = "bad" if f.get("pct") is not None and f["pct"] < LOW_BATTERY_BAD else "warn"
         add("%s:%s" % (k, f.get("id")), SENSOR_KINDS[k], level, what, place, t[k + "_n"])
     for e in ctx.get("entries", []):
-        if e.get("state") == "setup_retry":
+        if e.get("state") == "setup_retry" and not e.get("ignored"):   # step 631: not when all its devices are labelled as offline-is-normal
             add("retry:" + str(e.get("entry_id")), "integrations", "warn", t["retry"] % {"title": e.get("title") or e.get("domain")},
                 e.get("domain") or "", t["retry_n"])
         elif e.get("state") in ("setup_error", "migration_error"):
@@ -329,6 +329,14 @@ def voice_problems(hass) -> list:
     return out
 
 
+def entry_ignored(device_label_sets) -> bool:
+    """Step 631: True when the entry has at least one device and EVERY device carries a label the sensor findings respect
+    (sensor_watch.SKIP_LABELS, or any label containing "ignore"; names compared case-insensitive, underscores as spaces)."""
+    from . import sensor_watch
+    sets = [{re.sub(r"[\s_]+", " ", str(n)).strip().casefold() for n in ls} for ls in device_label_sets]
+    return bool(sets) and all(sensor_watch._ignored(ls) for ls in sets)
+
+
 def read_house(hass) -> dict:
     """The snapshot diagnose() needs, from Home Assistant's registries, states and services. Reads only. Runs on the loop (no recorder)."""
     from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er, label_registry as lr
@@ -378,8 +386,16 @@ def read_house(hass) -> dict:
             r["heaters"] = 1 if aid in driven else 0
     except Exception as exc:  # noqa: BLE001 - no heating helper: no heater finding rather than a wrong one
         _LOGGER.debug("JARVIS: doctor could not read the heaters: %s", type(exc).__name__)
-    entries = [{"entry_id": e.entry_id, "title": e.title, "domain": e.domain, "state": getattr(e.state, "value", str(e.state))}
-               for e in hass.config_entries.async_entries()]
+    entries = []
+    for e in hass.config_entries.async_entries():
+        try:   # step 631: an entry whose devices ALL carry a skip label ("Offline is normal", "No health alerts", "...ignore...") is no retry finding
+            devs = dr.async_entries_for_config_entry(dreg, e.entry_id)
+            dev_labels = [labels(d) for d in devs]
+            skip_all = entry_ignored(dev_labels)
+        except Exception:  # noqa: BLE001 - no device list: the entry stays visible
+            skip_all = False
+        entries.append({"entry_id": e.entry_id, "title": e.title, "domain": e.domain, "state": getattr(e.state, "value", str(e.state)),
+                        "ignored": skip_all})
     notify = (hass.services.async_services() or {}).get("notify", {}) or {}
     keys = ("jh_opt_presence", "jh_opt_heating", "jh_opt_away", "jh_opt_whereis", "jh_opt_people", "jh_opt_map", "jh_opt_report", "jh_opt_tuya",
             "jh_web_rescue")

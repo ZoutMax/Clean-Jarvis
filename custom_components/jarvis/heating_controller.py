@@ -18,13 +18,14 @@ Rules (all rooms, heaters and sensors found live by area and label, so a new roo
      until the room is empty;
   3  a room empty for N minutes (every presence / occupancy / motion sensor of the room clear, camera sensors never count; N from
      the area label "Heater off after N min empty", else empty_off_minutes, 10): heater off, keep-warm switch off, the room's pause
-     entry cleared. At night too;
+     entry cleared. At night too. The empty time counts from the later of the last presence and the room's hand mark (step 633: a heater
+     switched on by hand in a room already empty runs; the mark is cleared only once it is N min old and the room still empty);
   4  night (a "Night mode" helper of the room or of the home is on, or the time is between night_from and night_to when both are
      set): JARVIS never switches a heater ON. A heater that is on (switched on by hand, or the keep-warm switch) is kept until the
      target or until a door / window opens;
   5  Good night (the script labelled "JARVIS good night", or script.good_night): when it has finished, every heater (switch or
      climate) is off, every keep-warm switch is off and every pause entry is gone;
-  6  a door or window of the room open (for door_open_seconds; offline at once) turns the room's heater off;
+  6  a door or window of the room open (for door_open_seconds; offline at once) turns the room's heater off; a sensor labelled "Heating ignores this door" (entity or device) is left out (step 634);
   7  "Manual heater" plugs and heaters are never switched (their own thermostat); a remote-controlled heater's plug is only ever
      switched ON (as since step 290);
   8  nobody home: no heater is started (the away pack switches them off, as before).
@@ -52,7 +53,7 @@ AUTO_ALIAS = "Heating controller (all heater rooms)"
 RETIRED = (hr.AUTO_ID, hr.SW_AUTO_ID)   # the automations this one replaces (switched off once, never deleted)
 GN_LABEL = ("JARVIS good night", "jarvis_good_night")
 GN_SCRIPT = "good_night"
-REV = 629   # step 629: the minimum-run hold reads the controller's own start record (helper "Heating controller starts"); step 627: camera platforms list (tapo_control); step 626: minimum run / rest helpers; step 602: the revision of this automation (kit_automations.upgrade); 625: empty delay 5 min for radar rooms; 624: ONE plan template per run (Good night reuses it); 622: the live rules of 10-20 Dec 2026 (hand OFF holds until a person turns it on, night hand-on hold, 'Auto - ...' status)
+REV = 634   # step 634: label 'Heating ignores this door' (inside doors never stop a heater), status 'On/Auto - door open'; step 633: a hand mark (on or off) ends by an empty room only when the mark itself is N min old (empty counts from the hand change); step 632: people_helper robustness (a user variable); step 630: "Heater on after N min present" (area label) = the per-room stay before an automatic start; step 629: the minimum-run hold reads the controller's own start record (helper "Heating controller starts"); step 627: camera platforms list (tapo_control); step 626: minimum run / rest helpers; step 602: the revision of this automation (kit_automations.upgrade); 625: empty delay 5 min for radar rooms; 624: ONE plan template per run (Good night reuses it); 622: the live rules of 10-20 Dec 2026 (hand OFF holds until a person turns it on, night hand-on hold, 'Auto - ...' status)
 
 SETTINGS = dict(hr.SETTINGS)
 SETTINGS.update({"hand_on_margin": 0, "empty_off_minutes": 10, "seen_through_trust_seconds": 60, "entry_seconds": 120,
@@ -212,7 +213,10 @@ PRESENCE = "".join([
     "{%- set present = present and (pn.here or fresh_on or not pn_els) -%}",
     SEEN, GHOST,
     # start delay: the helper, or the area label 'Heating starts after N min'
+    # step 630: the same delay, also by the area label 'Heater on after N min present' (a person must stay N min before a heater is STARTED
+    # for them; a pass-by starts nothing). Default = the helper (so a home without the label does not change); the new label wins.
     "{%- set pdn = namespace(v=pdm) -%}{%- for l in labels(a) -%}{%- set pm = (label_name(l) or '') | lower | regex_findall('heating starts after ([0-9]+) min') -%}{%- if pm %}{% set pdn.v = pm[0] | float(pdm) %}{% endif -%}{%- endfor -%}",
+    "{%- for l in labels(a) -%}{%- set pm = (label_name(l) or '') | lower | regex_findall('heater on after ([0-9]+) min present') -%}{%- if pm %}{% set pdn.v = pm[0] | float(pdn.v) %}{% endif -%}{%- endfor -%}",
     "{%- set pt = namespace(long=false) -%}",
     "{%- for e in rd.pres -%}{%- set s = states[e] -%}{%- if s.state == 'on' and e not in dbt.l and e not in bq.l and e not in gq.l and e not in sk.l and nowts - as_timestamp(s.last_changed) >= pdn.v * 60 - 5 %}{% set pt.long = true %}{% endif -%}{%- endfor -%}",
     "{%- set pt.long = pt.long and present -%}",
@@ -242,7 +246,9 @@ DECIDE = "".join([
     # doors / windows of the room and those labelled 'Affects heating: <room>' (open for door_open_seconds; offline at once)
     "{%- set hop_w = ('affects heating: ' ~ (area_name(a) or a)) | lower -%}{%- set hop = namespace(x=[], o=[]) -%}",
     "{%- for l in labels() if l == affects_prefix ~ a or (label_name(l) or '') | lower == hop_w -%}{%- set hop.x = hop.x + label_entities(l) -%}{%- endfor -%}",
-    "{%- for e in (aents + hop.x) | select('match', 'binary_sensor[.]') | unique if states[e] is not none -%}{%- set s = states[e] -%}",
+    # step 634: a sensor with the label 'Heating ignores this door' (on the entity or on its device) never counts as open, offline or not
+    "{%- set ign = label_entities(ignore_door_label) + (label_devices(ignore_door_label) | map('device_entities') | sum(start=[])) -%}",
+    "{%- for e in (aents + hop.x) | select('match', 'binary_sensor[.]') | reject('in', ign) | unique if states[e] is not none -%}{%- set s = states[e] -%}",
     "{%- if (s.attributes.device_class in opening_classes or (e in nrl and s.attributes.device_class is not defined)) and ((s.state != 'off' and (s.state != 'on' or nowts - as_timestamp(s.last_changed) >= door_open_seconds)) or e in nrl or s.attributes.restored is defined) and (s.state == 'on' or nowts >= started + start_grace_seconds) %}{% set hop.o = hop.o + [e] %}{% endif -%}",   # step 604: after a start, a door sensor not back yet is no open door
     "{%- endfor -%}",
     "{%- set not_closed = hop.o -%}",
@@ -253,6 +259,9 @@ DECIDE = "".join([
     "{%- set tcu = as_timestamp(states[tl[0]].last_changed) if (tl and states[tl[0]] is not none and states[tl[0]].context.user_id is not none) else 0 -%}",
     "{%- set hand_on = pts < 0 and not tch and nowts + pts < hand_on_hours * 3600 -%}",   # step 602: until target + margin or empty, also at night
     "{%- set hand_off = pts > 0 and not tch -%}",
+    # step 633 (live: a heater switched ON by hand in a room already empty was put out again at once, so pre-heating was impossible): with a hand mark
+    # (on or off) the room counts as empty only since the later of the last presence and the hand mark, i.e. the mark must be N min old too
+    "{%- set empty_long = empty_long and (pts == 0 or nowts - (pts | abs) >= em.v * 60) -%}",
     "{%- set kwl = kwall | select('in', aents) | list -%}{%- set kw = kwl | select('is_state', 'on') | list | count > 0 -%}",
     "{%- set stl = stall | select('in', aents) | list -%}",
     "{%- set limit = target + (hand_on_margin if hand_on else 0) -%}{%- set on_below = target - hyst -%}",
@@ -285,7 +294,7 @@ DECIDE = "".join([
     # one turned on in the evening and left on does not start a heater at night
     "{%- elif night and not (kwu.v > 0 and kwu.v >= nstart) and not (hand_on and nrh | count > 0 and (pts | abs) >= nstart) -%}{%- set ki = hand_on or kw or present or khold -%}{%- set dv.w = 'keep' -%}{%- set dv.c = dv.w -%}{%- set dv.why = 'night: never started, a heater that is on runs to the target' if ki else 'night: nobody in the room, off after ' ~ (em.v | int) ~ ' min empty' -%}",
     "{%- elif kw or hand_on -%}{%- set dv.w = 'on' if (temp is not none and temp < on_below and can and not cool.v) else 'keep' -%}{%- set dv.c = 'on' if can else 'keep' -%}{%- set dv.why = 'keep-warm switch on' if kw else 'switched on by hand' -%}",
-    "{%- elif present or khold -%}{%- set dv.w = 'on' if (temp is not none and temp < on_below and pt.long and can and not cool.v) else 'keep' -%}{%- set dv.c = 'on' if (pt.long and can) else 'keep' -%}{%- set dv.why = 'someone in the room' if present else 'kept after leaving' -%}",
+    "{%- elif present or khold -%}{%- set dv.w = 'on' if (temp is not none and temp < on_below and pt.long and can and not cool.v) else 'keep' -%}{%- set dv.c = 'on' if (pt.long and can) else 'keep' -%}{%- set dv.why = ('someone in the room' if (pt.long or not (temp is not none and temp < on_below)) else 'someone just came in: starts after ' ~ (pdn.v | int) ~ ' min present') if present else 'kept after leaving' -%}",
     # step 603 (agreed 2026-12-10): an emptied room is switched off after 'Heater off after N min empty' (default empty_off_minutes, 10), not at once; never started meanwhile
     "{%- else -%}{%- set dv.w = 'keep' -%}{%- set dv.c = 'keep' -%}{%- set dv.why = 'nobody in the room: off after ' ~ (em.v | int) ~ ' min empty' -%}{%- endif -%}",
     "{%- if ab_ok and temp is none and dv.w != 'none' %}{% set dv.w = 'off' %}{% set dv.why = dv.why ~ ' (no current temperature: off)' %}{% endif -%}",
@@ -313,13 +322,15 @@ DECIDE = "".join([
     # the keep-warm switch goes off with an empty room; the room's mark is cleared (rule 3) or ended by a target change by hand
     "{%- set kwemp = kwl | select('is_state', 'on') | list if (empty_long and not (night and nrh | count > 0 and kwu.v > 0 and kwu.v >= nstart)) else [] -%}",
     "{%- set clr = (empty_long and pts < 0 and not (night and nrh | count > 0 and (pts | abs) >= nstart)) or (empty_long and pts > 0) or tchc or (hand_on and hot and not (night and nrh | count > 0 and (pts | abs) >= nstart)) or (pts > 0 and kwu.v > pts) -%}",   # step 602: the hand-on hold ends at target + margin
-    # the status text: On - heating / On - target reached / On - waiting / Off
+    # the status text: On - heating / On - target reached / On - waiting / On - door open / Off
     "{%- set hon = (rd.sw + rd.c + rd.swc) | select('is_state', ['on', 'heat']) | list | count > 0 -%}",
     "{%- set autoh = dv.why in ['someone in the room', 'kept after leaving', 'switched on by hand', 'target reached'] -%}",
     "{%- set near = temp is not none and temp >= target - hyst -%}",
-    "{%- set status = ('On - heating' if hon else ('On - target reached' if near else 'On - waiting')) if kw else ('Auto - heating' if hon else (('Auto - target reached' if near else 'Auto - waiting') if autoh else 'Off')) -%}",
+        # step 634: a heater held off by an open door / window says so (never 'waiting' or 'target reached')
+    "{%- set dopen = not_closed | count > 0 and not gated -%}",
+    "{%- set status = ('On - door open' if dopen else 'On - heating' if hon else ('On - target reached' if near else 'On - waiting')) if kw else ('Auto - door open' if (dopen and (present or hand_on or khold)) else 'Auto - heating' if hon else (('Auto - target reached' if near else 'Auto - waiting') if autoh else 'Off')) -%}",
     "{%- set types = (['A'] if ab_ok and rd.sw else []) + (['B'] if ab_ok and rd.c else []) + (['C'] if rd.swc else []) -%}",
-    "{%- set out.rooms = out.rooms + [{'a': a, 'name': area_name(a), 'types': types, 'sw': rd.sw if ab_ok else [], 'swc': rd.swc, 'c': rd.c if ab_ok else [], 'm': rd.m if ab_ok else [], 'lv': rd.lv, 'p': rd.p if (ab_ok and rd.c) else [], 'ctrl': ctrl, 'mine': hd.mine, 'temp': temp, 'target': target, 'limit': limit, 'on_below': on_below, 'want': want, 'wantc': wantc, 'why': dv.why, 'need': need, 'hold': hd.hold, 'night': night, 'nstart': nstart, 'present': present, 'present_long': pt.long, 'empty_for': empty_for | int, 'empty_min': em.v, 'empty_long': empty_long, 'khold': khold, 'not_closed': not_closed, 'hand_on': hand_on, 'hand_off': hand_off, 'kw': kw, 'kwl': kwl, 'kwemp': kwemp, 'clr': clr, 'tchc': tchc, 'tcu': tcu, 'gated': gated, 'stuck': sk.l, 'blip': bq.l, 'ghost': gq.l, 'doubt': dbt.l, 'cool': cool.v, 'warm': warm.v, 'run_hold': run_hold, 'stale': rd.stale, 'st': stl[0] if stl else '', 'status': status}] -%}",
+    "{%- set out.rooms = out.rooms + [{'a': a, 'name': area_name(a), 'types': types, 'sw': rd.sw if ab_ok else [], 'swc': rd.swc, 'c': rd.c if ab_ok else [], 'm': rd.m if ab_ok else [], 'lv': rd.lv, 'p': rd.p if (ab_ok and rd.c) else [], 'ctrl': ctrl, 'mine': hd.mine, 'temp': temp, 'target': target, 'limit': limit, 'on_below': on_below, 'want': want, 'wantc': wantc, 'why': dv.why, 'need': need, 'hold': hd.hold, 'night': night, 'nstart': nstart, 'present': present, 'present_long': pt.long, 'start_min': pdn.v, 'empty_for': empty_for | int, 'empty_min': em.v, 'empty_long': empty_long, 'khold': khold, 'not_closed': not_closed, 'hand_on': hand_on, 'hand_off': hand_off, 'kw': kw, 'kwl': kwl, 'kwemp': kwemp, 'clr': clr, 'tchc': tchc, 'tcu': tcu, 'gated': gated, 'stuck': sk.l, 'blip': bq.l, 'ghost': gq.l, 'doubt': dbt.l, 'cool': cool.v, 'warm': warm.v, 'run_hold': run_hold, 'stale': rd.stale, 'st': stl[0] if stl else '', 'status': status}] -%}",
     # step 602: a heater room without a presence or temperature sensor gets no decision; a heater on there (by hand) for
     # blind_off_minutes goes off for safety (never a Manual heater)
     "{%- else -%}",
@@ -381,15 +392,15 @@ DESCRIPTION = (
     "(area) with a heater and a presence sensor; rooms, heaters and sensors are found live by area and label. Each room gets one "
     "decision, shown in the trace as 'why'. In order:\n"
     "1. 'Room automation: <room>' off: only the target limit. 2. A door / window of the room (or labelled 'Affects heating: <room>') "
-    "open for door_open_seconds: off. 3. Room empty for N minutes (every presence / occupancy / motion sensor clear, camera sensors "
-    "never count; N = area label 'Heater off after N min empty', else empty_off_radar_minutes for a room with a radar presence sensor, else empty_off_minutes): heater off, keep-warm switch off, the "
+    "open for door_open_seconds: off (not a sensor with the label 'Heating ignores this door', on the entity or its device: an inside door; the status then reads 'On - door open' / 'Auto - door open'). 3. Room empty for N minutes (every presence / occupancy / motion sensor clear, camera sensors "
+    "never count; N = area label 'Heater off after N min empty', else empty_off_radar_minutes for a room with a radar presence sensor, else empty_off_minutes): heater off, keep-warm switch off (counted from the later of the last presence and the hand mark, step 633), the "
     "room's pause entry cleared - at night too. 4. Switched OFF by hand (heater, or the keep-warm switch): no start until a person turns it on again "
     "(an empty room no longer cancels it; Good night resets); the keep-warm switch goes off with the heater. 5. Target reached: off, also for a heater switched ON by hand "
     "(held until target + hand_on_margin, 0 by default, also at night, until the room is empty; then the hand hold ends; at most "
     "hand_on_hours). 6. Night (a 'Night mode' helper of the room or the home on, or between night_from and night_to, 23:30 to "
     "07:00 unless you change them): never started; a heater that is on runs to the target. 7. Keep-warm switch ('Heater switch' "
     "helper) on, or switched ON by hand: held at the target. 8. Someone in the room (after 'Heating: presence before start (min)' "
-    "or the area label 'Heating starts after N min'; kept N min after leaving with the area label 'Heating keeps N min after "
+    "or the area label 'Heating starts after N min' / 'Heater on after N min present' (a pass-by shorter than that starts nothing); kept N min after leaving with the area label 'Heating keeps N min after "
     "leaving'): heated to the target. 9. Nobody in the room: never started; off after N empty minutes (3).\n"
     "Good night (the script labelled 'JARVIS good night' or script.good_night): when it has finished, every heater, every keep-warm "
     "switch and every pause entry is off. Nobody home: no start. Presence sensors all offline, or a heater room without a presence or temperature sensor: a heater that has been on for blind_off_minutes goes off for safety. 'Manual heater' plugs and heaters are never switched (also not as a remote-controlled heater's plug); a "

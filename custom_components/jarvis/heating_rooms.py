@@ -32,7 +32,7 @@ door_open_seconds, 120; offline at once), or (A/B) the temperature is unknown or
 between as it is. Night mode (an on/off helper of the room labelled "Night mode" is on): no heating in that room (step 430;
 before, presence gaps were ignored). A room switch: an entity labelled "Room automation: <room>" (label id room_automation_<area id>) that is off makes the
 rule leave the room alone. A heater or power level changed by hand pauses the room for pause_minutes (rooms with the area label
-"Heating: pause ends when empty": until empty_minutes empty); automations, scripts, the rule's own echo (the state it wants within
+"Heating: pause ends when empty": until empty_minutes empty, counted from the hand change, step 633); automations, scripts, the rule's own echo (the state it wants within
 echo_seconds of its run) and the first start_grace_seconds after a start are no hand. No command in the first settle_seconds after
 a start; commands only for heaters that differ from the rule; re-checked every minute (step 430).
 
@@ -132,7 +132,9 @@ ROOM_TEMP = ("Room temperature", "room_temperature", "mdi:home-thermometer")   #
 RADAR = ("Presence radar", "presence_radar", "mdi:radar")   # step 450: a mmWave presence sensor (stuck only after radar_stuck_minutes)
 SWITCH = ("Heater switch", "heater_switch", "mdi:radiator")   # step 545: a room's on/off switch (input_boolean in the room's area)
 STATUS = ("Heater status", "heater_status", "mdi:radiator")   # step 545: its status text (input_text in the room's area)
-LABELS = (HEATER, MANUAL, SELF_REG, TARGET, PAUSE_EMPTY, NIGHT, ROOM_TEMP, RADAR, SWITCH, STATUS)
+# step 634: an opt-out for a door / window sensor (on the entity or on its device): the room's heater is not stopped by it (an inside door)
+IGNORE_DOOR = ("Heating ignores this door", "heating_ignores_this_door", "mdi:door-closed-lock")
+LABELS = (HEATER, MANUAL, SELF_REG, TARGET, PAUSE_EMPTY, NIGHT, ROOM_TEMP, RADAR, SWITCH, STATUS, IGNORE_DOOR)
 # step 450: device models that are radars without the label (lower case, a regular expression)
 RADAR_MODELS = "snzb-06|fp1|fp2|fp300|zy-m100|ld24|mmwave|mm-wave|radar"
 SEES_PREFIX, SEES_NAME = "radar_sees_", "radar sees "   # step 450: label "Radar sees <Room>" on a presence sensor
@@ -184,7 +186,12 @@ def is_target_slider(entity: dict) -> bool:
 # step 430: who is where (Where is each person's helper, when it exists): pn.here = a resident is placed in this room, pn.els = a
 # resident is placed in another room whose presence sensor is on (or that has none), pn.some = "_someone" in this room
 PEOPLE = "".join([
-    "{%- set prm = states(people_helper) | from_json(default={}) -%}{%- set prm_ok = prm is mapping and states(people_helper) not in ['unknown', 'unavailable'] -%}{%- set prm = prm if prm is mapping else {} -%}",
+    # step 632: people_helper is a user variable of the automation (kept by kit_automations.upgrade): a household with its OWN helper of the same
+    # format {"<person id>": "<area id>[,<area id>]", "_someone": "<area id>"} points it there. A helper that is missing, unknown / unavailable,
+    # not JSON, not an object or holds a non-text value counts as no helper at all (the step 340 rule applies as before)
+    "{%- set ph_ok = people_helper is defined and people_helper is string and '.' in people_helper -%}",
+    "{%- set prm0 = states(people_helper) | from_json(default=none) if ph_ok else none -%}",
+    "{%- set prm_ok = prm0 is mapping and (prm0.values() | reject('string') | list | count == 0) and states(people_helper) not in ['unknown', 'unavailable'] -%}{%- set prm = prm0 if prm_ok else {} -%}",
     "{%- set nrp = label_entities(not_resident_label) | select('match', 'person[.]') | map('replace', 'person.', '') | list -%}",
     "{%- set pn = namespace(here=false, els=false, some=false) -%}",
     "{%- for k, v in prm.items() if v is string -%}{%- set rl = v.split(',') | map('trim') | list -%}",
@@ -197,7 +204,7 @@ PEOPLE = "".join([
     # nobody is home); without the people helper (option off) the step 340 rule applies as it was
     # step 450: "placed in another occupied room" counts only once the helper is unchanged for elsewhere_seconds (a flickering
     # sensor elsewhere that pulls the person back and forth is no evidence)
-    "{%- set pst = states[people_helper] -%}{%- set pn_els = pn.els and pst is not none and nowts - as_timestamp(pst.last_changed) >= elsewhere_seconds -%}",
+    "{%- set pst = states[people_helper] if ph_ok else none -%}{%- set pn_els = pn.els and pst is not none and nowts - as_timestamp(pst.last_changed) >= elsewhere_seconds -%}",
     "{%- set pn_stuckok = (not pn.here and (pn_els or not home)) if prm_ok else true -%}",
 ])
 # step 450: is presence sensor e a radar (label on the entity or its device, or the device model)?
@@ -346,7 +353,9 @@ CORE = "".join([
     # doors and windows: of the area + labelled affects_heating_<area id> (or named 'Affects heating: <room>'); not heard = open
     "{%- set hop_w = ('affects heating: ' ~ (area_name(a) or a)) | lower -%}{%- set hop = namespace(x=[], o=[]) -%}",
     "{%- for l in labels() if l == affects_prefix ~ a or (label_name(l) or '') | lower == hop_w -%}{%- set hop.x = hop.x + label_entities(l) -%}{%- endfor -%}",
-    "{%- set hop_in = states.binary_sensor | selectattr('entity_id', 'in', aents + hop.x) | list -%}",
+    # step 634: a sensor with the label 'Heating ignores this door' (on the entity or on its device) never counts as open, offline or not
+    "{%- set ign = label_entities(ignore_door_label) + (label_devices(ignore_door_label) | map('device_entities') | sum(start=[])) -%}",
+    "{%- set hop_in = states.binary_sensor | selectattr('entity_id', 'in', aents + hop.x) | rejectattr('entity_id', 'in', ign) | list -%}",
     "{%- set openings = (hop_in | selectattr('attributes.device_class', 'defined') | selectattr('attributes.device_class', 'in', opening_classes) | list) + (hop_in | selectattr('entity_id', 'in', nrl) | rejectattr('attributes.device_class', 'defined') | list) -%}",
     # step 420: no 'not heard for stale_hours = open' rule (a contact sensor only reports changes, so a door closed for hours
     # looked open); open counts only after door_open_seconds (a door opened and closed again never stops the heater); offline,
@@ -366,7 +375,8 @@ CORE = "".join([
     # step 450: the time of the slider's last change by a login (0: none). A heater change older than that is never recorded as a hand
     # change again (once the target change removed the pause entry, the heater change that made it looked unrecorded)
     "{%- set tcu = as_timestamp(states[tl[0]].last_changed) if (tl and states[tl[0]] is not none and states[tl[0]].context.user_id is not none) else 0 -%}",
-    "{%- set pclear = paused0 and pt.empty and a in label_areas(pause_empty_label) -%}",
+    # step 633: the empty time that ends a pause counts from the hand change: empty since the later of the last presence and the hand mark
+    "{%- set pclear = paused0 and pt.empty and nowts - (pts | abs) >= empty_minutes * 60 and a in label_areas(pause_empty_label) -%}",
     "{%- set paused = paused0 and not pclear -%}",
     # what the rule wants: A/B by temperature, C by presence (the target an extra limit when a sensor exists)
     # step 340: no restart within min_off_minutes of the rule switching a plug / remote-controlled heater off (a small room with the
@@ -498,7 +508,7 @@ DESCRIPTION = (
     "stale: no temperature, heater OFF) and listed in the notification 'Heating: temperature sensors not heard'. Night mode ('Night mode' on/off helper of the room on): no heating in that room (step 430). An entity "
     "labelled 'Room automation: <room>' that is off makes the rule leave the room alone.\n"
     "A heater changed by hand pauses its room for pause_minutes ('Heating manual pauses'); rooms with the area label 'Heating: "
-    "pause ends when empty' end the pause after empty_minutes empty; changing the room's target slider by hand ends its pause. Automations, scripts, the rule's own echo and the first "
+    "pause ends when empty' end the pause after empty_minutes empty (counted from the hand change: the room is empty since the later of its last presence and the hand change); changing the room's target slider by hand ends its pause. Automations, scripts, the rule's own echo and the first "
     "minutes after a start are no hand. Commands only for heaters that differ from the rule; re-checked every minute.\n"
     "Step 440: a heater switched OFF by hand pauses the room; switched ON by hand, the room follows its temperature goal for "
     "pause_minutes, also with nobody seen; a hand change of the target slider ends the pause for good.\n"
@@ -519,7 +529,7 @@ def trigger_variables(label_ids=None, nr_label="Not resident") -> dict:
     tv.update({"heater_label": ids.get(HEATER[1], HEATER[1]), "manual_label": ids.get(MANUAL[1], MANUAL[1]),
                "sr_label": ids.get(SELF_REG[1], SELF_REG[1]), "target_label": ids.get(TARGET[1], TARGET[1]),
                "night_label": ids.get(NIGHT[1], NIGHT[1]), "room_temp_label": ids.get(ROOM_TEMP[1], ROOM_TEMP[1]),
-               "not_room_temp_words": NOT_ROOM_TEMP_WORDS, "pause_empty_label": ids.get(PAUSE_EMPTY[1], PAUSE_EMPTY[1]),
+               "not_room_temp_words": NOT_ROOM_TEMP_WORDS, "pause_empty_label": ids.get(PAUSE_EMPTY[1], PAUSE_EMPTY[1]), "ignore_door_label": ids.get(IGNORE_DOOR[1], IGNORE_DOOR[1]),
                "not_resident_label": nr_label, "affects_prefix": AFFECTS_PREFIX, "room_switch_prefix": ROOM_SWITCH_PREFIX,
                "presence_classes": list(PRESENCE_CLASSES), "opening_classes": list(OPENING_CLASSES),
                "delay_helper": DELAY_HELPER, "hyst_helper": HYST_HELPER, "default_helper": DEFAULT_HELPER,
