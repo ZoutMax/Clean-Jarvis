@@ -466,6 +466,12 @@ class ChatHub:
         now = time.time()
         newest = 0.0
         phones = self.phones_of(user)
+        agent = (await self.ai_contacts()).get(user) if not phones and not online else None
+        if agent:
+            # step 691: an AI contact (step 573) is online while its conversation agent can answer; no sign-in tells that
+            st = self.hass.states.get(agent)
+            ready = st is not None and st.state != "unavailable"
+            return {"hidden": False, "online": ready, "idle": False, "last_seen": None}
         if not phones and not online and user != self.jarvis_login():
             # step 554: a member with no phone (an assistant account that talks through an API sign-in): its status
             # follows the last use of that sign-in, so the dot shows whether it is really connected
@@ -739,7 +745,7 @@ class ChatHub:
         for p in people:
             p.update(await self.presence(p["id"], info.get(p["id"], {})))
             if p["id"] in ai:
-                p.update(ai=True, online=True, idle=False, hidden=False)   # an AI contact is always there
+                p["ai"] = True   # step 691: its status comes from presence(): online while its agent can answer
             p["can_call"] = bool((info.get(p["id"], {}).get("call_seen") or 0) > time.time() - CALL_CAPABLE_DAYS * 86400)   # only people whose Chat page opened lately get the call buttons
         return {"me": user, "people": people, "group_title": self.hass.config.location_name or "Home", "convs": out,
                 "hide_online": bool(info.get(user, {}).get("hide_online")), "admin": await self._is_admin(user), "reactions": list(REACTIONS),

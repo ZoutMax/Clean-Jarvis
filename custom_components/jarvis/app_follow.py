@@ -131,6 +131,39 @@ def link_plan(plan, areas) -> tuple:
     return plan, changed, renames
 
 
+def _plan_rooms(fdata) -> list:
+    rooms = fdata.get("rooms") if isinstance(fdata, dict) else fdata
+    return rooms if isinstance(rooms, list) else []
+
+
+def follow_elements(elements, old_plan, new_plan) -> tuple:
+    """Step 692: floor_plan_elements (windows, doors ...) tied to their room. An opening is saved with its room's NAME; when the room is
+    renamed (link_plan renamed it in the saved plan) the opening is found by the name it was saved under (in old_plan) or by its area
+    id, and now carries the room's current name and area id. new_plan is link_plan's result for old_plan (same rooms, same order).
+    An opening whose name matches no room of the old plan is left as it is (nothing links it). Returns (new elements, changed)."""
+    if not isinstance(elements, dict) or not isinstance(old_plan, dict) or not isinstance(new_plan, dict):
+        return elements, False
+    out, changed = copy.deepcopy(elements), False
+    for fk, els in out.items():
+        if not isinstance(els, list):
+            continue
+        olds, news = _plan_rooms(old_plan.get(fk)), _plan_rooms(new_plan.get(fk))
+        if len(olds) != len(news):
+            continue
+        for e in els:
+            if not isinstance(e, dict) or not e.get("room"):
+                continue
+            idx = next((i for i, r in enumerate(news) if isinstance(r, dict) and e.get("area_id") and r.get("area_id") == e.get("area_id")), None)
+            if idx is None:
+                idx = next((i for i, r in enumerate(olds) if isinstance(r, dict) and norm(r.get("name")) == norm(e.get("room"))), None)
+            nr = news[idx] if idx is not None else None
+            if not isinstance(nr, dict) or not nr.get("area_id") or not nr.get("name"):
+                continue
+            if e.get("room") != nr["name"] or e.get("area_id") != nr["area_id"]:
+                e["room"], e["area_id"], changed = nr["name"], nr["area_id"], True
+    return out, changed
+
+
 def rename_covered(cameras, renames) -> tuple:
     """floor_plan_cameras with the camera coverage lists ("covered" room names) renamed. Returns (new value, changed)."""
     if not renames or not isinstance(cameras, dict):
@@ -495,8 +528,13 @@ async def sync_floor_plan(hass, areas=None) -> bool:
     if not isinstance(plan, dict) or not plan:
         return False
     new, changed, renames = link_plan(plan, areas)
+    # 692: the openings (windows, doors) follow their room's new name / get its area id, also when the plan itself did not change
+    els = _cfg_get(hass, "floor_plan_elements", {})
+    els2, echanged = follow_elements(els, plan, new)
+    if echanged:
+        await _cfg_set(hass, "floor_plan_elements", json.dumps(els2))
     if not changed:
-        return False
+        return echanged
     await _cfg_set(hass, "floor_plan_rooms", json.dumps(new))
     cams = _cfg_get(hass, "floor_plan_cameras", {})
     cams2, cchanged = rename_covered(cams, renames)

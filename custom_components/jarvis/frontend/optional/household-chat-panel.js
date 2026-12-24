@@ -1165,7 +1165,6 @@ class HouseholdChatPanel extends HTMLElement {
     else if (conv.kind === "group") sub = [...this._people.values()].map((p) => (p.id === this._me ? this.t.you : p.name))
       .concat(this._jarvis && !(this._jarvis.user && this._people.has(this._jarvis.user)) ? [this._jarvis.name || "JARVIS"] : []).join(", ");   // jh-identity-187
     else if (conv.kind === "jarvis") sub = this.t.online;
-    else if ((this._people.get(conv.with) || {}).ai) sub = this.t.online;   // step 573: an AI contact is always there
     else sub = this._seen(this._people.get(conv.with));
     if (conv.muted) sub = (sub ? sub + " · " : "") + this.t.muted;
     if (sub) who.appendChild(el("div", "sub", sub));
