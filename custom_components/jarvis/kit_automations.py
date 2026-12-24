@@ -370,12 +370,17 @@ def setup_camera_label(hass, entry) -> None:
     else:
         from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 
+        fired = []
+
         @callback
         def _started(_e=None):
+            fired.append(1)
             hass.async_create_task(run())
         unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
 
         def _drop():
+            if fired:   # step 697: a one-time listener that ran is gone already
+                return
             try:
                 unsub()
             except Exception:  # noqa: BLE001 - already fired
@@ -553,13 +558,18 @@ class Pack:
         from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
         from homeassistant.core import callback
 
+        fired = []
+
         @callback
         def _started(_e=None):   # jh-listener-536: a @callback runs in the event loop (a plain lambda ran in a worker thread, where
+            fired.append(1)
             hass.async_create_task(self.sync(hass, make_configs, before))   # hass.async_create_task is an error since 2026.12)
 
         unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
 
         def _safe():
+            if fired:   # step 697: a one-time listener that ran is gone already
+                return
             try:
                 unsub()
             except Exception:  # noqa: BLE001 - already fired

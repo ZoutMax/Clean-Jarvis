@@ -1334,8 +1334,13 @@ async def async_setup(hass, entry) -> None:
             hass.async_create_background_task(run(), "jarvis rooms dashboard")
         else:
             from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-            unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, run)
-            entry.async_on_unload(lambda: _safe(unsub))
+            fired = []
+
+            async def run_started(_e=None):
+                fired.append(1)
+                await run()
+            unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, run_started)
+            entry.async_on_unload(lambda: None if fired else _safe(unsub))   # step 697: a one-time listener that ran is gone already
 
 
 def _safe(unsub) -> None:

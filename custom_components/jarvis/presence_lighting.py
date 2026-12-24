@@ -1452,11 +1452,14 @@ async def async_setup(hass, entry) -> None:
     else:
         from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 
+        fired = []
+
         @callback
         def _started(_e=None):
+            fired.append(1)
             st["started"] = time.time()
         unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
-        entry.async_on_unload(lambda: _safe(unsub))
+        entry.async_on_unload(lambda: None if fired else _safe(unsub))   # step 697: a one-time listener that ran is gone already
 
     @callback
     def _filter(event_data) -> bool:
@@ -1506,8 +1509,13 @@ async def async_setup(hass, entry) -> None:
             hass.async_create_background_task(run(), "jarvis presence lighting")
         else:
             from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-            unsub2 = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, run)
-            entry.async_on_unload(lambda: _safe(unsub2))
+            fired2 = []
+
+            async def run_started(_e=None):
+                fired2.append(1)
+                await run()
+            unsub2 = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, run_started)
+            entry.async_on_unload(lambda: None if fired2 else _safe(unsub2))   # step 697: a one-time listener that ran is gone already
 
 
 def _safe(unsub) -> None:

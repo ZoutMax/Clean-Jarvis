@@ -498,14 +498,19 @@ async def async_setup(hass, entry) -> None:
     else:
         from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 
+        fired = []
+
         @callback
         def _started(_e=None):
+            fired.append(1)
             st["started"] = time.time()
             if enabled(hass):
                 hass.async_create_task(async_sync(hass))
         unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
 
         def _safe():
+            if fired:   # step 697: a one-time listener that ran is gone already
+                return
             try:
                 unsub()
             except Exception:  # noqa: BLE001

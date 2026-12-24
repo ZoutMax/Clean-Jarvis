@@ -4072,7 +4072,11 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   _jhOaHtml() {
     if (!this._hass || this._jhNonAdmin() || !this._jhOaEid()) return "";
     const on = this._jhOaOn(), busy = !!this._jhOaBusy;
-    return `<button type="button" class="lockdown-toggle jh-oa${on ? " jh-oa-on" : ""}" id="jh-oa-btn" role="switch" aria-checked="${on ? "true" : "false"}" aria-label="Outside access" title="Outside access is ${on ? "on" : "off"}"><span class="ld-switch" aria-hidden="true"><span class="ld-knob"></span></span><span class="ld-label">OUTSIDE<span class="jh-oa-wide"> ACCESS</span></span><span class="ld-state">${busy ? "…" : this._jhOaNa() ? "?" : on ? "ON" : "OFF"}</span></button>`;
+    return `<button type="button" class="lockdown-toggle jh-oa${on ? " jh-oa-on" : ""}${this._jhOaNa() ? " jh-oa-na" : ""}" id="jh-oa-btn" role="switch" aria-checked="${on ? "true" : "false"}" aria-label="Outside access" title="${this._jhOaTip(on)}"><span class="ld-switch" aria-hidden="true"><span class="ld-knob"></span></span><span class="ld-label">OUTSIDE<span class="jh-oa-wide"> ACCESS</span></span><span class="ld-state">${busy ? "…" : this._jhOaNa() ? "?" : on ? "ON" : "OFF"}</span></button>`;
+  }
+
+  _jhOaTip(on) {   // jh-outside-698: the tooltip says what is known; no answer is not "off"
+    return this._jhOaNa() ? "Outside access: no answer right now" : "Outside access is " + (on ? "on" : "off");
   }
 
   _jhOaPaint() {
@@ -4080,8 +4084,9 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     if (!b) return;
     const on = this._jhOaOn(), st = b.querySelector(".ld-state");
     b.classList.toggle("jh-oa-on", on);
+    b.classList.toggle("jh-oa-na", this._jhOaNa());   // jh-outside-698
     b.setAttribute("aria-checked", on ? "true" : "false");
-    b.setAttribute("title", "Outside access is " + (on ? "on" : "off"));
+    b.setAttribute("title", this._jhOaTip(on));   // jh-outside-698
     if (st) st.textContent = this._jhOaBusy ? "…" : this._jhOaNa() ? "?" : on ? "ON" : "OFF";
   }
 
@@ -16622,6 +16627,11 @@ ${this._renderExcludedEntities(d)}
   .jh-oa.jh-oa-on .ld-switch { background: rgba(61, 220, 132, 0.22); border-color: #3ddc84; }
   .jh-oa.jh-oa-on .ld-knob { transform: translateX(18px); background: #3ddc84; box-shadow: 0 0 8px rgba(61, 220, 132, 0.7); }
   .jh-oa.jh-oa-on .ld-state { color: #3ddc84; }
+  /* jh-outside-698: no answer from the app: not the off look, also where the state text is hidden */
+  .jh-oa.jh-oa-na { border-style: dashed; border-color: var(--warn, #ff9d2e); }
+  .jh-oa.jh-oa-na .ld-switch { border-style: dashed; border-color: var(--warn, #ff9d2e); background: transparent; }
+  .jh-oa.jh-oa-na .ld-knob { transform: translateX(9px); background: var(--warn, #ff9d2e); }
+  .jh-oa.jh-oa-na .ld-state { display: inline; color: var(--warn, #ff9d2e); }
   @media (max-width: 1100px) { .jh-oa .jh-oa-wide, .jh-oa .ld-state { display: none; } .brand > .jh-oa { padding: 4px 8px 4px 6px; gap: 6px; margin-left: 0; } }   /* one word on a tablet or phone */
 
   .greeting {

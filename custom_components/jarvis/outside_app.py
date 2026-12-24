@@ -19,7 +19,7 @@ import asyncio
 import logging
 import os
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,7 +125,10 @@ async def publish(hass) -> None:
         return
     try:
         s = await get_app(hass, slug)
-        hass.states.async_set(ENTITY, "on" if s["on"] else "off", attrs(slug, s["boot"], s["name"]))
+        old = hass.states.get(ENTITY)
+        # the page calls a reading of more than 30 minutes old out of date: an unchanged state is written again every 10 minutes
+        aged = old is not None and (datetime.now(timezone.utc) - old.last_updated) > timedelta(minutes=10)
+        hass.states.async_set(ENTITY, "on" if s["on"] else "off", attrs(slug, s["boot"], s["name"]), force_update=aged)
     except Exception as exc:  # noqa: BLE001
         _LOGGER.debug("JARVIS outside access: state: %s", type(exc).__name__)
         hass.states.async_set(ENTITY, "unavailable", attrs(slug))
