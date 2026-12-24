@@ -674,13 +674,17 @@ async def async_setup(hass, entry) -> None:
     entry.async_on_unload(hass.bus.async_listen("device_registry_updated", dev_changed))
     entry.async_on_unload(hass.bus.async_listen("area_registry_updated", area_changed))
 
+    fired = []
+
     async def start(_event=None):
+        fired.append(1)
         await _safe(reconcile(hass))
 
     if getattr(hass, "is_running", True):
         hass.async_create_task(start())
     else:
-        entry.async_on_unload(hass.bus.async_listen_once("homeassistant_started", start))
+        unsub = hass.bus.async_listen_once("homeassistant_started", start)
+        entry.async_on_unload(lambda: None if fired else unsub())   # step 696: a one-time listener that ran is gone already
 
     if not st.get("ws"):
         st["ws"] = True

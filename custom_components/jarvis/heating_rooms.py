@@ -1023,7 +1023,10 @@ async def async_setup(hass, entry) -> None:
         _write()   # also empties a list left by an earlier run
     except Exception as exc:  # noqa: BLE001
         _LOGGER.debug("JARVIS presence heating: %s", exc)
-    entry.async_on_unload(lambda: hass.states.async_remove(DROPS_ENTITY))   # nobody notes a return any more: no open record may stay
+
+    def _drops_gone() -> None:   # step 696: returns nothing. Home Assistant runs a returned value as a task, and async_remove's True broke the reload
+        hass.states.async_remove(DROPS_ENTITY)
+    entry.async_on_unload(_drops_gone)   # nobody notes a return any more: no open record may stay
     # step 600: an existing install gets the controller at start, then the old ones go off; step 602: a background task (the
     # start never waits for it) that also updates the controller once Home Assistant runs
     entry.async_create_background_task(hass, _retire_later(hass), "jarvis heating retire")   # step 641: ended with the entry (unload / reload)

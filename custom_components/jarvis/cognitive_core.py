@@ -595,8 +595,13 @@ class SafetyManager:
         envelope, so anything garage-named stays in."""
         from . import outdoor
 
+        from . import inside_doors as _jh_id695   # jh-insidedoors-695
+        _jh_inside = _jh_id695.ids(self.hass, self.config)
+
         def _envelope(st) -> bool:
             fname = st.attributes.get("friendly_name") or ""
+            if st.entity_id in _jh_inside:   # listed: a door between rooms is never a way into the house
+                return False
             if "garage" in (st.entity_id + " " + fname).lower():
                 return True
             return not outdoor.is_outdoor(self.hass, st.entity_id, fname)
@@ -682,10 +687,16 @@ class SafetyManager:
                     return None
                 return "person"
             if dc in ("door", "window", "garage_door", "opening"):
+                from . import inside_doors as _jh_id695   # jh-insidedoors-695
+                if eid in _jh_id695.ids(self.hass, self.config):
+                    return None
                 return "opening"
             if dc in ("motion", "occupancy", "presence"):
                 return "presence"
         elif dom == "cover" and dc in ("door", "garage", "garage_door") and st.state in ("open", "opening"):
+            from . import inside_doors as _jh_id695   # jh-insidedoors-695
+            if eid in _jh_id695.ids(self.hass, self.config):
+                return None
             return "opening"
         return None
 

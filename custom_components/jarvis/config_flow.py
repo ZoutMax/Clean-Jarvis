@@ -718,9 +718,16 @@ class JarvisOptionsFlow(OptionsFlow):
             # from the options flow (#542). Force an explicit, stripped value, so
             # cleared or whitespace-only reliably persists as "".
             user_input[CONF_DIRECTIVE] = str(user_input.get(CONF_DIRECTIVE) or "").strip()
+            from . import inside_doors as _jh_id695   # jh-insidedoors-695: cleared = none; only valid ids are kept
+            user_input["intrusion_inside_doors"] = _jh_id695.clean(user_input.get("intrusion_inside_doors"), strict=False)
+            user_input["outside_access_app"] = str(user_input.get("outside_access_app") or "none").strip() or "none"   # jh-outside-694: cleared = none
             self._data.update(user_input)
             self._data["llm_provider"] = provider
             return await self.async_step_core_model()
+        from . import outside_app as _jh_oa694   # jh-outside-694
+        from . import inside_doors as _jh_id695   # jh-insidedoors-695
+        _jh_doors695 = _jh_id695.door_options(self.hass, self._cur("intrusion_inside_doors", []))
+        _jh_apps694 = await _jh_oa694.select_options(self.hass, self._cur("outside_access_app", ""))
         schema = vol.Schema({
             vol.Optional(CONF_HONORIFIC, description=self._sv(CONF_HONORIFIC, DEFAULT_HONORIFIC)):
                 selector.TextSelector(),
@@ -763,6 +770,12 @@ class JarvisOptionsFlow(OptionsFlow):
                 selector.BooleanSelector(),
             vol.Optional("jh_facts_only_briefings", description=self._sv("jh_facts_only_briefings", True)):
                 selector.BooleanSelector(),
+            vol.Optional("intrusion_inside_doors", description=self._sv("intrusion_inside_doors", [])):
+                selector.SelectSelector(selector.SelectSelectorConfig(
+                    options=_jh_doors695, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN)),
+            vol.Optional("outside_access_app", description=self._sv("outside_access_app", "none")):
+                selector.SelectSelector(selector.SelectSelectorConfig(
+                    options=_jh_apps694, mode=selector.SelectSelectorMode.DROPDOWN)),
         })
         return self.async_show_form(step_id="core", data_schema=schema)
 

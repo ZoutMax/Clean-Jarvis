@@ -157,7 +157,9 @@
           "jh_strict_actions": "Check that actions really ran (recommended)",
           "jh_mail_block": "Block actions after reading an email, web page, calendar, document or camera (recommended)",
           "jh_facts_only_briefings": "Scheduled briefings use real facts only, no AI text (recommended)",
-          "camera_watch_default": "Camera Watch opens on this camera"
+          "camera_watch_default": "Camera Watch opens on this camera",
+          "outside_access_app": "Outside access app (the switch in the panel header controls this app; none = the computer's helper)",
+          "intrusion_inside_doors": "Inside doors (open inside doors no longer start an intrusion alert; doors to the outside, windows and a person on an indoor camera still do)"
         }
       },
       "core_model": {

@@ -81,6 +81,12 @@ async def _addon_info(hass: HomeAssistant, slug: str) -> Optional[dict]:
 
 async def _addon_action(hass: HomeAssistant, slug: str, action: str,
                         *, timeout: int = 600) -> bool:
+    try:   # jh-outside-694: the app that carries outside access is switched only by an administrator's tap
+        from .outside_app import chosen as _jh_oa694
+        if action in ("start", "restart") and slug == _jh_oa694(hass):
+            return False
+    except Exception:  # noqa: BLE001
+        pass
     client = _client(hass)
     try:
         if action == "install":

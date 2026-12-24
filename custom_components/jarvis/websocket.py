@@ -65,6 +65,11 @@ def async_register(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_get_knowledge)
         websocket_api.async_register_command(hass, ws_add_knowledge)
         websocket_api.async_register_command(hass, ws_forget_knowledge)
+        try:   # jh-outside-694: the chosen app's state, read only
+            from . import outside_app as _jh_oa694s
+            _jh_oa694s.start(hass)
+        except Exception:  # noqa: BLE001
+            pass
         try:   # jh-websearch-551: the tool set "Web search" for Home Assistant's other assistants
             from .web_search_api import register as _jh_ws551
             _jh_ws551(hass)
@@ -2641,6 +2646,7 @@ PANEL_WRITABLE_KEYS = {
     "intrusion_vision_confirm",   # bool: verify Frigate person detection with JARVIS vision before escalating
     "intrusion_vision_veto",      # bool: a clear visual "no person" vetoes low-confidence intrusion alerts (default on; off = ever-vigilant)
     "intrusion_quiet_when_home",  # bool: jh-quiethome-544, no intrusion alert while a resident is tracked home (default off)
+    "intrusion_inside_doors",     # list: jh-insidedoors-695, door entities that are no way into the house
     "intrusion_inward_depth",     # int: rooms deep from breach motion must reach to confirm
     "intrusion_requires_confinement", # bool: gate intrusion on Lockdown/alarm-armed instead of auto away/sleep (#111)
     "intrusion_breach_only",      # bool: interior motion never alarms (residents/pets); only a breach (open exterior entry) or a camera-confirmed person opens an intrusion (default on; v9.85.0)
@@ -3285,6 +3291,13 @@ async def ws_update_config(
                 raise ValueError
         except (TypeError, ValueError):
             connection.send_error(msg["id"], "invalid_vague_command_minutes", "Ask-first minutes must be 0-240 (0 = off)")
+            return
+    if key == "intrusion_inside_doors":   # jh-insidedoors-695: a list of door / opening entity ids
+        try:
+            from .inside_doors import clean as _jh_id695
+            value = _jh_id695(value)
+        except ValueError as exc:
+            connection.send_error(msg["id"], "invalid_intrusion_inside_doors", str(exc))
             return
     if key == "jh_faces_from_profile" and not isinstance(value, bool):   # Jarvis Home patch (2026-11-15)
         connection.send_error(msg["id"], "invalid_jh_faces_from_profile", "On or off only")
@@ -4476,6 +4489,9 @@ async def ws_pc_control(hass: HomeAssistant, connection: websocket_api.ActiveCon
     token = str(_runtime_opt(hass, _get_entry(hass), "pc_control_token", "") or "").strip()
     if not st or not st.attributes.get("jarvis_system") or not name:
         connection.send_error(msg["id"], "not_controllable", "That tile has no switch.")
+        return
+    from . import outside_app as _jh_oa694   # jh-outside-694: a chosen app carries outside access
+    if await _jh_oa694.handle(hass, connection, msg, st, name):
         return
     if not url or not token:
         connection.send_error(msg["id"], "no_control", "No computer control is set up (JARVIS settings pc_control_url).")

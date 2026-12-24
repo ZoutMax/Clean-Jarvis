@@ -4052,13 +4052,19 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     const now = Date.now();
     if (this._jhOaScan && now - this._jhOaScan < 30000) return "";
     this._jhOaScan = now;
-    this._jhOaE = Object.keys(s).find((k) => { const a = s[k].attributes || {}; return a.jarvis_system && /cloudflare|tunnel/i.test(String(a.control || "")); }) || "";
+    const ks = Object.keys(s).filter((k) => { const a = s[k].attributes || {}; return a.jarvis_system && /cloudflare|tunnel/i.test(String(a.control || "")); });
+    this._jhOaE = ks.find((k) => (s[k].attributes || {}).supervisor_app) || ks[0] || "";   // jh-outside-694: the chosen app wins over the computer's entry
     return this._jhOaE;
+  }
+
+  _jhOaNa() {   // jh-outside-694: the Supervisor did not answer: no ON / OFF is shown or switched on a guess
+    const st = this._hass && this._hass.states && this._hass.states[this._jhOaEid()];
+    return !!st && (st.state === "unavailable" || st.state === "unknown");
   }
 
   _jhOaOn() {
     const o = this._jhOaOv;
-    if (o && Date.now() - o.at < 90000) return o.on;
+    if (o && Date.now() - o.at < 90000 && !this._jhOaNa()) return o.on;
     const st = this._hass && this._hass.states && this._hass.states[this._jhOaEid()];
     return !!st && st.state === "on";
   }
@@ -4066,7 +4072,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   _jhOaHtml() {
     if (!this._hass || this._jhNonAdmin() || !this._jhOaEid()) return "";
     const on = this._jhOaOn(), busy = !!this._jhOaBusy;
-    return `<button type="button" class="lockdown-toggle jh-oa${on ? " jh-oa-on" : ""}" id="jh-oa-btn" role="switch" aria-checked="${on ? "true" : "false"}" aria-label="Outside access" title="Outside access is ${on ? "on" : "off"}"><span class="ld-switch" aria-hidden="true"><span class="ld-knob"></span></span><span class="ld-label">OUTSIDE<span class="jh-oa-wide"> ACCESS</span></span><span class="ld-state">${busy ? "…" : on ? "ON" : "OFF"}</span></button>`;
+    return `<button type="button" class="lockdown-toggle jh-oa${on ? " jh-oa-on" : ""}" id="jh-oa-btn" role="switch" aria-checked="${on ? "true" : "false"}" aria-label="Outside access" title="Outside access is ${on ? "on" : "off"}"><span class="ld-switch" aria-hidden="true"><span class="ld-knob"></span></span><span class="ld-label">OUTSIDE<span class="jh-oa-wide"> ACCESS</span></span><span class="ld-state">${busy ? "…" : this._jhOaNa() ? "?" : on ? "ON" : "OFF"}</span></button>`;
   }
 
   _jhOaPaint() {
@@ -4076,7 +4082,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     b.classList.toggle("jh-oa-on", on);
     b.setAttribute("aria-checked", on ? "true" : "false");
     b.setAttribute("title", "Outside access is " + (on ? "on" : "off"));
-    if (st) st.textContent = this._jhOaBusy ? "…" : on ? "ON" : "OFF";
+    if (st) st.textContent = this._jhOaBusy ? "…" : this._jhOaNa() ? "?" : on ? "ON" : "OFF";
   }
 
   _jhOaTick() {
@@ -4089,6 +4095,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   async _jhOaToggle() {
     const eid = this._jhOaEid();
     if (!eid || this._jhOaBusy) return;
+    if (this._jhOaNa()) { this._toast("✗ Outside access: Home Assistant does not answer for the app right now", "err"); return; }   // jh-outside-694
     const action = this._jhOaOn() ? "stop" : "start";
     this._jhOaBusy = action;
     this._jhOaPaint();
