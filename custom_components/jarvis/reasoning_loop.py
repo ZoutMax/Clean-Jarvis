@@ -107,6 +107,25 @@ def _summary_new_state(evt: str):
     return m.group(1) if m else None
 
 
+_SAFETY_CLASS = {"smoke": "smoke", "carbon_monoxide": "carbon_monoxide", "gas": "gas", "moisture": "leak"}
+_SAFETY_WORDS = ("smoke", "carbon_monoxide", "co_alarm", "gas", "leak", "moisture", "flood", "glass_break")
+
+
+def _safety_kind(entity_id: str, device_class: str = "") -> Optional[str]:
+    """jh-safety-667: the kind of safety alarm this sensor is, from its own domain and device class (None for anything else)."""
+    dom, _, obj = str(entity_id or "").lower().partition(".")
+    if dom != "binary_sensor":
+        return None
+    dc = str(device_class or "").lower()
+    if dc in _SAFETY_CLASS:
+        return _SAFETY_CLASS[dc]
+    if dc in ("", "none", "problem", "safety"):
+        for kw in _SAFETY_WORDS:
+            if re.search(r"(?:^|_)" + kw + r"(?:_|$)", obj):
+                return kw
+    return None
+
+
 def _parse_summary(evt: str):
     """Best-effort structured fields from 'FNAME (entity_id) ... from X to Y'."""
     friendly = ""
@@ -203,6 +222,9 @@ def _try_local_reasoning(
     honorific: str,
     recent_announcements: list[str],
     anyone_home: bool = False,
+    entity_id: str = "",
+    device_class: str = "",
+    to_state: str = "",
 ) -> Optional[dict]:
     """
     Handle common events with templated responses (v5.7.00).
@@ -219,10 +241,13 @@ def _try_local_reasoning(
             return {"speak": False, "reason": "recently announced similar event"}
 
     # ── Safety-critical (only when actually TRIGGERED) ───────────────
-    for kw in ("smoke", "carbon_monoxide", "co_alarm", "gas", "leak",
-               "moisture", "flood", "glass_break"):
-        if kw in evt:
-            new_st = _summary_new_state(evt)
+    # jh-safety-667: by the sensor's own domain / device class and its to_state, never by words in a name
+    _p_friendly, _p_eid, _p_dom, _p_from, _p_to = _parse_summary(evt)
+    entity_id = entity_id or _p_eid
+    to_state = (to_state or _p_to or "").lower()
+    for kw in ([_safety_kind(entity_id, device_class)] if _safety_kind(entity_id, device_class) else []):
+        if kw:
+            new_st = to_state or _summary_new_state(evt)
             active = (new_st in _ACTIVE_TRIGGER_STATES) if new_st else \
                      any(w in evt for w in ("detected", "triggered", " wet"))
             if not active:
@@ -255,7 +280,7 @@ def _try_local_reasoning(
 
     # ── Person arrived ───────────────────────────────────────────────
     m = re.search(r"(\w+)\s+(?:arrived|came)\s+home|person\.(\w+).*not_home.*→.*home", evt)
-    if m or ("arrived" in evt and category == "presence"):
+    if m or ("arrived" in evt and category == "presence") or (category == "presence" and to_state == "home"):   # jh-safety-667: the event's own state
         name = "Someone"
         nm = re.search(r"person\.(\w+)", evt)
         if nm:
@@ -267,7 +292,7 @@ def _try_local_reasoning(
         }
 
     # ── Person left ──────────────────────────────────────────────────
-    if ("left" in evt or "not_home" in evt) and category == "presence":
+    if category == "presence" and ((to_state in ("not_home", "away")) if to_state else ("left" in evt or "not_home" in evt)):   # jh-safety-667
         name = "Someone"
         nm = re.search(r"person\.(\w+)", evt)
         if nm:
@@ -279,7 +304,7 @@ def _try_local_reasoning(
         }
 
     # ── Door/window opened ───────────────────────────────────────────
-    if category == "doors_windows" and (_summary_new_state(evt) == "on"
+    if category == "doors_windows" and ((to_state or _summary_new_state(evt)) == "on"
                                          or "open" in evt or "off → on" in evt
                                          or "off→on" in evt):
         # A door/window opening is normal household activity when someone is
@@ -309,7 +334,7 @@ def _try_local_reasoning(
         return {"speak": False, "reason": "low urgency door event — logged only"}
 
     # ── Door/window closed ───────────────────────────────────────────
-    if category == "doors_windows" and (_summary_new_state(evt) == "off"
+    if category == "doors_windows" and ((to_state or _summary_new_state(evt)) == "off"
                                          or "close" in evt or "on → off" in evt
                                          or "on→off" in evt):
         return {"speak": False, "reason": "door/window closed — normal operation"}
@@ -553,6 +578,7 @@ async def decide(
         local = _try_local_reasoning(
             event_summary, classifier_urgency, classifier_category,
             honorific, recent_announcements, anyone_home,
+            entity_id=entity_id, device_class=device_class, to_state=to_state,   # jh-safety-667
         )
         if local is not None:
             _LOGGER.info("Reasoning local: %s", local.get("message", local.get("reason", ""))[:80])

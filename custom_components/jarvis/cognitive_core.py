@@ -394,7 +394,7 @@ class SafetyManager:
                     actions.append(intrusion)
             elif self._investigation is not None:
                 self._investigation = None  # confinement off → stop immediately
-        elif self._residents_away() or sleeping or self._investigation is not None:
+        elif self._residents_away() or sleeping or self._investigation is not None or self._presence_unreadable():   # jh-intr-660
             intrusion = await self._check_intrusion(anyone_home, sleeping)
             if intrusion:
                 actions.append(intrusion)
@@ -609,6 +609,10 @@ class SafetyManager:
             if (st.attributes.get("device_class") in ("door", "garage", "garage_door", "gate")
                     and st.state in ("open", "opening") and _envelope(st)):
                 return st.entity_id
+        for eid, ts in list(self.__dict__.get("_jh_quick_entry", {}).items()):   # jh-intr-660: opened and shut again within 2 minutes
+            st = self.hass.states.get(eid)
+            if st is not None and time.time() - ts <= 120 and _envelope(st):
+                return eid
         return None
 
     def _breach_area(self, entry_eid: Optional[str]) -> Optional[str]:
@@ -730,6 +734,37 @@ class SafetyManager:
         on_now.update(cur)
         for eid in [e for e, (k, ts) in seen.items() if e not in on_now and now - ts > 300]:
             del seen[eid]
+        self._jh_note_quick(now)   # jh-intr-660
+
+    def _jh_note_quick(self, now):
+        """jh-intr-660: an entry sensor that was shut at one look and carries a newer change at the next (opened and shut in between)
+        is remembered for 2 minutes, so _open_entry still sees the entry."""
+        obs = self.__dict__.setdefault("_jh_entry_obs", {})
+        quick = self.__dict__.setdefault("_jh_quick_entry", {})
+        for dom in ("binary_sensor", "cover"):
+            try:
+                states = self.hass.states.async_all(dom)
+            except Exception:  # noqa: BLE001
+                continue
+            for st in states:
+                dc = st.attributes.get("device_class")
+                if dom == "binary_sensor":
+                    ok, opened, shut = dc in ("door", "window", "garage_door", "opening"), st.state == "on", st.state == "off"
+                else:
+                    ok, opened, shut = dc in ("door", "garage", "garage_door", "gate"), st.state in ("open", "opening"), st.state == "closed"
+                if not ok:
+                    continue
+                was = obs.get(st.entity_id)
+                if shut and was and was[0] == "shut":
+                    try:
+                        ts = float(st.last_changed.timestamp())
+                    except Exception:  # noqa: BLE001
+                        ts = None
+                    if ts is not None and was[1] < ts <= now:
+                        quick[st.entity_id] = ts
+                obs[st.entity_id] = ("open" if opened else "shut" if shut else "other", now)
+        for e in [e for e, ts in quick.items() if now - ts > 120]:
+            del quick[e]
 
     def _jh_two_signals(self, now):
         """(evidence, corroborated). evidence: a camera person detection is on, or was within the window. corroborated: another
@@ -1055,6 +1090,9 @@ class SafetyManager:
         if _jh_quiet and self._resident_tracked_home():
             return None
         away = self._residents_away()
+        if not away and not sleeping and self._presence_unreadable():   # jh-intr-660: nobody's state is readable: two independent signals still count
+            if self._open_entry() and self._person_camera_entity(indoor_only=True):
+                away = True
         if not away and confined:
             # Confinement engaged. Infer 'away' UNLESS it is a home arming posture
             # (the fix for "Jarvis pinned it to away when I armed HOME").
@@ -1104,7 +1142,9 @@ class SafetyManager:
         if self.config.get("intrusion_breach_only", True):
             _breach = self._open_entry()
             _person_cam = self._person_camera_entity(indoor_only=True)
+            self._jh_sleep_key = _breach or _person_cam   # jh-intr-660
             if not (_breach or _person_cam):
+                self.__dict__.setdefault("_jh_sleep_alerted", set()).clear()   # the entry is shut again: the next one is new
                 return None
             if _person_cam and not _breach:   # jh-twosignal-390: a camera alone never opens an intrusion
                 _ev390, _ok390 = self._jh_two_signals(now)
@@ -1305,6 +1345,11 @@ class SafetyManager:
             }
 
         if sleeping:
+            _jh_alerted = self.__dict__.setdefault("_jh_sleep_alerted", set())   # jh-intr-660: once per open entry, not every 5 minutes
+            _jh_key = getattr(self, "_jh_sleep_key", None) or eid
+            if _jh_key in _jh_alerted:
+                return None
+            _jh_alerted.add(_jh_key)
             self._last_intrusion_alert = now
             # Under breach-only the seed is a real breach/person, not bare motion,
             # so phrase it as a possible entry rather than "motion detected".
@@ -1896,11 +1941,21 @@ class SafetyManager:
         # Otherwise, only 'away' if presence is actually tracked and reads away.
         tracked = False
         for s in persons:
-            tracked = True
+            if _jh_state_known(s):   # jh-intr-660: no reading (unknown / unavailable) is not "tracked", so not "away"
+                tracked = True
         for s in trackers:
             if str(s).lower() in ("home", "not_home", "away"):
                 tracked = True
         return tracked
+
+    def _presence_unreadable(self) -> bool:
+        """jh-intr-660: person or tracker entities exist but none of them has a readable state (all unknown / unavailable). Then nobody
+        is called away; only an open entry plus a person on an indoor camera still opens an investigation (see _check_intrusion)."""
+        try:
+            states = [st.state for st in _jh_res_states(self.hass, "person")] + [st.state for st in _jh_res_states(self.hass, "device_tracker")]
+        except Exception:  # noqa: BLE001 — safety read must never raise
+            return False
+        return bool(states) and not any(_jh_state_known(s) for s in states)
 
 
 # ── Lockdown (v5.9.36) ──────────────────────────────────────────────────────
@@ -3499,6 +3554,11 @@ def _jh_res_rows(hass, rows, domain):   # jh-residents-186: non-residents and th
         return filter_devices(hass, rows, domain)
     except Exception:  # noqa: BLE001
         return list(rows or [])
+
+
+def _jh_state_known(s) -> bool:   # jh-intr-660
+    """A person state that says where someone is (home, not_home, a zone name), not unknown / unavailable / empty."""
+    return str(s).strip().lower() not in ("", "unknown", "unavailable", "none")
 
 
 def _jh_res_states(hass, domain):   # jh-residents-186

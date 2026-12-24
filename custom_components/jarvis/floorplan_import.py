@@ -166,6 +166,8 @@ async def async_import_to_floor(hass, entity_id: str, floor: str = "1f") -> dict
     a readable message on failure (no image, nothing to import)."""
     floor = str(floor or "1f")
     content, ctype = await _fetch_image_bytes(hass, entity_id)
+    if len(content) > 2_000_000:   # jh-floorbg-680: the same limit as the upload; the picture is stored in the panel data
+        raise ValueError("That picture is too large (over 2 MB). Use a smaller one.")
     if not ctype.startswith("image/"):
         ctype = "image/png"
     data_url = f"data:{ctype};base64," + base64.b64encode(content).decode("ascii")

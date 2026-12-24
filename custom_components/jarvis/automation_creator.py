@@ -453,6 +453,21 @@ async def create_automation(
                 existing = []
 
             # Drop any prior automation with this id, then append the new one.
+            # jh-auto-643: only the SAME automation (same display name) is replaced; another name that has the same id gets its own
+            nonlocal automation_id
+            def _used(i):
+                return [a for a in existing if isinstance(a, dict) and str(a.get("id")) == i]
+            if any(a.get("alias") != display_alias for a in _used(automation_id)):
+                import hashlib
+                digest = hashlib.sha1(display_alias.encode("utf-8")).hexdigest()
+                for n in range(0, 50):
+                    cand = f"{automation_id[:32]}_{digest[:8]}" + (f"_{n}" if n else "")
+                    if all(a.get("alias") == display_alias for a in _used(cand)):
+                        automation_id = cand
+                        break
+                else:
+                    raise ValueError("no free automation id for this name")
+                auto_config["id"] = automation_id
             existing = [a for a in existing
                         if not (isinstance(a, dict) and a.get("id") == automation_id)]
             existing.append(auto_config)

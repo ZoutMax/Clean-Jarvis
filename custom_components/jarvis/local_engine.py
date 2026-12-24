@@ -1571,7 +1571,13 @@ def _jh_render_loose(hass, text, variables):
         return _jh_render_template(hass, text, variables)   # strict first (as before)
     except Exception:  # noqa: BLE001 - e.g. a missing attribute, which Home Assistant itself reads as empty
         from homeassistant.helpers.template import Template
-        return Template(text, hass).async_render(dict(variables or {}), parse_result=True)
+        tpl = Template(text, hass)
+        try:   # jh-qa-quiet-635: the run-time style render is silent as well (no 'Template variable warning' line)
+            return tpl.async_render(dict(variables or {}), parse_result=True, log_fn=lambda level, msg: None)
+        except TypeError as exc2:
+            if "log_fn" not in str(exc2):
+                raise
+            return tpl.async_render(dict(variables or {}), parse_result=True)
 
 
 def _jh_target_entities(hass, holders):
@@ -2272,12 +2278,17 @@ async def _jh_live_answer(hass, text, h="sir"):
             import json as _jh_json
             from .agent import _execute_tool
             try:
+                import types as _jh_types651   # jh-cam-651: the login behind the question reaches the tool's administrator check
                 out = _jh_json.loads(await _execute_tool(hass, "look_at_camera", {
-                    "entity_id": cam.entity_id, "question": "What do you see? Describe it briefly."}, None, None))
+                    "entity_id": cam.entity_id, "question": "What do you see? Describe it briefly."}, None,
+                    _jh_types651.SimpleNamespace(text="", language="en", device_id=None, conversation_id=None,
+                                                 context=_jh_types651.SimpleNamespace(user_id=_JH_ASKER.get() or None))))
             except Exception:
                 out = {}
             if out.get("success") and out.get("answer"):
                 return LocalResult(text=str(out["answer"]).strip(), success=True)
+            if str(out.get("error") or "").startswith("Not allowed"):   # jh-cam-651
+                return LocalResult(text=_jh_t("jh_cam_admin", h=h), success=False)
             return LocalResult(text=_jh_t("jh_cam_fail", name=_jh_plain_cam_name(cam.attributes.get("friendly_name")) or cam.entity_id, h=h),
                                success=False)
     return None

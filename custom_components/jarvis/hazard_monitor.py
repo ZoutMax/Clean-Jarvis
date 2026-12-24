@@ -55,8 +55,10 @@ _DEF_WX_SEVERITIES = ("Extreme", "Severe")
 
 # Per-feed dedup sets + a cap so they don't grow without bound across a long
 # uptime. Module-level so they persist across polls within a HA run.
-_SEEN: dict = {"quake": set(), "wx": set(), "disaster": set()}
+_SEEN: dict = {"quake": {}, "wx": {}, "disaster": {}}   # jh-hazard-662: feed -> {event id: time first delivered}
 _SEEN_CAP = 500
+_SEEN_DAYS = 7
+_LOADED = False
 
 # Titles for the push (reuses _notify_all_devices' action_type → title map where
 # possible; these are new types so we pass a readable title via the message).
@@ -129,17 +131,58 @@ def _bbox(lat: float, lon: float, radius_km: float) -> tuple[float, float, float
     return (lat - dlat, lat + dlat, lon - dlon, lon + dlon)
 
 
-def _remember(feed: str, event_id: str) -> bool:
-    """Record an event id as seen. Returns True if it was NEW (not seen before)."""
-    s = _SEEN.setdefault(feed, set())
-    if event_id in s:
-        return False
-    s.add(event_id)
+def _is_new(feed: str, event_id: str) -> bool:
+    """jh-hazard-662: True if this event id was not delivered before. Marking is a separate step, after delivery."""
+    return event_id not in _SEEN.setdefault(feed, {})
+
+
+def _mark(feed: str, event_id: str) -> None:
+    """jh-hazard-662: record a delivered event id with the time; old ids (7 days) go first, then the oldest past the cap."""
+    now = time.time()
+    s = _SEEN.setdefault(feed, {})
+    s[event_id] = now
+    for k in [k for k, t in s.items() if now - t > _SEEN_DAYS * 86400]:
+        del s[k]
     if len(s) > _SEEN_CAP:
-        # drop the oldest-ish half (sets are unordered; this just bounds memory)
-        for _ in range(len(s) - _SEEN_CAP // 2):
-            s.pop()
-    return True
+        for k in sorted(s, key=s.get)[:len(s) - _SEEN_CAP]:
+            del s[k]
+
+
+def _seen_path(hass) -> str:
+    from .paths import config_path_str
+    return config_path_str("jarvis", "hazard_seen.json", hass=hass)
+
+
+def _load_seen(hass) -> None:
+    """jh-hazard-662: read the seen ids once per run (a missing or broken file means none)."""
+    global _LOADED
+    if _LOADED:
+        return
+    _LOADED = True
+    try:
+        import json
+        with open(_seen_path(hass), encoding="utf-8") as f:
+            data = json.load(f)
+        now = time.time()
+        for feed in _SEEN:
+            for k, t in ((data or {}).get(feed) or {}).items():
+                if now - float(t) <= _SEEN_DAYS * 86400:
+                    _SEEN[feed].setdefault(k, float(t))
+    except Exception:
+        pass
+
+
+def _save_seen(hass) -> None:
+    try:
+        import json, os
+        path = _seen_path(hass)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_SEEN, f)
+        os.replace(tmp, path)
+    except Exception as exc:
+        _LOGGER.debug("hazard: saving the seen list failed: %s", exc)
 
 
 async def _get_json(hass, url: str, params: dict | None = None) -> Optional[dict]:
@@ -193,7 +236,7 @@ async def _check_earthquakes(hass, lat: float, lon: float) -> list[dict]:
             dist = _haversine_km(lat, lon, qlat, qlon)
             if dist > radius:                     # exact radius (bbox is square)
                 continue
-            if not _remember("quake", eid):       # already alerted
+            if not _is_new("quake", eid):         # already alerted (jh-hazard-662: marked after delivery)
                 continue
             out.append({
                 "id": eid,
@@ -223,7 +266,7 @@ async def _check_weather(hass, lat: float, lon: float) -> list[dict]:
             severity = props.get("severity") or "Unknown"
             if severity not in sevs:
                 continue
-            if not eid or not _remember("wx", eid):
+            if not eid or not _is_new("wx", eid):
                 continue
             out.append({
                 "id": eid,
@@ -272,7 +315,7 @@ async def _check_disasters(hass, lat: float, lon: float) -> list[dict]:
                     best = d
             if best is None or best > radius:
                 continue
-            if not _remember("disaster", eid):
+            if not _is_new("disaster", eid):
                 continue
             cats = ", ".join(c.get("title", "") for c in ev.get("categories", []) if c)
             out.append({
@@ -311,6 +354,26 @@ def _fmt_disaster(d: dict, honorific: str) -> str:
             f"about {d['dist_km']} km away.")
 
 
+def _quiet_now(hass) -> bool:
+    """jh-hazard-662: the household's quiet hours (the observer window)."""
+    try:
+        from . import sleep_detection
+
+        def _live(key, default):   # the panel's live value first, then the saved config
+            try:
+                from .const import DOMAIN
+                for data in (hass.data.get(DOMAIN) or {}).values():
+                    rc = data.get("runtime_config") if isinstance(data, dict) else None
+                    if isinstance(rc, dict) and rc.get(key) not in (None, ""):
+                        return rc[key]
+            except Exception:
+                pass
+            return _cfg(key, default)
+        return sleep_detection._in_quiet_hours(str(_live("observer_quiet_start", "22:00")), str(_live("observer_quiet_end", "07:00")))
+    except Exception:
+        return False
+
+
 # ── the periodic entry point (called on an interval from __init__) ───────────
 
 async def periodic_check(hass, honorific: str = "sir") -> dict:
@@ -327,43 +390,55 @@ async def periodic_check(hass, honorific: str = "sir") -> dict:
 
     fired = {"quake": 0, "wx": 0, "disaster": 0}
 
-    async def _announce(action_key: str, message: str) -> None:
-        # deliver via the same paths every other JARVIS alert uses
+    await hass.async_add_executor_job(_load_seen, hass)   # jh-hazard-662
+
+    async def _announce(action_key: str, message: str, urgent: bool = True) -> bool:
+        # deliver via the same paths every other JARVIS alert uses; True when it went out (push or speech)
+        delivered = False
         try:
             from . import cognitive_core as cc
             config = getattr(cc, "_CORE", None)
             cfg_obj = getattr(config, "config", None) if config else None
             await cc._notify_all_devices(hass, cfg_obj, message, _ACTION[action_key])
+            delivered = True
         except Exception as exc:
             _LOGGER.debug("hazard: notify failed: %s", exc)
-        # also speak it, if announcements are on and speakers exist
+        # also speak it, if announcements are on and speakers exist (jh-hazard-662: in quiet hours only an urgent event)
         try:
-            from . import tts_helper, audio_routing
-            tts = tts_helper.find_best_tts_entity(hass)
-            spk = audio_routing.speakers_in_area(hass, None)
-            if tts and spk:
-                await tts_helper.async_announce(hass, message, tts, spk, context="hazard")
+            if urgent or not _quiet_now(hass):
+                from . import tts_helper, audio_routing
+                tts = tts_helper.find_best_tts_entity(hass)
+                spk = audio_routing.speakers_in_area(hass, None)
+                if tts and spk and await tts_helper.async_announce(hass, message, tts, spk, context="hazard") is not False:
+                    delivered = True
         except Exception:
             pass
+        return delivered
 
     # Earthquakes
     if _cfg("hazard_quakes_on", True):
         for q in await _check_earthquakes(hass, lat, lon):
-            await _announce("quake", _fmt_quake(q, honorific))
-            fired["quake"] += 1
+            mag = q.get("mag")
+            if await _announce("quake", _fmt_quake(q, honorific), urgent=isinstance(mag, (int, float)) and mag >= 5.0):
+                _mark("quake", q["id"])
+                fired["quake"] += 1
 
     # Weather
     if _cfg("hazard_weather_on", True):
         for w in await _check_weather(hass, lat, lon):
-            await _announce("wx", _fmt_weather(w, honorific))
-            fired["wx"] += 1
+            if await _announce("wx", _fmt_weather(w, honorific), urgent=(w.get("severity") == "Extreme")):
+                _mark("wx", w["id"])
+                fired["wx"] += 1
 
     # Disasters
     if _cfg("hazard_disasters_on", True):
         for d in await _check_disasters(hass, lat, lon):
-            await _announce("disaster", _fmt_disaster(d, honorific))
-            fired["disaster"] += 1
+            if await _announce("disaster", _fmt_disaster(d, honorific), urgent=False):
+                _mark("disaster", d["id"])
+                fired["disaster"] += 1
 
+    if sum(fired.values()):
+        await hass.async_add_executor_job(_save_seen, hass)   # jh-hazard-662
     total = sum(fired.values())
     if total:
         _LOGGER.info("hazard: %d new alert(s) — %s", total, fired)
@@ -384,7 +459,7 @@ async def scan_now(hass, honorific: str = "sir") -> dict:
     # logic but read everything (not just new). Simplest: snapshot & restore the
     # seen sets around a scan so nothing is marked consumed.
     import copy
-    saved = {k: set(v) for k, v in _SEEN.items()}
+    saved = {k: dict(v) for k, v in _SEEN.items()}
     try:
         quakes = await _check_earthquakes(hass, lat, lon)
         wx = await _check_weather(hass, lat, lon)

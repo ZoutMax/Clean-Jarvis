@@ -1067,6 +1067,19 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
             present.add(e["entity_id"])
         if put:
             notes.append("%s: %s" % (area["name"], ", ".join(sorted(set(put)))))
+    # step 681: a tab JARVIS laid out for a room that was removed from Home Assistant leaves. Only a tab that is still exactly as JARVIS
+    # laid it out (its remembered fingerprint, `auto`) goes; a tab the owner made, edited or took over stays, and so does every card in it.
+    # An empty list of rooms (read too early) removes nothing.
+    if home.areas:
+        live_areas = {a["area_id"] for a in home.areas}
+        for gone_area in sorted(areas_done - live_areas):
+            gone_path = view_path(gone_area)
+            if gone_path not in auto:
+                continue
+            views[:] = [v for v in views if not (isinstance(v, dict) and v.get("path") == gone_path)]
+            auto.pop(gone_path, None)
+            areas_done.discard(gone_area)
+            notes.append("tab of a removed room dropped")
     # forget what no longer exists (a re-used id is new again); a disabled entity too, so it is offered again once enabled
     live = {e.get("id") or e["entity_id"] for e in home.entities if not e.get("disabled_by") and not e.get("hidden_by")}
     offered = {k for k in offered if k.split("|", 1)[1] in live}
@@ -1211,29 +1224,45 @@ async def async_sync(hass, arrange=False) -> dict:
     return status
 
 
+async def _load_cfg(store):
+    """(config, fresh): the dashboard's stored config; (None, True) for a dashboard that was never saved (ConfigNotFound)."""
+    try:
+        return await store.async_load(False), False
+    except Exception as exc:  # noqa: BLE001 - ConfigNotFound: a new dashboard that was never saved
+        if type(exc).__name__ != "ConfigNotFound":
+            raise
+        return None, True
+
+
 async def _sync(hass, url, arrange=False) -> dict:
     if not enabled(hass):   # read again inside the lock
         return {"state": "off", "url": url}
     store = _lovelace_dashboards(hass).get(url)
     if store is None:
         return {"state": "missing", "url": url}
-    fresh = False
-    try:
-        cfg = await store.async_load(False)
-    except Exception as exc:  # noqa: BLE001 - ConfigNotFound: a new dashboard that was never saved
-        if type(exc).__name__ != "ConfigNotFound":
-            raise
-        cfg, fresh = None, True
+    cfg, fresh = await _load_cfg(store)
     if cfg is not None and (not isinstance(cfg, dict) or "strategy" in cfg):
         return {"state": "not_cards", "url": url}
     mem_store = _store(hass)
     allmem = (await mem_store.async_load()) or {}
-    mine = {} if fresh else dict(allmem.get(url) or {})
     try:
         home = await read_home(hass)
     except ValueError:
         return {"state": "no_admin", "url": url}
-    new_cfg, new_mem, notes = sync(home, cfg, mine, fresh=fresh, arrange=arrange is True)
+    for _try in (1, 2):   # step 681: the dashboard is read again right before saving; a change the owner made meanwhile is never overwritten
+        mine = {} if fresh else dict(allmem.get(url) or {})
+        new_cfg, new_mem, notes = sync(home, cfg, mine, fresh=fresh, arrange=arrange is True)
+        if new_cfg is None:
+            break
+        latest, latest_fresh = await _load_cfg(store)
+        if latest == cfg and latest_fresh == fresh:
+            break
+        cfg, fresh = latest, latest_fresh
+        if cfg is not None and (not isinstance(cfg, dict) or "strategy" in cfg):
+            return {"state": "not_cards", "url": url}
+    else:   # it changed again and again: nothing is written this time; the next run (5 minutes, or a change) looks again
+        return {"state": "on", "url": url, "notes": ["the dashboard was changed while JARVIS worked: looked at again at the next run"],
+                "auto": len(mine.get("layout") or {}), "tabs": len([v for v in ((cfg or {}).get("views") or []) if isinstance(v, dict)])}
     if new_cfg is not None:
         await store.async_save(new_cfg)
     if new_mem != (allmem.get(url) or {}):

@@ -49,6 +49,7 @@ TEXT = {
         "mon_n": "It is tried again every 15 minutes. Check that Uptime Kuma runs and its login is right, or change the monitor's address by hand in Uptime Kuma. See the SYSTEM tab, Camera monitors.",
         "no_room": "No room", "whole": "The whole house",
         "sensors_pending": "Still checking the sensors and batteries (this can take a minute right after a restart). The rest is already checked.",
+        "sensors_failed": "The sensors and batteries could not be checked just now, so this list may be incomplete. It is tried again in a moment.",
         "vision_w": "No vision model is set, so JARVIS cannot look at pictures.", "vision_where": "%(n)d camera(s)",
         "vision_n": "Open Settings, AI Models, and choose a vision model (or switch cameras off if you do not want pictures judged).",
         "notify_w": "JARVIS has nowhere to send alerts: no notify service is chosen and no phone with the Home Assistant app is found.",
@@ -104,6 +105,7 @@ TEXT = {
         "mon_n": "Un nouvel essai a lieu toutes les 15 minutes. Vérifiez qu'Uptime Kuma tourne et que son identifiant est bon, ou changez l'adresse du moniteur à la main dans Uptime Kuma. Voir l'onglet SYSTÈME, Moniteurs des caméras.",
         "no_room": "Sans pièce", "whole": "Toute la maison",
         "sensors_pending": "Vérification des capteurs et des piles en cours (cela peut prendre une minute juste après un redémarrage). Le reste est déjà vérifié.",
+        "sensors_failed": "Les capteurs et les piles n'ont pas pu être vérifiés à l'instant, la liste peut donc être incomplète. Nouvel essai dans un instant.",
         "vision_w": "Aucun modèle de vision n'est choisi : JARVIS ne peut pas regarder les images.", "vision_where": "%(n)d caméra(s)",
         "vision_n": "Ouvrez Réglages, Modèles IA, et choisissez un modèle de vision (ou coupez les caméras si vous ne voulez pas d'analyse d'images).",
         "notify_w": "JARVIS n'a nulle part où envoyer les alertes : aucun service notify n'est choisi et aucun téléphone avec l'application Home Assistant n'est trouvé.",
@@ -447,9 +449,11 @@ async def _read_sensors(hass, box) -> None:
         box["findings"], box["ok"] = sensor_watch.collect(devices, rooms, now), True
     except Exception as exc:  # noqa: BLE001 - the rest of the Doctor still answers
         _LOGGER.debug("JARVIS: doctor could not read the sensors: %s", type(exc).__name__)
-        box["findings"], box["ok"] = [], False
+        box["ok"] = False   # step 679: the last findings stay (an empty list would read as "all good"); the answer says they could not be checked
+        box.setdefault("findings", [])
     box["at"] = time.time() if box["ok"] else time.time() - SENSORS_FRESH_S + 30   # a failed read is tried again after 30 s
     box["task"] = None
+    box["want_fresh"] = False   # step 679: the read CHECK AGAIN asked for has landed (or failed)
 
 
 def _start_sensors(hass, box):
@@ -467,11 +471,13 @@ async def sensors(hass, fresh: bool = False) -> tuple:
     Now: a read newer than SENSORS_FRESH_S is reused; otherwise the read runs in the background and the page waits at most SENSORS_WAIT_S
     for it. When it is not done by then the last answer (if any) is used, else the sensor group is "pending" and the next call finds it."""
     box = hass.data.setdefault(SENSORS_KEY, {})
+    if fresh:
+        box["want_fresh"] = True   # step 679: stays "pending" for every later call until that read has landed (the page asks again without "fresh")
     if fresh or "at" not in box or time.time() - box["at"] >= SENSORS_FRESH_S:
         await asyncio.wait({_start_sensors(hass, box)}, timeout=SENSORS_WAIT_S)
     if "at" not in box:
         return [], False, True
-    return box["findings"], box["ok"], bool(fresh and box.get("task") is not None)   # "fresh" asked and the new read is still running
+    return box["findings"], box["ok"], bool(box.get("want_fresh") and box.get("task") is not None)   # a read the page asked for is still running
 
 
 async def run(hass, lang="en", fresh: bool = False) -> dict:
@@ -485,8 +491,10 @@ async def run(hass, lang="en", fresh: bool = False) -> dict:
         ctx["housekeeping"] = []
     found = diagnose(ctx, lang)
     text = _t(lang)["sensors_pending"] if pending else ""
-    return {"findings": found, "summary": text if (pending and not found) else summary(found, lang), "bad": sum(1 for f in found if f["level"] == "bad"),
-            "sensors_checked": ctx["sensors_checked"], "pending": pending, "pending_text": text, "at": time.time()}
+    failed = "" if (pending or ctx["sensors_checked"]) else _t(lang)["sensors_failed"]   # step 679: never "All good" for sensors that were not checked
+    shown = text if (pending and not found) else (failed if (failed and not found) else summary(found, lang))
+    return {"findings": found, "summary": shown, "bad": sum(1 for f in found if f["level"] == "bad"),
+            "sensors_checked": ctx["sensors_checked"], "pending": pending, "pending_text": text, "failed_text": failed, "at": time.time()}
 
 
 def register(hass) -> None:

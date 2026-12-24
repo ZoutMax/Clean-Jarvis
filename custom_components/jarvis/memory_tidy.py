@@ -28,6 +28,7 @@ Everything here (the commands and the log) is administrator only. Nothing here n
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import threading
@@ -290,7 +291,16 @@ def _entry(f, kind, keep):
 
 
 async def run(hass, now=None) -> dict:
-    """Tidy once (also from Run now). Nothing happens while the tidy is switched off."""
+    """Tidy once (also from Run now). Nothing happens while the tidy is switched off. Step 652: one run at a time: a second call
+    (the weekly tick and Run now together) answers at once and leaves the running one's record, and its Restore, alone."""
+    lock = hass.data.setdefault("jarvis_memory_tidy_lock", asyncio.Lock())
+    if lock.locked():
+        return {"removed": 0, "held": 0, "busy": True}
+    async with lock:
+        return await _run(hass, now)
+
+
+async def _run(hass, now=None) -> dict:
     d = await hass.async_add_executor_job(load, hass)
     if not d["settings"]["enabled"]:
         return {"removed": 0, "off": True}

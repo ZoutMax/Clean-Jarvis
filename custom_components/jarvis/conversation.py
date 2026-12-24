@@ -96,6 +96,39 @@ def _record_dedup_response(text: str, response: str) -> None:
         ts, _, device_id = _dedup_cache[key]
         _dedup_cache[key] = (ts, response, device_id)
 
+# jh-dedup-686: what became of the winning pipeline of a wake-up: key -> [device, event, ok]
+_dedup_runs: dict = {}
+_DEDUP_WAIT = 20.0   # seconds a duplicate waits for the winner before it stays silent anyway
+
+
+def _dedup_open(text: str, device_id) -> None:
+    import asyncio
+    now = time.time()
+    for k in [k for k, v in _dedup_runs.items() if now - v[3] > 60]:
+        _dedup_runs.pop(k, None)
+    _dedup_runs[_dedup_key(text)] = [device_id, asyncio.Event(), True, now]
+
+
+def _dedup_finish(text: str, device_id, ok: bool) -> None:
+    run = _dedup_runs.get(_dedup_key(text))
+    if run and run[0] == device_id:
+        run[2] = bool(ok)
+        run[1].set()
+
+
+async def _dedup_wait(text: str) -> bool:
+    """True when the duplicate stays silent: the winner finished (or is still busy after the wait). False when the winner failed."""
+    import asyncio
+    run = _dedup_runs.get(_dedup_key(text))
+    if not run:
+        return True
+    try:
+        await asyncio.wait_for(run[1].wait(), _DEDUP_WAIT)
+    except Exception:  # noqa: BLE001
+        return True
+    return bool(run[2])
+
+
 try:
     from .recognition import recognition_context_string
     _RECOGNITION_CTX = True
@@ -1320,9 +1353,14 @@ class JarvisAgent(conversation.ConversationEntity):
                     from . import night_guard as _jh_ng
                 except Exception:  # noqa: BLE001
                     _jh_ng = None
-                if _jh_ng is None:
-                    return await self._handle_message_impl(user_input, chat_log)
-                return await _jh_ng.run(self, user_input, chat_log)
+                import sys as _jh_sys
+                _jh_dev = getattr(user_input, "device_id", None)   # jh-dedup-686: tells the duplicates of this wake-up how this turn ended
+                try:
+                    if _jh_ng is None:
+                        return await self._handle_message_impl(user_input, chat_log)
+                    return await _jh_ng.run(self, user_input, chat_log)
+                finally:
+                    _dedup_finish(user_input.text, _jh_dev, _jh_sys.exc_info()[0] is None)
             except Exception:
                 import traceback as _tb
                 last = _tb.format_exc().strip().splitlines()[-1][:200]
@@ -1371,6 +1409,11 @@ class JarvisAgent(conversation.ConversationEntity):
         # the dedup window, return the cached response WITHOUT routing
         # audio again. This prevents 3 speakers all talking at once.
         is_dup, cached = _check_and_claim_dedup(user_input.text, device_id)
+        if is_dup and not await _dedup_wait(user_input.text):   # jh-dedup-686: the winner failed: this one answers
+            _dedup_cache.pop(_dedup_key(user_input.text), None)
+            is_dup, cached = _check_and_claim_dedup(user_input.text, device_id)
+        if not is_dup:
+            _dedup_open(user_input.text, device_id)
         if is_dup:
             _LOGGER.warning(
                 "JARVIS dedup: suppressing duplicate from device=%s "
@@ -1380,7 +1423,7 @@ class JarvisAgent(conversation.ConversationEntity):
             jarvis_log("DEDUP", f"suppressed duplicate from {device_id}")
             ir = intent.IntentResponse(language=user_input.language)
             # Return empty speech so HA pipeline completes silently
-            ir.async_set_speech(cached or "")
+            ir.async_set_speech("")   # jh-dedup-686: never the winner's text: another room would speak it
             return conversation.ConversationResult(
                 response=ir,
                 conversation_id=user_input.conversation_id or device_id or "default",

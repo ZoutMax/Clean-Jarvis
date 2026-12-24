@@ -965,11 +965,68 @@ async def _retire_later(hass) -> None:
             return
 
 
+DROPS_ENTITY = "sensor.heating_dropouts"   # step 637: the heaters' own drop-outs, attribute drops = {entity: [gone, back]} (memory only, not a helper)
+_NOT_STATES = ("unavailable", "unknown")
+DROPS_KEEP_S = 3600
+DROPS_MAX = 200   # an integration reload drops every switch of the home at once: the heater must still be in the list (about 13 kB, under the 16 kB of the recorder)
+
+
+def note_dropout(drops: dict, eid: str, old, new, now: float) -> bool:
+    """step 637 (pure): update `drops` for one state change of a switch / climate entity; True when it changed. A drop-out is recorded when the
+    entity becomes unavailable / unknown (gone = that time, back = 0), its return sets back; entries older than an hour and all but the
+    newest DROPS_MAX are dropped. Only the entity's own states count, never another entity of its device."""
+    o, n = (old.state if old is not None else None), (new.state if new is not None else None)
+    changed = False
+    if n in _NOT_STATES and o not in _NOT_STATES:   # also a heater that first appears as unavailable (its device was off at the start)
+        drops[eid] = [now, 0]
+        changed = True
+    elif o in _NOT_STATES and n is not None and n not in _NOT_STATES:
+        rec = drops.get(eid)
+        drops[eid] = [rec[0] if rec and rec[1] == 0 else now - 1, now]   # - 1: the change itself is a moment older than this note
+        changed = True
+    if changed:
+        for k in [k for k, v in drops.items() if v[1] and now - v[1] > DROPS_KEEP_S]:
+            drops.pop(k, None)
+        for k in sorted(drops, key=lambda k: drops[k][1] or drops[k][0])[:max(0, len(drops) - DROPS_MAX)]:
+            drops.pop(k, None)
+    return changed
+
+
 async def async_setup(hass, entry) -> None:
     await PACK.setup(hass, entry, _configs, _helpers)
+    from homeassistant.core import callback
+    import time as _time
+    drops = {}
+
+    def _write():
+        hass.states.async_set(DROPS_ENTITY, str(len(drops)), {"drops": {k: [round(x, 1) for x in v] for k, v in drops.items()}})
+
+    @callback   # Home Assistant refuses an event filter without it (and then this whole option would not start)
+    def _drop_filter(data) -> bool:
+        return str(data.get("entity_id") or "").startswith(("switch.", "climate."))
+
+    @callback
+    def _drop_changed(event):   # the controller may run a moment before this for the same event: its rule also knows the return of a record still open
+        try:
+            if not PACK.enabled(hass):
+                return
+            if note_dropout(drops, event.data.get("entity_id"), event.data.get("old_state"), event.data.get("new_state"), _time.time()):
+                _write()
+        except Exception as exc:  # noqa: BLE001 - never break the event bus
+            _LOGGER.debug("JARVIS presence heating: %s", exc)
+    entry.async_on_unload(hass.bus.async_listen("state_changed", _drop_changed, event_filter=_drop_filter))
+    try:   # what is away right now (a reload of this entry forgets the list), so its return is known too
+        if PACK.enabled(hass):
+            for st in hass.states.async_all(("switch", "climate")):
+                if st.state in _NOT_STATES:
+                    note_dropout(drops, st.entity_id, None, st, st.last_changed.timestamp())
+        _write()   # also empties a list left by an earlier run
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("JARVIS presence heating: %s", exc)
+    entry.async_on_unload(lambda: hass.states.async_remove(DROPS_ENTITY))   # nobody notes a return any more: no open record may stay
     # step 600: an existing install gets the controller at start, then the old ones go off; step 602: a background task (the
     # start never waits for it) that also updates the controller once Home Assistant runs
-    hass.async_create_background_task(_retire_later(hass), "jarvis heating retire")
+    entry.async_create_background_task(hass, _retire_later(hass), "jarvis heating retire")   # step 641: ended with the entry (unload / reload)
     from homeassistant.helpers.event import async_track_time_interval
     from datetime import timedelta
 

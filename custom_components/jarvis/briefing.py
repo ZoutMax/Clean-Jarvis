@@ -241,13 +241,24 @@ def _scrub_unconfirmed_action_claims(text: str) -> str:
 def _gather_calendar(hass: HomeAssistant) -> list[str]:
     """Today's calendar events, if a calendar.* entity exists with a next event."""
     events = []
+    try:   # jh-calendar-663: today's local date and time, to tell a coming event of today from another day's
+        _now = dt_util.now()
+        _today, _stamp = _now.strftime("%Y-%m-%d"), _now.strftime("%Y-%m-%d %H:%M:%S")
+        assert isinstance(_today, str) and len(_today) == 10
+    except Exception:  # noqa: BLE001
+        _today = _stamp = ""
     for state in hass.states.async_all("calendar"):
-        if state.state != "on":
-            continue
         msg = state.attributes.get("message")
         start = state.attributes.get("start_time")
+        if state.state != "on":
+            end = str(state.attributes.get("end_time") or "")
+            if not (msg and start and _today and str(start).startswith(_today) and not (end and end < _stamp)):
+                continue
         if msg and start and not _jh_workday_calendar(hass, state.entity_id):
-            events.append(f"{msg} at {start[11:16]}")
+            if state.attributes.get("all_day"):
+                events.append(f"{msg} (all day)")
+            else:
+                events.append(f"{msg} at {start[11:16]}")
     return events
 
 

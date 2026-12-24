@@ -33,6 +33,7 @@ WAKE_LABEL = "wake time"
 OFFICE_LABEL = "office day"
 ROOMS_HELPER = "input_text.jarvis_people_in_rooms"
 MAX_SENTENCES = 6
+RETRY_S = 600                   # a briefing whose delivery failed is tried again after this many seconds (inside LATE_MIN)
 LATE_MIN = 120                  # a briefing is still given up to this many minutes after its time (a restart in between)
 DEFAULT_PERSON = {"enabled": False, "days": [0, 1, 2, 3, 4], "mode": "wake", "time": "07:30"}
 TEXT = {
@@ -94,9 +95,19 @@ def wake_minutes(value: str | None, today_local) -> int | None:
     s = str(value or "").strip()
     if re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", s):
         return minutes_of(s)
-    m = re.match(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})", s)
-    if m and (int(m.group(1)), int(m.group(2)), int(m.group(3))) == (today_local.year, today_local.month, today_local.day):
-        return int(m.group(4)) * 60 + int(m.group(5))
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$", s)
+    if not m:
+        return None
+    y, mo, d, hh, mi = (int(m.group(i)) for i in range(1, 6))
+    tz = getattr(today_local, "tzinfo", None)
+    if m.group(8) and tz is not None:   # jh-brief-663: Home Assistant keeps timestamps in UTC: shown in the local time zone, as the morning report does
+        from datetime import datetime, timezone as _tz
+        off = m.group(8)
+        stamp = datetime(y, mo, d, hh, mi, int(m.group(6) or 0), tzinfo=_tz.utc if off == "Z" else _tz(timedelta(minutes=(1 if off[0] != "-" else -1) * (int(off[1:3]) * 60 + int(off[-2:])))))
+        loc = stamp.astimezone(tz)
+        y, mo, d, hh, mi = loc.year, loc.month, loc.day, loc.hour, loc.minute
+    if (y, mo, d) == (today_local.year, today_local.month, today_local.day):
+        return hh * 60 + mi
     return None
 
 
@@ -365,6 +376,7 @@ class Runner:
         self.data = data
         self.data.setdefault("people", {})
         self.data.setdefault("sent", {})
+        self.tried: dict = {}   # jh-brief-663: person id -> time of the last attempt
 
     def save(self) -> None:
         if self.store is not None:
@@ -395,9 +407,14 @@ class Runner:
                     continue
                 if is_due(cfg, loc.weekday(), loc.hour * 60 + loc.minute, wake_for(self.hass, person, loc), self.data["sent"].get(person["id"]) == today,
                           person.get("state") == "home", office_ok(self.hass, person)):
-                    self.data["sent"][person["id"]] = today
-                    self.save()
-                    await self.brief(person, now)
+                    if now - self.tried.get(person["id"], 0) < RETRY_S:   # jh-brief-663: a failed delivery is tried again later, not every minute
+                        continue
+                    self.tried[person["id"]] = now
+                    res = await self.brief(person, now)
+                    if res.get("chat") or res.get("spoken"):   # jh-brief-663: "sent today" only after it was delivered, and saved at once
+                        self.data["sent"][person["id"]] = today
+                        if self.store is not None:
+                            await self.store.async_save(self.data)
         except Exception as exc:  # noqa: BLE001
             _LOGGER.warning("JARVIS: morning briefing failed: %s", type(exc).__name__)
 

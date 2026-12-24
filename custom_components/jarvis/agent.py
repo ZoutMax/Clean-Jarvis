@@ -1605,6 +1605,7 @@ async def _exec_control_device(hass: HomeAssistant, args: dict) -> str:
             from . import policy
             ok, note = await policy.confirm_gate(
                 hass, svc_domain, svc_name, entity_id, action.replace("_", " "))
+            _jh_legacy_ok = ok   # jh-honest-648
             # Authority engine ENFORCE (MCU Phase G/G4): for an allowlisted
             # security capability the kernel engine decision is now authoritative
             # via a MAX-RESTRICTION belt — it can only *tighten* this gate (hold an
@@ -1618,6 +1619,8 @@ async def _exec_control_device(hass: HomeAssistant, args: dict) -> str:
                     intent=action.replace("_", " "), scope=entity_id)
             except Exception:
                 pass
+            if not ok and (_jh_legacy_ok or not _jh_can_voice_approve(hass, entity_id)):   # jh-honest-648: a yes could not complete it
+                return json.dumps({"error": _JH_NOT_BY_ASKING, "entity_id": entity_id})
             if not ok:
                 return json.dumps({
                     "status": "awaiting_confirmation",
@@ -1752,16 +1755,17 @@ async def _exec_search_entities(hass: HomeAssistant, args: dict) -> str:
             }])
 
     # Also check partial alias matches
-    for alias_name, alias_id in aliases.items():
-        if query in alias_name or alias_name in query:
-            state = hass.states.get(alias_id)
-            if state:
-                return json.dumps([{
-                    "entity_id": alias_id,
-                    "friendly_name": state.attributes.get("friendly_name", ""),
-                    "state": state.state,
-                    "matched_by": f"partial alias: '{alias_name}'",
-                }])
+    from .local_engine import _jh_word_in
+    _jh_hits = [(a, i) for a, i in aliases.items() if (_jh_word_in(query, a, True) or _jh_word_in(a, query, True)) and hass.states.get(i)]   # jh-wholeword-685
+    if len(_jh_hits) == 1:   # one alias only: several would be a guess
+        alias_name, alias_id = _jh_hits[0]
+        state = hass.states.get(alias_id)
+        return json.dumps([{
+            "entity_id": alias_id,
+            "friendly_name": state.attributes.get("friendly_name", ""),
+            "state": state.state,
+            "matched_by": f"partial alias: '{alias_name}'",
+        }])
 
     domains = [domain_filter] if domain_filter else [
         "light", "switch", "input_boolean", "lock", "cover", "climate", "fan",
@@ -1798,7 +1802,7 @@ async def _exec_search_entities(hass: HomeAssistant, args: dict) -> str:
 
             if query == fname:
                 score = 100
-            elif query in fname:
+            elif _jh_word_in(query, fname):   # jh-wholeword-685: the text starts a word of the name, "room" is not "Bathroom"
                 score = 80
             elif query.replace(" ", "_") in eid:
                 score = 70
@@ -1849,10 +1853,13 @@ async def _exec_get_area_devices(hass: HomeAssistant, args: dict) -> str:
         dev_reg = dr.async_get(hass)
 
         target = None
-        for area in area_reg.async_list_areas():
-            if area_name in area.name.lower():
-                target = area
-                break
+        from .local_engine import _jh_word_in   # jh-wholeword-685: the exact name, else whole words, never a first-hit guess
+        _areas = list(area_reg.async_list_areas())
+        exact = [a for a in _areas if a.name.lower() == area_name.strip()]
+        words = exact or [a for a in _areas if _jh_word_in(area_name, a.name.lower(), True)]
+        if len(words) > 1:
+            return json.dumps({"error": f"Several areas match '{area_name}': " + ", ".join(a.name for a in words) + ". Ask which one."})
+        target = words[0] if words else None
         if not target:
             return json.dumps({"error": f"Area '{area_name}' not found"})
 
@@ -2320,6 +2327,7 @@ async def _exec_execute_plan(hass: HomeAssistant, args: dict) -> str:
         from . import policy
         ok_gate, gate_note = await policy.confirm_gate(
             hass, domain, service, entity_id, service.replace("_", " "))
+        _jh_legacy_gate = ok_gate   # jh-honest-648
         # Authority engine ENFORCE (MCU Phase G/G4): same max-restriction belt as
         # the control_device path — an allowlisted security capability may be held
         # for confirmation by the kernel engine, never loosened, fail-safe to the
@@ -2332,6 +2340,8 @@ async def _exec_execute_plan(hass: HomeAssistant, args: dict) -> str:
         except Exception:
             pass
         if not ok_gate:
+            if _jh_legacy_gate or not _jh_can_voice_approve(hass, entity_id):   # jh-honest-648: a yes could not complete it
+                gate_note = _JH_NOT_BY_ASKING
             results.append({"step": i + 1, "description": desc,
                             "ok": False, "error": gate_note or "confirmation required"})
             continue
@@ -2378,6 +2388,10 @@ async def _exec_execute_plan(hass: HomeAssistant, args: dict) -> str:
             return hass.states.get(_eid) is not None
 
         report = await _kplan.aexecute_plan(kplan_obj, run_step=_run, check=_check)
+        _jh_bad = await _jh_plan_landed(hass, entity_id, service) if report.ok else None   # jh-plan-state-682
+        if report.ok and _jh_bad:
+            results.append({"step": i + 1, "description": desc, "ok": False, "error": _jh_bad})
+            continue
         if report.ok:
             succeeded += 1
             actuation.emit_event(hass, capability, entity_id, action=service,
@@ -2962,6 +2976,32 @@ _EXPECTED_STATES = {
 }
 _TRANSITIONAL = ("opening", "closing", "locking", "unlocking")
 
+# jh-plan-state-682: the end state each plan service asks for (the services control_device and the local engine really call)
+_JH_PLAN_EXPECTED = {"turn_on": ("on",), "turn_off": ("off",), "lock": ("locked",), "unlock": ("unlocked",),
+                     "open_cover": ("open",), "close_cover": ("closed",)}
+
+
+async def _jh_plan_landed(hass, entity_id, service):
+    """jh-plan-state-682: None when a plan step took effect (the device reached the state its service asks for, or the service has
+    no end state to check and the device is there); else the plain sentence for the step result. Same wait as control_device."""
+    want = _JH_PLAN_EXPECTED.get(service)
+    for _ in range(16):
+        st = hass.states.get(entity_id)
+        if not want or st is None or str(st.state).lower() == "unavailable" or _jh_reached(entity_id, want, st.state):
+            break
+        await asyncio.sleep(0.25)
+    st = hass.states.get(entity_id)
+    now = str(st.state).lower() if st is not None else "unknown"
+    if st is None:
+        return "The device is gone, so this step changed nothing."
+    if now == "unavailable":
+        return "The device is unavailable, so this step changed nothing."
+    if want and not _jh_reached(entity_id, want, st.state):
+        if now in _TRANSITIONAL:
+            return f"The command was sent and the device is still {now}: it has not reached the end state yet."
+        return f"The command was sent but the device did not report {'/'.join(want)} (it is {now})."
+    return None
+
 # Canonical outcome statuses (kernel.actuator), with a stdlib fallback so a
 # kernel import hiccup never breaks control.
 try:
@@ -3447,13 +3487,43 @@ def _jh_opt(hass, key: str) -> bool:
         return True
 
 
+# jh-outside-644: tools whose result is text written by somebody else (a web page, a calendar entry, a document, what a camera shows)
+_JH_OUTSIDE_TEXT_TOOLS = frozenset({"web_research", "calendar_agenda", "calendar_lookup", "search_documents", "look_at_camera"})
+
+
 def _mail_guard(tool_name: str) -> Optional[str]:
     state = _MAIL_TAINT.get()
+    if state and state.get("outside") and not state.get("read") and tool_name not in _MAIL_SAFE_TOOLS \
+            and tool_name not in _JH_OUTSIDE_TEXT_TOOLS and tool_name != "update_goal":   # jh-outside-644, jh-goal-report-655: a goal's own report
+        _LOGGER.warning("JARVIS: blocked tool %s after outside text was read in the same request", tool_name)
+        return json.dumps({"error": "Blocked for safety: text from outside (the web, a calendar entry, a document or a camera) was read in "
+                                    "this request, so no actions are allowed. Tell the user nothing was changed and to ask for the action "
+                                    "in a new message."})
     if not state or not state.get("read") or tool_name in _MAIL_SAFE_TOOLS:
         return None
     _LOGGER.warning("JARVIS: blocked tool %s after read_email in the same request", tool_name)
     return json.dumps({"error": "Blocked for safety: email was read in this request, so no actions are allowed. "
                                 "Tell the user nothing was changed and to ask for the action in a new message."})
+
+
+# jh-honest-648: what a held unlock / disarm / garage opening says when no "yes" could ever complete it
+_JH_NOT_BY_ASKING = ("This cannot be done by asking the assistant: unlocking, opening a garage door and disarming an alarm are not carried out "
+                     "through it, and a yes will not complete it. Nothing was changed. Do it yourself with the lock or alarm in the Home "
+                     "Assistant app, or with the key or keypad.")
+
+
+def _jh_can_voice_approve(hass, entity_id) -> bool:
+    """True only when a spoken confirmation that CAN approve is set up (a satellite to ask through, native mode): the same test
+    voice_confirm.confirm makes before it asks. Gated mode and no satellite never approve. Any doubt: False."""
+    try:
+        from . import voice_confirm as _vc
+        sat = _vc._satellite_for_entity(hass, entity_id)
+        if not sat:
+            return False
+        mode = _vc._mode(hass)
+        return mode == "native" or (mode == "auto" and _vc._satellite_has_audio_out(hass, sat))
+    except Exception:
+        return False
 
 
 async def _exec_read_email(hass: HomeAssistant, args: dict) -> str:
@@ -4470,6 +4540,9 @@ async def _execute_tool(
         return _blocked
     # Custom JARVIS tools
     if tool_name in _TOOL_MAP:
+        _outside = _MAIL_TAINT.get()   # jh-outside-644
+        if _outside is not None and tool_name in _JH_OUTSIDE_TEXT_TOOLS:
+            _outside["outside"] = True
         try:
             return await _jh_private_out(hass, tool_name, await _TOOL_MAP[tool_name](hass, tool_args))   # review round 3
         except Exception as exc:
@@ -6095,7 +6168,7 @@ _JH_HOUSEHOLD_TOOLS = frozenset({
     "schedule_followup", "manage_followups", "create_goal", "update_goal", "manage_goals",
     "web_research", "delegate_task", "calendar_agenda", "weather_forecast", "energy_status", "energy_usage",
     "hazard_report", "activity_history", "who_do_you_see", "where_last_seen", "usual_times",
-    "look_at_camera", "search_documents", "dismiss_intrusion", "acknowledge_alert",
+    "dismiss_intrusion", "acknowledge_alert",   # jh-docs-650, jh-cam-651: look_at_camera is an administrator tool: search_documents is an administrator tool
     "jarvis_recent_actions", "calendar_lookup", "relay_message"})   # jh-529b-household-tools; jh-actions-253: any household login (who asked: admins and the asker only)
 
 
@@ -6124,6 +6197,12 @@ async def _jh_notify_denied(hass, user_input) -> Optional[str]:
                                 "sent. Tell the user so plainly."})
 
 
+# jh-login-656: a request typed or spoken in a conversation (run_agent got a user_input) as against JARVIS's own work (goals, follow-ups)
+_JH_ASKED = _contextvars.ContextVar("jarvis_asked", default=False)
+# jh-login-656: these tools are never done for a conversation request with no login (a speaker, a satellite)
+_JH_LOGIN_TOOLS = frozenset({"look_at_camera", "search_documents"})
+
+
 async def _jh_denied(hass, tool_name: str, user_input) -> Optional[str]:
     """Refuse an admin tool for a logged-in non-admin. Fails closed when the user cannot be read."""
     if tool_name == "send_notification":   # Clean Jarvis: admins only, also never for voice with no login
@@ -6132,6 +6211,10 @@ async def _jh_denied(hass, tool_name: str, user_input) -> Optional[str]:
         return None
     uid = _JH_CALLER.get() or getattr(getattr(user_input, "context", None), "user_id", None)
     if not uid:
+        if tool_name in _JH_LOGIN_TOOLS and (user_input is not None or _JH_ASKED.get()):   # jh-login-656
+            _LOGGER.warning("JARVIS: blocked %s for a request with no login", tool_name)
+            return json.dumps({"error": "Not allowed: this is only for administrators. Ask in the Chat or on the JARVIS page, where "
+                                        "you are logged in. Nothing was read. Tell the user so plainly."})
         return None
     try:
         user = await hass.auth.async_get_user(uid)
@@ -7268,7 +7351,8 @@ async def run_agent(
             _jh_mark313()
         except Exception:  # noqa: BLE001
             pass
-        _MAIL_TAINT.set({"read": False} if _jh_opt(hass, "jh_mail_block") else None)
+        _JH_ASKED.set(user_input is not None)   # jh-login-656
+        _MAIL_TAINT.set({"read": False, "outside": False} if _jh_opt(hass, "jh_mail_block") else None)
     from .llm_provider import create_provider
 
     # Build system prompt with home context

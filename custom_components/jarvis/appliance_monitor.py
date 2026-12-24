@@ -733,6 +733,96 @@ def _process_reading(sensor: _SensorState, power_w: float) -> Optional[str]:
 
 # ── Event handler ───────────────────────────────────────────────────────────
 
+def _power_of(state) -> Optional[float]:
+    """jh-appliance-666: watts from a state (kW converted), None when it has no usable reading."""
+    try:
+        if state is None or state.state in ("unavailable", "unknown", ""):
+            return None
+        power_w = float(state.state)
+        if (state.attributes.get("unit_of_measurement") or "").lower() in ("kw",):
+            power_w *= 1000.0
+        return power_w
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+_CYCLE_MAX_AGE = 12 * 3600
+
+
+def _cycles_path(hass) -> str:
+    from .paths import config_path_str
+    return config_path_str("jarvis", "appliance_cycles.json", hass=hass)
+
+
+def _cycle_snapshot() -> dict:
+    """jh-appliance-666: the running cycles, as they are now."""
+    return {eid: {"run_start": s.run_start, "settle_start": s.settle_start, "peak": s.peak_power, "announced": s.announced}
+            for eid, s in _MON.sensors.items() if s.phase == "running"}
+
+
+def _write_cycles(path: str, snap: dict) -> None:
+    import json
+    import os
+    try:
+        if not snap:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"saved": time.time(), "cycles": snap}, f)
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("Appliance: saving the running cycles failed: %s", exc)
+
+
+def _read_cycles(path: str) -> dict:
+    import json
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if time.time() - float(data.get("saved", 0)) > _CYCLE_MAX_AGE:
+            return {}
+        return dict(data.get("cycles") or {})
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+async def _restore_cycles(hass) -> None:
+    """jh-appliance-666: take back the cycles that were running before a restart or a profile save."""
+    saved = await hass.async_add_executor_job(_read_cycles, _cycles_path(hass))
+    for eid, c in saved.items():
+        s = _MON.sensors.get(eid)
+        if s is None or s.phase != "idle" or not isinstance(c, dict):
+            continue
+        try:
+            s.phase, s.run_start = "running", float(c.get("run_start") or 0.0)
+            s.settle_start, s.peak_power = float(c.get("settle_start") or 0.0), float(c.get("peak") or 0.0)
+            s.announced = bool(c.get("announced"))
+        except (TypeError, ValueError):
+            s.phase = "idle"
+    _MON.__dict__["_last_cycles"] = _cycle_snapshot()
+
+
+async def _tick(_now=None) -> None:
+    """jh-appliance-666: every 30 s each sensor's CURRENT reading goes through the state machine, so a flat reading still ends a cycle."""
+    hass = _MON.hass
+    if not _MON.running or hass is None:
+        return
+    for eid, sensor in list(_MON.sensors.items()):
+        power_w = _power_of(hass.states.get(eid))
+        if power_w is None:
+            continue
+        completed = _process_reading(sensor, power_w)
+        if completed:
+            hass.async_create_task(_announce_done(sensor, completed))
+    snap = _cycle_snapshot()
+    if snap != _MON.__dict__.get("_last_cycles"):
+        _MON.__dict__["_last_cycles"] = snap
+        await hass.async_add_executor_job(_write_cycles, _cycles_path(hass), snap)
+
+
 @callback
 def _on_state_changed(event: Event) -> None:
     """Handle state changes for power sensors, native appliances, and whole-home delta."""
@@ -759,6 +849,8 @@ def _on_state_changed(event: Event) -> None:
         native = _MON.natives[entity_id]
         old_l = native.last_state
         new_l = (new_state.state or "").lower()
+        if new_l in ("unavailable", "unknown", ""):   # jh-appliance-666: no reading is not the end of the "done" state
+            return
         native.last_state = new_l
 
         if (new_l in native.trigger_states
@@ -1340,6 +1432,13 @@ async def start(hass: HomeAssistant, config: dict) -> None:
 
     _MON.running = True
     _MON.unsub = hass.bus.async_listen("state_changed", _on_state_changed)
+    try:   # jh-appliance-666: running cycles come back, and a 30-second tick judges flat readings too
+        await _restore_cycles(hass)
+        from datetime import timedelta
+        from homeassistant.helpers.event import async_track_time_interval
+        _MON.__dict__["_tick_unsub"] = async_track_time_interval(hass, _tick, timedelta(seconds=30))
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("Appliance monitor tick not started: %s", exc)
 
     total = len(_MON.sensors) + len(_MON.natives) + (1 if _MON.delta else 0)
     identified = sum(1 for s in _MON.sensors.values() if s.identified)
@@ -1374,6 +1473,17 @@ async def start(hass: HomeAssistant, config: dict) -> None:
 
 async def stop() -> None:
     """Stop monitoring."""
+    _tu = _MON.__dict__.pop("_tick_unsub", None)   # jh-appliance-666: the tick is cancelled, the running cycles are kept
+    if _tu is not None:
+        try:
+            _tu()
+        except Exception:
+            pass
+    if _MON.running and _MON.hass is not None:
+        try:
+            await _MON.hass.async_add_executor_job(_write_cycles, _cycles_path(_MON.hass), _cycle_snapshot())
+        except Exception:
+            pass
     if _MON.unsub:
         try:
             _MON.unsub()

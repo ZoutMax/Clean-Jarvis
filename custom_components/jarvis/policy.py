@@ -129,6 +129,24 @@ def requires_confirmation(hass, domain: str, service: str, entity_id: str = "") 
         return True
 
 
+def _jh_entity_judged(domain: str, service: str, entity_id: str = "") -> Tuple[str, str]:
+    """jh-gate-649: homeassistant.turn_on / turn_off / toggle on an entity is judged as that entity's own domain would be."""
+    try:
+        ent = str(entity_id or "")
+        if domain != "homeassistant" or service not in ("turn_on", "turn_off", "toggle") or "." not in ent:
+            return domain, service
+        dom = ent.split(".", 1)[0].strip().lower()
+        if dom == "cover":
+            return dom, {"turn_on": "open_cover", "turn_off": "close_cover", "toggle": "toggle"}[service]
+        if dom == "lock":
+            return dom, "lock" if service == "turn_on" else "unlock"
+        if dom == "alarm_control_panel":
+            return dom, "alarm_arm_away" if service == "turn_on" else "alarm_disarm"
+        return (dom, service) if dom else (domain, service)
+    except Exception:
+        return domain, service
+
+
 async def confirm_gate(
     hass,
     domain: str,
@@ -147,6 +165,7 @@ async def confirm_gate(
     The final case is the fail-closed guarantee: an error anywhere in the
     confirmation subsystem can never let a protected action through.
     """
+    domain, service = _jh_entity_judged(domain, service, entity_id)   # jh-gate-649
     # Resolve the confirmation module. If it's missing, LOW-risk proceeds and
     # anything higher is denied (fail closed for authority).
     try:
@@ -177,6 +196,14 @@ async def confirm_gate(
     label = (action_label or service.replace("_", " ")).strip()
     ent = entity_id.split(".")[-1].replace("_", " ").strip() if entity_id else ""
     question = (f"{label} {ent} — are you sure?").strip()
+    _jh_can = getattr(voice_confirm, "can_ask", None)   # jh-can-ask-689: no spoken yes can be collected here: say so, do not ask
+    if _jh_can is not None:
+        try:
+            if not _jh_can(hass, entity_id):
+                return False, (f"{label} on {entity_id} needs a spoken yes, and this home has no voice assistant that can listen for one. "
+                               "Nothing was done. Do it by hand.")
+        except Exception:  # noqa: BLE001 - when unsure, the old question runs
+            pass
     try:
         confirmed = await voice_confirm.confirm(hass, question, entity_id=entity_id)
     except Exception as exc:

@@ -2163,6 +2163,7 @@ ATTACH_LIMITS = {"voice": MAX_VOICE, "video": MAX_VIDEO, "file": MAX_FILE}
 CHUNK_MAX = 16 * 1024 * 1024    # step 563: largest single part of a chunked upload (the page sends 8 MB parts)
 CHUNK_PARTS = 256               # step 563: most parts one upload may have
 CHUNK_AGE = 3600                # step 563: a chunked upload not finished within this many seconds is dropped
+CHUNK_OPEN = 4                  # step 652: most chunked uploads one user may have open at once (the oldest is dropped for a new one)
 
 
 def _remove(path: str) -> None:
@@ -2226,6 +2227,9 @@ class UploadView(HomeAssistantView):
         for old_id in [i for i, c in chunks.items() if now - c["ts"] > CHUNK_AGE]:
             await hass.async_add_executor_job(_remove, chunks.pop(old_id)["path"])
         if part == 0 and not request.query.get("upload"):
+            mine = sorted((c["ts"], i) for i, c in chunks.items() if c["user"] == user.id)   # step 652: no endless open uploads
+            for _ts, old_id in mine[:max(0, len(mine) - CHUNK_OPEN + 1)]:
+                await hass.async_add_executor_job(_remove, chunks.pop(old_id)["path"])
             media_id, path = hub.store.new_upload()
             st = chunks[media_id] = {"user": user.id, "conv": conv, "kind": kind, "parts": parts, "next": 0, "size": 0,
                                      "mime": None, "path": path, "ts": now}

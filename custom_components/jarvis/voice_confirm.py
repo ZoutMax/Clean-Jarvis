@@ -195,6 +195,18 @@ def _satellite_has_audio_out(hass, satellite: str) -> bool:
 
 # ── public: confirm a yes/no ─────────────────────────────────────────────────
 
+def can_ask(hass, entity_id: str = "") -> bool:   # jh-can-ask-689
+    """True when a spoken yes/no can really be collected: a satellite is there and it can ask a question and listen for the answer."""
+    try:
+        satellite = _satellite_for_entity(hass, entity_id)
+        if not satellite:
+            return False
+        mode = _mode(hass)
+        return mode == "native" or (mode == "auto" and _satellite_has_audio_out(hass, satellite))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def confirm(hass, question: str, *, entity_id: str = "",
                   timeout: float = _ANSWER_TIMEOUT) -> bool:
     """Ask `question` aloud and return True only on an affirmative spoken answer.
@@ -224,7 +236,7 @@ async def _confirm_native(hass, satellite: str, question: str,
     True/False on a matched answer, or None if the action couldn't run (so the
     caller can fall back to gated)."""
     try:
-        result = await hass.services.async_call(
+        result = await asyncio.wait_for(hass.services.async_call(   # jh-ask-timeout-687: nobody answers = no, never a turn held open for good
             "assist_satellite", "ask_question",
             {
                 "entity_id": satellite,
@@ -236,7 +248,7 @@ async def _confirm_native(hass, satellite: str, question: str,
                 ],
             },
             blocking=True, return_response=True,
-        )
+        ), timeout=float(timeout) + 5.0)
         # HA returns {satellite: {"id": ...}} or {"id": ...} depending on version
         ans = None
         if isinstance(result, dict):
@@ -250,6 +262,9 @@ async def _confirm_native(hass, satellite: str, question: str,
         if ans is None:
             return None                        # couldn't parse → fall back
         return ans == "confirm" and _jh_yes_ok(result)   # jh-r21-gate (step 163): the words said pass the shared yes rule
+    except asyncio.TimeoutError:   # jh-ask-timeout-687
+        _LOGGER.info("voice_confirm: no answer in time, treated as no")
+        return False
     except Exception as exc:
         _LOGGER.debug("voice_confirm native path unavailable: %s", exc)
         return None

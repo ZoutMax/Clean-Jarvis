@@ -1231,16 +1231,16 @@ async def probe_camera(hass: HomeAssistant, entity_id: str) -> dict:
     try:
         image = await camera_get_image(hass, entity_id, timeout=8)
         c = image.content if (image and image.content) else b""
-        fs = frame_stats(c)
+        fs = await hass.async_add_executor_job(frame_stats, c)   # jh-camexec-669
         lum = f" · lum μ{fs[0]:.0f} σ{fs[1]:.0f} {fs[2]}×{fs[3]}" if fs else ""
         if len(c) <= MIN_IMAGE_SIZE:
             out["tiers"].append(["snapshot", f"too small ({len(c)}B)"])
-        elif _jh_dark_scene(c):   # Jarvis Home patch (2026-11-15): jh-cam-dark
+        elif await hass.async_add_executor_job(_jh_dark_scene, c):   # Jarvis Home patch (2026-11-15): jh-cam-dark
             out["tiers"].append(["snapshot", f"DARK frame ({len(c)//1024}KB{lum}) — live picture, too dark to see"])
             out["verdict"] = "camera works; the picture is too dark to see (unlit room?) — no stream wake needed"
             out["elapsed_ms"] = int((_t.monotonic() - t0) * 1000)
             return out
-        elif _looks_blank(c):
+        elif await hass.async_add_executor_job(_looks_blank, c):
             out["tiers"].append(["snapshot", f"BLANK frame ({len(c)//1024}KB{lum}) — "
                                              "camera idle, black filler"])
         elif len(c) <= SMALL_SUSPECT_SIZE:
@@ -1261,9 +1261,9 @@ async def probe_camera(hass: HomeAssistant, entity_id: str) -> dict:
         await _prewarm_stream(hass, entity_id)
         image = await camera_get_image(hass, entity_id, timeout=10)
         c = image.content if (image and image.content) else b""
-        fs = frame_stats(c)
+        fs = await hass.async_add_executor_job(frame_stats, c)
         lum = f" · lum μ{fs[0]:.0f} σ{fs[1]:.0f} {fs[2]}×{fs[3]}" if fs else ""
-        if len(c) > MIN_IMAGE_SIZE and not _looks_blank(c) and \
+        if len(c) > MIN_IMAGE_SIZE and not await hass.async_add_executor_job(_looks_blank, c) and \
                 (not tiny_first or len(c) > len(tiny_first)):
             out["tiers"].append(["wake-retry", f"OK {len(c)//1024}KB{lum}"])
             out["verdict"] = "frames available after stream wake (slow path)"
@@ -1390,11 +1390,17 @@ async def _get_best_image(hass: HomeAssistant, entity_id: str, poll: bool = Fals
     # placeholder even when not literally black (live diagnosis: 2KB/13ms
     # "OK" frames rendering as black tiles) — wake and retry for a real one,
     # keeping the tiny frame only as a last resort.
-    def _usable(img, min_size=MIN_IMAGE_SIZE) -> Optional[bytes]:
+    async def _usable(img, min_size=MIN_IMAGE_SIZE) -> Optional[bytes]:
         c = img.content if (img and img.content) else b""
-        if len(c) > min_size and not _looks_blank(c):
+        if len(c) > min_size and not await hass.async_add_executor_job(_looks_blank, c):   # jh-camexec-669
             return c
         return None
+
+    async def _dark_scene(img) -> bool:
+        return await hass.async_add_executor_job(_jh_dark_scene, img.content if (img and img.content) else b"")
+
+    async def _dark_frame(img) -> bool:
+        return await hass.async_add_executor_job(_jh_dark_frame, img.content if (img and img.content) else b"")
 
     # Jarvis Home patch (2026-11-15): jh-cam-dark - a camera that is unavailable in Home Assistant cannot send a frame;
     # skip it at once (no wake, no retries) and say so once per outage.
@@ -1412,17 +1418,17 @@ async def _get_best_image(hass: HomeAssistant, entity_id: str, poll: bool = Fals
     except Exception as exc:
         _LOGGER.debug("JARVIS: first snapshot attempt failed for %s: %s", entity_id, exc)
 
-    good = _usable(image, min_size=SMALL_SUSPECT_SIZE) if image else None
+    good = await _usable(image, min_size=SMALL_SUSPECT_SIZE) if image else None
     if good:
         _JH_BLANK.pop(entity_id, None)
         _JH_DARK.discard(entity_id)
         return good
-    tiny_first = _usable(image) if image else None   # small-but-nonblank fallback
-    if not tiny_first and _jh_dark_scene(image.content if (image and image.content) else b""):
+    tiny_first = await _usable(image) if image else None   # small-but-nonblank fallback
+    if not tiny_first and await _dark_scene(image):
         _jh_dark_note(entity_id)   # Jarvis Home patch (2026-11-15): live but dark - a wake changes nothing
         return None
     # jh-r17-dark: a camera in a dark spell that again sends a full-size dark picture is not woken again within 5 minutes
-    if (not tiny_first and entity_id in _JH_DARK and _jh_dark_frame(image.content if (image and image.content) else b"")
+    if (not tiny_first and entity_id in _JH_DARK and await _dark_frame(image)
             and _jh_time.monotonic() - _JH_DARK_WOKE.get(entity_id, -1e9) < _JH_DARK_REWAKE):
         return None
     if poll and _jh_time.monotonic() - _JH_BLANK.get(entity_id, -_JH_BLANK_HOLD) < _JH_BLANK_HOLD:
@@ -1436,19 +1442,18 @@ async def _get_best_image(hass: HomeAssistant, entity_id: str, poll: bool = Fals
     await _prewarm_stream(hass, entity_id)
     try:
         image = await camera_get_image(hass, entity_id, timeout=15)
-        good = _usable(image) if image else None
+        good = await _usable(image) if image else None
         # Jarvis Home patch (2026-11-15): jh-cam-dark - a cold on-demand stream can need a moment for its first real
         # frame; an event capture tries twice more. A live but dark picture stops the tries.
         for _jh_try in range(0 if poll else _JH_WAKE_TRIES):
-            if good or _jh_dark_scene(image.content if (image and image.content) else b""):
+            if good or await _dark_scene(image):
                 break
             await asyncio.sleep(_JH_WAKE_GAP)
             image = await camera_get_image(hass, entity_id, timeout=10)
-            good = _usable(image) if image else None
+            good = await _usable(image) if image else None
         if good:
             _JH_DARK.discard(entity_id)
-        elif not tiny_first and (_jh_dark_scene(image.content if (image and image.content) else b"")
-                                 or _jh_dark_frame(image.content if (image and image.content) else b"")):   # jh-r17-dark
+        elif not tiny_first and (await _dark_scene(image) or await _dark_frame(image)):   # jh-r17-dark
             _jh_dark_note(entity_id)
             return None
         if good and (not tiny_first or len(good) > len(tiny_first)):
@@ -1527,8 +1532,8 @@ async def _capture_frame_sequence(
         try:
             img = await camera_get_image(hass, entity_id, timeout=10)
             c = img.content if (img and img.content) else b""
-            if len(c) > MIN_IMAGE_SIZE and not _looks_blank(c):
-                frames.append(_downscale_jpeg(c, max_dim))
+            if len(c) > MIN_IMAGE_SIZE and not await hass.async_add_executor_job(_looks_blank, c):
+                frames.append(await hass.async_add_executor_job(_downscale_jpeg, c, max_dim))
         except Exception as exc:
             _LOGGER.debug("JARVIS: frame %d capture failed for %s: %s", i, entity_id, exc)
         if i < count - 1:
@@ -1536,7 +1541,7 @@ async def _capture_frame_sequence(
     if not frames:
         best = await _get_best_image(hass, entity_id)
         if best:
-            frames.append(_downscale_jpeg(best, max_dim))
+            frames.append(await hass.async_add_executor_job(_downscale_jpeg, best, max_dim))
     _LOGGER.debug("JARVIS: captured %d frame(s) from %s", len(frames), entity_id)
     return frames
 
@@ -2470,9 +2475,9 @@ async def async_analyze_camera(
     # midday" or "someone at the door → porch light" can be mined. (v7.97.0)
     try:
         from . import camera_learning
-        camera_learning.record_camera_event(
+        await hass.async_add_executor_job(lambda: camera_learning.record_camera_event(
             hass, camera_entity=entity_id, label=judgment["category"], source="vision",
-        )
+        ))
     except Exception:
         pass
     # Proactive-briefing snapshot record
@@ -2776,7 +2781,7 @@ async def _analyze_doorbell_press(
     if not (res.get("success") and _scene_has_subject(res.get("analysis", ""))):
         ev = await _fetch_nest_event_image(hass, entity_id)
         if ev:
-            ev = _downscale_jpeg(ev)
+            ev = await hass.async_add_executor_job(_downscale_jpeg, ev)
             ev_call = _FakeCall({
                 "entity_id": entity_id,
                 "prompt": prompt + " (This frame was captured at the moment the doorbell rang.)",
@@ -2844,7 +2849,7 @@ async def async_visitor_observation(
         img = await _get_best_image(hass, entity_id)
     if not img:
         return
-    img = _downscale_jpeg(img)
+    img = await hass.async_add_executor_job(_downscale_jpeg, img)
     fc = _FakeCall({
         "entity_id": entity_id,
         "prompt": (

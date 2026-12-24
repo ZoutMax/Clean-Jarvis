@@ -590,12 +590,12 @@ async def _tell_admins(hass, n) -> None:
 
 
 def due(settings, last_run, now=None) -> bool:
-    """True when the weekly job should run: switched on, the chosen weekday and hour, and not run in the last 6 days."""
+    """True when the weekly job should run: switched on, the chosen weekday from the chosen hour on, and not run in the last 6 days."""
     if not settings.get("enabled"):
         return False
     now = time.time() if now is None else now
     t = _local(now)
-    return t.weekday() == settings.get("day", 6) and t.hour == settings.get("hour", 8) and now - (last_run or 0) > 6 * 86400
+    return t.weekday() == settings.get("day", 6) and t.hour >= settings.get("hour", 8) and now - (last_run or 0) > 6 * 86400   # jh-review-663: from the chosen hour to the end of that day, so a missed hour or a failed run is tried again
 
 
 def register(hass) -> None:

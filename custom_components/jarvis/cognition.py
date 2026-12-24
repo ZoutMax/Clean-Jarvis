@@ -197,9 +197,12 @@ def _secs_since_midnight(now: float) -> int:
 def _evict_if_full() -> None:
     if len(_MODEL) < MODEL_MAX_ENTITIES:
         return
-    # Evict the least-recently-changed entity (cheap, rare).
-    oldest_key = min(_MODEL, key=lambda k: _MODEL[k].last_changed)
-    _MODEL.pop(oldest_key, None)
+    # jh-cog-683: one pass removes a tenth of the limit (and whatever is above it), the least recently changed first, so this scan
+    # runs once per many new entities and not once per event on the event loop
+    import heapq
+    drop = len(_MODEL) - MODEL_MAX_ENTITIES + max(1, MODEL_MAX_ENTITIES // 10)
+    for k in heapq.nsmallest(drop, _MODEL, key=lambda k: _MODEL[k].last_changed):
+        _MODEL.pop(k, None)
 
 
 def observe(entity_id: str, old_state, new_value, now: float) -> _Entry:
@@ -1394,12 +1397,22 @@ def save_to_db(db_path: str) -> int:
                 "CREATE TABLE IF NOT EXISTS cognition_model "
                 "(entity_id TEXT PRIMARY KEY, data TEXT, updated REAL)"
             )
-            rows = [(eid, json.dumps(_entry_to_dict(e)), time.time())
-                    for eid, e in list(_MODEL.items())]
+            rows = []
+            _jh_now = time.time()
+            for eid, e in list(_MODEL.items()):
+                for _try in range(3):   # jh-cog-683: the loop thread may change a dict while this executor job reads it: look again
+                    try:
+                        rows.append((eid, json.dumps(_entry_to_dict(e)), _jh_now))
+                        break
+                    except RuntimeError:
+                        continue
+                    except Exception:  # noqa: BLE001 - one entry that cannot be written does not lose the others
+                        break
             conn.executemany(
                 "INSERT OR REPLACE INTO cognition_model (entity_id, data, updated) "
                 "VALUES (?, ?, ?)", rows,
             )
+            conn.execute("DELETE FROM cognition_model WHERE updated < ?", (_jh_now - 30 * 86400,))   # jh-cog-683: entities gone for a month
             conn.commit()
         return len(rows)
     except Exception as exc:
@@ -1419,7 +1432,8 @@ def load_from_db(db_path: str) -> int:
                 "CREATE TABLE IF NOT EXISTS cognition_model "
                 "(entity_id TEXT PRIMARY KEY, data TEXT, updated REAL)"
             )
-            cur = conn.execute("SELECT entity_id, data FROM cognition_model")
+            cur = conn.execute("SELECT entity_id, data FROM cognition_model WHERE updated >= ? ORDER BY updated DESC LIMIT ?",
+                               (time.time() - 30 * 86400, MODEL_MAX_ENTITIES))   # jh-cog-683: recent rows only, never above the limit
             for eid, data in cur.fetchall():
                 try:
                     _MODEL[eid] = _entry_from_dict(json.loads(data))

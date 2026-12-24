@@ -276,6 +276,7 @@ _TEMPLATES = {
         "jh_wx_rain": "{mm} mm rain",
         "jh_wx_pct": "{pct}% chance of rain",
         "jh_cam_fail": "I could not get a picture from {name}, {h}.",
+        "jh_cam_admin": "Looking through a camera is for administrators only, {h}. Ask in the Chat or on the JARVIS page, where you are logged in.",   # jh-cam-651
         "jh_goodnight_ask": "Good night, {h}. Shall I switch off the lights and lock up?",
         "jh_room_done": "Done, {h}. {n} of {total} lights in {room} {what}.",
         "jh_room_turn_on": "on", "jh_room_turn_off": "off", "jh_room_dim": "at {pct}%", "jh_room_brighten": "at full brightness",
@@ -485,6 +486,7 @@ _TEMPLATES = {
         "jh_wx_rain": "{mm} mm Regen",
         "jh_wx_pct": "{pct}% Regenwahrscheinlichkeit",
         "jh_cam_fail": "Ich konnte kein Bild von {name} bekommen, {h}.",
+        "jh_cam_admin": "Durch eine Kamera zu schauen ist nur für Administratoren, {h}. Frage im Chat oder auf der JARVIS-Seite, wo du angemeldet bist.",   # jh-cam-651
         "jh_goodnight_ask": "Gute Nacht, {h}. Soll ich die Lichter ausschalten und abschließen?",
         "jh_room_done": "Erledigt, {h}. {n} von {total} Lichtern in {room} {what}.",
         "jh_room_turn_on": "an", "jh_room_turn_off": "aus", "jh_room_dim": "auf {pct}%", "jh_room_brighten": "auf voller Helligkeit",

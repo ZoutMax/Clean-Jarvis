@@ -439,11 +439,13 @@ def _upsert_secret_line(text: str, key: str, value) -> str:
     top-level `key:` line if present, else append. The rest of the file is kept
     verbatim (comments, other keys, formatting)."""
     import re
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in str(value)):   # jh-secret-642: one quoted line only (no line break)
+        raise ValueError("a secret value cannot hold a line break or control character")
     esc = str(value).replace("\\", "\\\\").replace('"', '\\"')
     line = '%s: "%s"' % (key, esc)
     pat = re.compile(r"(?m)^" + re.escape(key) + r":.*$")
     if pat.search(text):
-        return pat.sub(line, text, count=1)
+        return pat.sub(lambda _m: line, text, count=1)   # jh-secret-642: literal, a backslash is not a template
     sep = "" if (text == "" or text.endswith("\n")) else "\n"
     return text + sep + line + "\n"
 

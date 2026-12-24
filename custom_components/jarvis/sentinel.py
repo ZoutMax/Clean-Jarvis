@@ -141,24 +141,24 @@ class JarvisSentinel:
 
     def _refresh_subscription(self) -> None:
         """(Re)install the state change listener with the current entity list."""
-        # Drop any existing state-change subscription
-        for unsub in list(self._unsubs):
+        # Drop the existing state-change subscription (jh-sentinel-661: kept in _state_unsub; the old name-mangled tag never matched)
+        old = getattr(self, "_state_unsub", None)
+        if old is not None:
             try:
-                if getattr(unsub, "__sentinel_state_sub", False):
-                    unsub()
-                    self._unsubs.remove(unsub)
+                old()
             except Exception:
                 pass
+            try:
+                self._unsubs.remove(old)
+            except ValueError:
+                pass
+            self._state_unsub = None
 
         if self._entity_cache:
             unsub = async_track_state_change_event(
                 self.hass, self._entity_cache, self._handle_state_change
             )
-            # Tag it so we can find and remove it on re-subscription
-            try:
-                unsub.__sentinel_state_sub = True
-            except AttributeError:
-                pass
+            self._state_unsub = unsub
             self._unsubs.append(unsub)
 
     @callback
@@ -213,6 +213,19 @@ class JarvisSentinel:
                         )
             else:
                 self._state_start.pop(key, None)
+                self.__dict__.setdefault("_announced", set()).discard(key)   # jh-sentinel-661: a new open period is announced again
+
+    def _in_quiet_hours(self) -> bool:
+        """jh-sentinel-661: the household's quiet hours (the window the observer and the package monitor use)."""
+        if not self._entry:
+            return False
+        try:
+            from . import sleep_detection
+            return sleep_detection._in_quiet_hours(
+                str(jarvis_config.runtime_get(self.hass, self._entry, "observer_quiet_start", "22:00")),
+                str(jarvis_config.runtime_get(self.hass, self._entry, "observer_quiet_end", "07:00")))
+        except Exception:
+            return False
 
     @callback
     def _check_durations(self, now) -> None:  # noqa: ARG002
@@ -234,11 +247,14 @@ class JarvisSentinel:
                 if started is None:
                     continue
                 elapsed = (utcnow - started).total_seconds() / 60
-                if elapsed >= threshold:
+                announced = self.__dict__.setdefault("_announced", set())
+                if elapsed >= threshold and key not in announced:   # jh-sentinel-661: once per open period
+                    if "time_window" not in rule and self._in_quiet_hours():
+                        continue   # quiet hours: said when they end, if it is still open
+                    announced.add(key)
                     self.hass.async_create_task(
                         self._announce_rule(entity_id, rule, minutes=int(elapsed))
                     )
-                    self._state_start[key] = utcnow  # reset to avoid spam
 
     # ── Announcement ──────────────────────────────────────────────────────────
 

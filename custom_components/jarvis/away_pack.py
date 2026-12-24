@@ -49,6 +49,7 @@ LABELS = (("Off when away", "mdi:power-plug-off", "JARVIS away pack: switched of
           ("Manual heater", "mdi:radiator-disabled", "JARVIS away pack: never switched off by JARVIS (e.g. a heater's measuring plug)"),
           (DEFAULT_ADMIN_LABEL, "mdi:bell-alert", "JARVIS: this person's phones get the admin alerts (jarvis.notify_admins)"))
 IDS = ("jarvis_away_all_off", "jarvis_away_alerts", "jarvis_away_welcome_home")
+AWAY_REV = 640   # step 640: the revision of "Away: everything off" (an installed one is replaced at the next sync, kit_automations.upgrade; your values stay)
 OPENING_EVENT = "jarvis_away_opening"
 OPENING_CLASSES = ("door", "window", "opening", "garage_door")
 CHANNEL = "Alerts"
@@ -112,14 +113,16 @@ def _t_res(var="not_resident_label") -> str:
     return ("{%- set nr = label_entities(" + var + ") -%}"
             "{%- set res = states.person | rejectattr('entity_id', 'in', nr) | list -%}"
             "{%- set home_now = res | selectattr('state', 'eq', 'home') | list | count > 0 -%}"
-            "{%- set left = (res | map(attribute='last_changed') | map('as_timestamp') | max) if res else 0 -%}")
+            "{%- set left = (res | map(attribute='last_changed') | map('as_timestamp') | max) if res else 0 -%}"
+            # step 640: a resident whose state is unknown / unavailable (a tracker that dropped out) is not away
+            "{%- set unsure = res | selectattr('state', 'in', ['unknown', 'unavailable']) | list | count > 0 -%}")
 
 
-TPL_NOBODY = _t_res() + "{{ res | count > 0 and not home_now }}"
+TPL_NOBODY = _t_res() + "{{ res | count > 0 and not home_now and not unsure }}"
 TPL_SOMEONE = _t_res() + "{{ home_now }}"
 TPL_ALL_OFF_GATE = (_t_res() +
                     "{%- set lt = as_timestamp(this.attributes.get('last_triggered'), 0) if this is defined and this.attributes is defined else 0 -%}"
-                    "{{ res | count > 0 and not home_now and as_timestamp(now()) - left >= (away_minutes | float(5)) * 60 and lt < left }}")
+                    "{{ res | count > 0 and not home_now and not unsure and as_timestamp(now()) - left >= (away_minutes | float(5)) * 60 and lt < left }}")
 TPL_ARMED = (_t_res() +
              "{{ res | count > 0 and not home_now and as_timestamp(now()) - left >= (arm_minutes | float(2)) * 60 }}")
 # Step 525: a resident's dead phone (battery 5% or less, silent over 10 minutes) cannot say that its owner came home, so the away
@@ -132,8 +135,10 @@ TPL_PHONE_DEAD = ("{%- set nr = label_entities(not_resident_label) -%}{%- set ns
                   "{%- if s and s.state | is_number and s.state | float(100) <= 5 and (now() - s.last_updated).total_seconds() > 600 -%}"
                   "{%- set ns.dead = true -%}{%- endif -%}{%- endfor -%}{%- endif -%}{%- endfor -%}{%- endfor -%}{{ ns.dead }}")
 TPL_NO_PHONE_DEAD = TPL_PHONE_DEAD.replace("{{ ns.dead }}", "{{ not ns.dead }}")
-_S_OFF = ("{%- set keep = label_entities(manual_heater_label) -%}"
-          "{%- set cand = (label_entities(off_label) + label_entities(heater_label)) | unique | reject('in', keep) | list -%}"
+# step 640: a heater is labelled on the entity or on its device (the heating controller reads both); a device labelled 'Manual heater' is never switched
+_S_OFF = ("{%- set keep = label_entities(manual_heater_label) + (label_devices(manual_heater_label) | map('device_entities') | sum(start=[])) -%}"
+          "{%- set hdev = label_devices(heater_label) | map('device_entities') | sum(start=[]) | select('match', '(switch|climate)[.]') | list -%}"
+          "{%- set cand = (label_entities(off_label) + label_entities(heater_label) + hdev) | unique | reject('in', keep) | list -%}"
           "{%- set offl = cand | select('has_value') | reject('is_state', 'off') | list -%}")
 _S_LIGHTS = ("{%- set keep = label_entities(manual_heater_label) -%}"
              "{%- set lightl = states.light | selectattr('state', 'eq', 'on') | map(attribute='entity_id') | reject('in', keep) | list -%}")
@@ -154,7 +159,8 @@ def all_off_config(away_minutes=5) -> dict:
         "mode": "single",
         "max_exceeded": "silent",
         "trigger_variables": {"away_minutes": int(away_minutes), "not_resident_label": "Not resident",
-                              "off_label": OFF_LABEL, "heater_label": HEATER_LABEL, "manual_heater_label": MANUAL_HEATER_LABEL},
+                              "off_label": OFF_LABEL, "heater_label": HEATER_LABEL, "manual_heater_label": MANUAL_HEATER_LABEL,
+                              "kit_rev": AWAY_REV},
         "triggers": [
             {"alias": "Nobody home", "trigger": "template", "id": "away", "value_template": TPL_NOBODY,
              "for": {"minutes": int(away_minutes)}},
@@ -441,6 +447,10 @@ async def async_sync(hass) -> dict:
         existing = await ka.existing_ids(hass)
         todo = [c for c in configs(not_resident_label(hass)) if c["id"] not in existing and c["id"] not in mem["created"]]
         added = await ka.ensure(hass, todo) if todo else []
+        try:   # step 640: "Away: everything off" made before this revision gets the new rules (the old one is kept in jarvis/automation_backups)
+            await ka.upgrade(hass, [c for c in configs(not_resident_label(hass)) if c["id"] == IDS[0]], AWAY_REV)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.warning("JARVIS away pack: the automation was not updated: %s", exc)
         if added:
             label = ka.ensure_label(hass, AUTO_LABEL, icon="mdi:home-export-outline", description="Made by JARVIS: Away pack")
             for aid in added:

@@ -1616,8 +1616,8 @@ def _register_services(
 
     # Jarvis Home patch (2026-11-06): the services any household login may call, the ones the panel and daily
     # use need. An allowlist, so a new service starts as admin only. Automations carry no user and are not limited.
-    _JH_OPEN_SERVICES = frozenset({"analyze_camera", "briefing", "scene_by_intent", "routine", "add_reminder",
-                                   "check_packages", "nap", "shush", "unshush", "observer_status"})
+    _JH_OPEN_SERVICES = frozenset({"briefing", "scene_by_intent", "routine", "add_reminder",   # jh-cam-651: analyze_camera and check_packages are administrator services
+                                   "nap", "shush", "unshush", "observer_status"})
 
     def _register_service(name: str, handler, schema=None) -> None:
         """Guard registration so reloads are idempotent and unload stays symmetric."""

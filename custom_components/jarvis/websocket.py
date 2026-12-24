@@ -72,6 +72,10 @@ def async_register(hass: HomeAssistant) -> None:
             pass
         from .health_doctor import register as _jh_hd535   # jh-doctor-535: the Doctor command (administrators only, read-only)
         _jh_hd535(hass)
+        from .camera_enable import register as _jh_ce688   # jh-camenable-688: one camera on or off (administrators only)
+        _jh_ce688(hass)
+        from .floorplan_bg import register as _jh_fb680   # jh-floorbg-680: one floor's background picture (administrators only)
+        _jh_fb680(hass)
         from .memory_tidy import register as _jh_mt534   # jh-memtidy-534: the weekly memory tidy (commands, weekly check)
         _jh_mt534(hass)
         websocket_api.async_register_command(hass, ws_root_cause)
@@ -131,7 +135,8 @@ def async_register(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_import_floorplan)
         websocket_api.async_register_command(hass, ws_segment_floorplan_rooms)
     except Exception as exc:
-        _LOGGER.debug("WS command register note: %s", exc)
+        _LOGGER.warning("JARVIS: a panel WebSocket command could not be registered, the commands after it are missing "
+                        "(jh-safety-652): %s", exc)
 
 
 # ─── Helpers ────────────────────────────────────────────────────────────────
@@ -1715,6 +1720,14 @@ async def ws_get_panel_data(
             except Exception:  # noqa: BLE001
                 pass
             result["goals"] = [g for g in result.get("goals", []) if g.get("owner") == connection.user.id]
+            # jh-nonadmin-646: the doorbell visitor log, the phone notify services, health device overrides and per-person fact counts
+            result["doorbell_training"] = {"stats": {"total": 0}, "recent": []}
+            if isinstance(result.get("knowledge"), dict):
+                result["knowledge"] = {**result["knowledge"], "by_subject": {}}
+            if isinstance(result.get("config"), dict):
+                result["config"]["notify_services_available"] = []
+                result["config"]["notify_service"] = ""
+                result["config"]["biometric_entities"] = {}
             # jh-r23-sleep (step 165, review round 23 #4): asleep / awake from the household signals and the viewer's OWN
             # wearable only; another person's wearable is that person's health data. No reason text. Fails closed: awake.
             _jh_sl23 = await _jh_viewer_sleep(hass, connection.user.id, bedroom_areas, quiet_start, quiet_end)
@@ -3177,6 +3190,7 @@ async def ws_root_cause(
         connection.send_error(msg["id"], "root_cause_failed", str(exc))
 
 
+@websocket_api.require_admin   # jh-admin-645
 @websocket_api.websocket_command({
     vol.Required("type"): "jarvis/compute_camera_coverage",
     vol.Required("camera"): dict,
@@ -3642,6 +3656,7 @@ async def ws_set_enforcement(
         connection.send_error(msg["id"], "enforcement_set_failed", str(exc))
 
 
+@websocket_api.require_admin   # jh-admin-645
 @websocket_api.websocket_command({
     vol.Required("type"): "jarvis/floorplan_sources",
 })
@@ -4993,6 +5008,10 @@ async def ws_energy(
             connection.send_result(msg["id"], res)
         else:
             res = await hass.async_add_executor_job(energy.power_status, None, states)
+            if not _is_admin(connection) and isinstance(res, dict):   # jh-nonadmin-646: the tile's numbers only
+                res = {k: res.get(k) for k in ("watts", "signed_watts", "kw", "exporting", "peak_watts", "over_peak", "agency",
+                                                "configured_agency")}
+                res.update({"running": [], "candidates": [], "advice": [], "meter": "", "configured_meter": ""})
             connection.send_result(msg["id"], res)
     except Exception as exc:
         _LOGGER.exception("ws_energy failed: %s", exc)
@@ -5015,6 +5034,8 @@ async def ws_hazard(
     consume dedup)."""
     try:
         from . import hazard_monitor
+        if msg["action"] == "scan" and _deny_non_admin(connection, msg):   # jh-admin-645: a scan makes outside requests
+            return
         if msg["action"] == "scan":
             res = await hazard_monitor.scan_now(hass)
         else:
@@ -5086,8 +5107,8 @@ async def ws_intrusion(
     try:
         from . import intrusion
         from . import private_snaps as _jh_ps303   # jh-private-snaps-303
-        if msg["action"] in ("dismiss", "acknowledge", "label") \
-                and _deny_non_admin(connection, msg):
+        if msg["action"] in ("dismiss", "acknowledge", "label", "learning") \
+                and _deny_non_admin(connection, msg):   # jh-admin-645: learning shows area names and time patterns
             return
         if msg["action"] == "dismiss":
             res = await intrusion.async_dismiss_intrusion(
@@ -5340,7 +5361,10 @@ async def ws_voices(
     try:
         from . import voice_roster, speaker_id, voice_recognition
         action = msg.get("action", "list")
-        if action in ("enroll", "forget") and _deny_non_admin(connection, msg):
+        if action in ("enroll", "forget", "identify") and _deny_non_admin(connection, msg):   # jh-admin-645
+            return
+        if len(str(msg.get("audio") or "")) > 3000000:   # jh-safety-652: a clip of about 70 seconds at most
+            connection.send_error(msg["id"], "too_large", "the voice clip is too long (about 70 seconds at most)")
             return
 
         if action == "enroll" and msg.get("name") and msg.get("audio"):
@@ -5380,13 +5404,15 @@ async def ws_voices(
 
         entry = _get_entry(hass)
         profiles = await hass.async_add_executor_job(_voice_profiles_summary)
+        if not _is_admin(connection):   # jh-admin-645: no voiceprint names for a login that is no administrator
+            profiles = []
         backend = await hass.async_add_executor_job(speaker_id.backend_available)
         connection.send_result(msg["id"], {
             "profiles": profiles,
             "current": await _jh_voice_current(hass, connection, voice_recognition.current_local_speaker()),   # jh-r22-voices
             "local_enabled": _as_bool(_runtime_opt(hass, entry, "voice_recognition_local", False)),
             "delegate_stt": str(_runtime_opt(hass, entry, "voice_recognition_delegate_stt", "") or ""),
-            "model_path": str(_runtime_opt(hass, entry, "voice_embedding_model_path", "") or ""),
+            "model_path": str(_runtime_opt(hass, entry, "voice_embedding_model_path", "") or "") if _is_admin(connection) else "",   # jh-admin-645
             "backend_available": bool(backend),
         })
     except Exception as exc:
@@ -5449,7 +5475,7 @@ async def ws_mutes(
     try:
         from . import output_gate
         action = msg.get("action", "list")
-        if action in ("mute", "unmute", "clear") and _deny_non_admin(connection, msg):
+        if _deny_non_admin(connection, msg):   # jh-admin-645: the list of muted devices too
             return
         eid = msg.get("entity_id")
         cat = msg.get("category")
@@ -5681,8 +5707,7 @@ async def ws_documents(
     action = msg["action"]
     try:
         from . import documents
-        if action in ("ingest", "upload", "scan_watch", "delete") \
-                and _deny_non_admin(connection, msg):
+        if _deny_non_admin(connection, msg):   # jh-docs-650: the library is for administrators, status and search too
             return
         if action == "status":
             res = await hass.async_add_executor_job(documents.library_status)

@@ -286,19 +286,12 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict:
     # speaker each spoken reply targeted, whether it reached a Cast speaker or
     # fell back to the satellite), so a "no audible reply" issue is diagnosable
     # straight from the download.
-    try:
-        from ..websocket import recent_debug_log
-        diag["recent_log"] = recent_debug_log(150)
-    except Exception as exc:
-        diag["recent_log_error"] = str(exc)
+    # jh-diag-647: no log lines in a file that is shared (they hold what people said); the Logs page shows them to administrators
+    diag["logs_note"] = ("The recent log and conversation lines are not part of this file because they hold what people in the home "
+                         "said. Read them on the Logs page (administrators only).")
 
     # Dedicated conversation/reply-routing log — survives observer/anomaly floods
     # that evict the reply-delivery decisions from the main log above.
-    try:
-        from ..websocket import recent_conversation_log
-        diag["conversation_log"] = recent_conversation_log(80)
-    except Exception as exc:
-        diag["conversation_log_error"] = str(exc)
 
     # Final guarantee: whatever the collectors handed back, the download must be a
     # valid, parseable JSON file. HA serialises this with json.dumps; a non-string

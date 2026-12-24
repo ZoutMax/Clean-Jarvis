@@ -245,7 +245,7 @@ def _emit_household_shadow(entry_data: dict, occupied_areas,
 WORDS_PER_SECOND = 2.6                  # ≈ 156 wpm at normal rate
 TTS_PADDING_S = 0.9
 TTS_MIN_S = 1.5
-TTS_MAX_S = 30.0
+TTS_MAX_S = 120.0   # jh-audio-665: was 30, which restored the volume half way through a long briefing
 
 SPEAK_SCHEMA = vol.Schema(
     {
@@ -273,6 +273,73 @@ PROCESS_INTENT_SCHEMA = vol.Schema(
 # Single shared controller; quiet hours fall back to its defaults (22→7), which
 # match the integration's DEFAULT_OBSERVER_QUIET_START/END.
 _PROSODY = ProsodyController()
+
+
+def _live_setting(hass, key, default):
+    """jh-audio-665: the panel's live value first (runtime_config), then the saved config."""
+    try:
+        for data in (hass.data.get(DOMAIN) or {}).values():
+            rc = data.get("runtime_config") if isinstance(data, dict) else None
+            if isinstance(rc, dict) and rc.get(key) not in (None, ""):
+                return rc[key]
+        from . import jarvis_config
+        return jarvis_config.get(key, default) or default
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _profile(hass, telemetry: dict) -> dict:
+    """jh-audio-665: the vocal profile with the household's own quiet hours (minutes included) on Home Assistant's clock. The prosody controller
+    keeps its own whole-hour window; it is only told an hour that is inside it (quiet now) or outside it (not quiet)."""
+    try:
+        from . import sleep_detection
+        quiet = sleep_detection._in_quiet_hours(str(_live_setting(hass, "observer_quiet_start", "22:00")),
+                                                str(_live_setting(hass, "observer_quiet_end", "07:00")))
+        telemetry = dict(telemetry, hour=_PROSODY.quiet_hours_start if quiet else _PROSODY.quiet_hours_end)
+    except Exception:  # noqa: BLE001
+        pass
+    return _PROSODY.calculate_vocal_profile(telemetry)
+
+
+def _quiet_now(hass) -> bool:
+    """jh-infra-668: the household's quiet hours (Settings, the observer window) on Home Assistant's clock."""
+    try:
+        from . import sleep_detection
+        return sleep_detection._in_quiet_hours(str(_live_setting(hass, "observer_quiet_start", "22:00")),
+                                               str(_live_setting(hass, "observer_quiet_end", "07:00")))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_SPEAKER_LOCKS: dict = {}
+
+
+class _speaker_locks:
+    """jh-audio-665: one lock per speaker around duck, speak and restore, so overlapping announcements do not read each other's lowered volume
+    as the original. Taken in a fixed order. A critical alert waits at most 15 seconds, then goes ahead."""
+
+    def __init__(self, targets, critical=False):
+        self._locks = [_SPEAKER_LOCKS.setdefault(t, asyncio.Lock()) for t in sorted(set(targets or []))]
+        self._critical = bool(critical)
+        self._held = []
+
+    async def __aenter__(self):
+        for lock in self._locks:
+            if self._critical:
+                try:
+                    await asyncio.wait_for(lock.acquire(), 15)
+                except asyncio.TimeoutError:
+                    continue
+            else:
+                await lock.acquire()
+            self._held.append(lock)
+        return self
+
+    async def __aexit__(self, *exc):
+        for lock in reversed(self._held):
+            lock.release()
+        self._held = []
+        return False
 
 
 def _as_float(value: object) -> float | None:
@@ -507,9 +574,9 @@ def _resolve_broadcast_speakers(hass: HomeAssistant) -> list[str]:
     for data in hass.data.get(DOMAIN, {}).values():
         if isinstance(data, dict):
             rc = data.get("runtime_config", {})
-            speakers = rc.get("announcement_speakers") if isinstance(rc, dict) else None
+            speakers = audio_routing._parse_speakers(rc.get("announcement_speakers")) if isinstance(rc, dict) else None   # jh-audio-665: a JSON string
             if speakers:
-                valid = [s for s in speakers if hass.states.get(s)]
+                valid = [s for s in speakers if audio_routing._speaker_usable(hass, s)]
                 if valid:
                     return valid
     group = ""
@@ -535,14 +602,14 @@ def _resolve_targets(hass: HomeAssistant, area_id: str) -> tuple[list[str], str]
     """
     area_speakers = [
         s for s in audio_routing.speakers_in_area(hass, area_id)
-        if not s.startswith("assist_satellite.")
+        if not s.startswith("assist_satellite.") and audio_routing._speaker_usable(hass, s)   # jh-audio-665: a dead speaker is not a target
     ]
     if area_speakers:
         return area_speakers, "area"
 
     broadcast = [
         s for s in _resolve_broadcast_speakers(hass)
-        if not s.startswith("assist_satellite.")
+        if not s.startswith("assist_satellite.") and audio_routing._speaker_usable(hass, s)
     ]
     if broadcast:
         return broadcast, "broadcast"
@@ -756,11 +823,25 @@ async def _speak_tts(
             "tts", "speak", {**payload, "options": options}, blocking=True
         )
     except (vol.Invalid, HomeAssistantError):
+        # jh-audio-665: an engine that does not know "rate" keeps the configured voice; only rate goes, then (last resort) every option
+        voice_only = {k: v for k, v in options.items() if k != "rate"}
+        if voice_only and voice_only != options:
+            try:
+                await hass.services.async_call("tts", "speak", {**payload, "options": voice_only}, blocking=True)
+                return
+            except (vol.Invalid, HomeAssistantError):
+                pass
         _LOGGER.debug("TTS rejected options; retrying without them")
         await hass.services.async_call("tts", "speak", payload, blocking=True)
 
 
 async def _announce(hass: HomeAssistant, message: str, area_id: str, critical: bool) -> None:
+    """jh-audio-665: one announcement at a time per speaker (see _speaker_locks), then the original steps below."""
+    async with _speaker_locks(_resolve_targets(hass, area_id)[0], critical):
+        await _announce_locked(hass, message, area_id, critical)
+
+
+async def _announce_locked(hass: HomeAssistant, message: str, area_id: str, critical: bool) -> None:
     """Shape, duck, speak, and restore — best-effort, always restoring volumes.
 
     Targets are resolved through audio_routing (speakers in the area, with a
@@ -792,7 +873,7 @@ async def _announce(hass: HomeAssistant, message: str, area_id: str, critical: b
             return
 
     telemetry = _build_telemetry(hass, area_id, targets, critical)
-    profile = _PROSODY.calculate_vocal_profile(telemetry)
+    profile = _profile(hass, telemetry)   # jh-audio-665
     announce_volume = float(profile["volume"])
 
     # Proximity dampening: when high-resolution mmWave distance arrays show the
@@ -1143,6 +1224,8 @@ async def async_setup_proactive_audio(hass: HomeAssistant, entry: ConfigEntry) -
                     cooldown_s=INFRA_ALERT_REPEAT_COOLDOWN.total_seconds(),
                 )
 
+                if announce and _quiet_now(hass):   # jh-infra-668: no safety alarm here: it waits for the end of quiet hours (not marked as said)
+                    announce = False
                 if announce:
                     # Recall prior occurrences (file I/O off the loop) and fold
                     # them into the spoken warning.

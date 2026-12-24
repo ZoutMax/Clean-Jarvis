@@ -73,6 +73,13 @@ class LockoutBook:
             names |= {str(n).casefold() for n in self.data["good_users"].get(ip, []) if n}
         return names
 
+    def good_names_at(self, ip: str) -> set[str]:
+        """Usernames (case folded) that really logged in at ip during GOOD_FOR. A name that was only typed in a failed login is
+        never in here (step 653): anybody on the home network can type an administrator's name."""
+        if not self.is_good(ip):
+            return set()
+        return {str(n).casefold() for n in self.data["good_users"].get(ip, []) if n}
+
     def note_failure(self, ip: str, username: str | None, real: bool) -> None:
         """A failed login from the login page. username as typed (None when the form had none)."""
         row = self._row(ip)

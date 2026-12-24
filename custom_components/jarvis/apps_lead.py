@@ -349,7 +349,7 @@ def tuya_reports(hass, dev_reg) -> list:
 async def tuya_cloud_reports(hass, dev_reg) -> list:
     """The older Tuya cloud-project login (access id + secret): names and the room per device from the Tuya OpenAPI
     (step 176's reader)."""
-    from .integration_sync import TUYA_ENDPOINT_MAP, _tuya_get_token, _tuya_request
+    from .integration_sync import TUYA_ENDPOINT_MAP, _tuya_get_token, _tuya_list_devices
     reports = []
     tuya_ids, local_ids = _by_identifier(dev_reg, "tuya"), _by_identifier(dev_reg, "tuya_local")
     for entry in hass.config_entries.async_entries("tuya"):
@@ -366,16 +366,12 @@ async def tuya_cloud_reports(hass, dev_reg) -> list:
                 token = await _tuya_get_token(session, base, access_id, secret)
                 if not token:
                     continue
-                result = await _tuya_request(session, "GET", base, "/v2.0/cloud/thing/device?page_size=100",
-                                             access_id, secret, token=token)
+                raw, failed, complete = await _tuya_list_devices(session, base, access_id, secret, token)   # step 654: all pages
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("JARVIS apps lead: Tuya cloud not read: %s", type(exc).__name__)
             continue
-        if not result.get("success"):
+        if failed is not None:
             continue
-        raw = result.get("result") or []
-        if isinstance(raw, dict):
-            raw = raw.get("list") or raw.get("devices") or []
         items = []
         for info in raw:
             tid = str(info.get("id") or info.get("device_id") or "").strip()
@@ -384,7 +380,7 @@ async def tuya_cloud_reports(hass, dev_reg) -> list:
             for d in tuya_ids.get(tid, []) + local_ids.get(tid, []):
                 items.append({"device_id": d.id, "name": name, "room": room, "room_create": True})
         reports.append({"source": "Tuya / Smart Life", "entry_id": entry.entry_id, "rooms": True,
-                        "complete": len(raw) < 100,   # one page: a full page may hide more, so no removals then
+                        "complete": complete,   # step 654: false when the pages stopped early (an error, the page limit): no removals then
                         "owned": _owned(tuya_ids, entry.entry_id), "items": items})
     return reports
 

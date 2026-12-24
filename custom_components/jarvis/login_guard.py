@@ -22,8 +22,8 @@ administrators, on top of Home Assistant's own IP ban (http: ip_ban_enabled, on 
 Fail safe (strict):
   * Never locked: loopback, Home Assistant's trusted proxies (a tunnel would lock everybody out at once) and the Supervisor.
   * Never lock out the last administrator from the home network: a home-network address is only locked while at least one
-    active administrator with a password login was NOT seen at that address (not tried there, no good login from there in the
-    last 30 days). An administrator cannot lock such an address by hand either. When the administrators cannot be read, a
+    active administrator with a password login did NOT log in well from that address in the last 30 days (step 653: a name
+    that was only tried there does not count, anybody can type an administrator's name). An administrator cannot lock such an address by hand either. When the administrators cannot be read, a
     home-network address is not locked.
   * Fail open for the home network, closed for the rest: when JARVIS's own lockout fails while locking, a home-network address
     is not banned at all and any other address gets Home Assistant's own (permanent) ban, exactly as without JARVIS.
@@ -385,13 +385,14 @@ class Guard:
 
     async def last_admin_here(self, ip: str) -> bool:
         """True when locking this home-network address could leave no administrator who can log in to undo it: no active
-        administrator with a password login is left that was NOT seen at this address. Unreadable: True (fail open)."""
+        administrator with a password login is left that has NOT logged in well from this address (step 653: a name that was only tried
+        there does not count, so a guest typing an administrator's name is still locked). Unreadable: True (fail open)."""
         try:
             admins = await self.admin_usernames()
         except Exception:  # noqa: BLE001
             _LOGGER.warning("JARVIS login protection: administrators unreadable, a home-network address is not locked")
             return True
-        return not (admins - self.book.names_at(ip))
+        return not (admins - self.book.good_names_at(ip))   # step 653: only names of a login that worked, not names merely tried
 
     def protected(self, ip) -> bool:
         """Loopback, the trusted proxies (a tunnel) and the Supervisor are never locked: that would lock everybody out."""

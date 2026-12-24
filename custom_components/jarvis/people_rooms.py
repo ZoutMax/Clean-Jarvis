@@ -416,6 +416,16 @@ def configs(nr_label="Not resident") -> list:
     return [started_config(), rooms_config(nr_label), face_config(nr_label), action_config(), camera_stuck_config(), heal_config()]
 
 
+def _may_clear(eid, st) -> bool:
+    """Step 645: only a motion, occupancy or presence sensor may be set back to off; a camera's person sensor that has no device class
+    counts when its id or name says person / people / human (what the stuck-sensor rule looks for)."""
+    cls = (getattr(st, "attributes", None) or {}).get("device_class")
+    if cls in ("motion", "occupancy", "presence"):
+        return True
+    name = ("%s %s" % (eid, (getattr(st, "attributes", None) or {}).get("friendly_name") or "")).lower()
+    return not cls and any(w in name for w in ("person", "people", "human"))
+
+
 def clear_stuck(hass, entity_ids, context=None) -> list:
     """Step 420: write 'off' for each binary_sensor in entity_ids that is 'on' now (its attributes kept, plus cleared_stuck: true).
     The integration overwrites it at its next real update. Returns the entity ids that were cleared."""
@@ -426,6 +436,9 @@ def clear_stuck(hass, entity_ids, context=None) -> list:
             continue
         st = hass.states.get(eid)
         if st is None or st.state != "on":
+            continue
+        if not _may_clear(eid, st):   # step 645: never a smoke, leak, door or alarm sensor
+            _LOGGER.info("JARVIS: %s is no motion / occupancy / presence sensor: not cleared", eid)
             continue
         attrs = dict(st.attributes)
         attrs["cleared_stuck"] = True
@@ -493,11 +506,13 @@ def _register_service(hass) -> None:
     import voluptuous as vol
     if not hass.services.has_service("jarvis", "clear_stuck_sensor"):
         async def handler(call):
+            await ka.check_admin(hass, call)   # step 645: administrators and automations (no login) only
             clear_stuck(hass, call.data.get("entity_id"), call.context)
 
         hass.services.async_register("jarvis", "clear_stuck_sensor", handler, schema=vol.Schema({}, extra=vol.ALLOW_EXTRA))
     if not hass.services.has_service("jarvis", "zha_reconfigure"):   # step 470
         async def heal_handler(call):
+            await ka.check_admin(hass, call)   # step 645
             for key in ("entity_id", "device_id"):
                 v = call.data.get(key)
                 for one in ([v] if isinstance(v, str) else list(v or [])):

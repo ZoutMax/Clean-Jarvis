@@ -155,7 +155,7 @@
           "extra_llm_apis": "Extra Home Assistant LLM-API:er (t.ex. MCP Client, HACS-verktygsintegrationer)",
           "web_research_llm_fallback": "Låt webbsökning eskalera till LLM:ens egen websökning när standardbackenden inte hittar något",
           "jh_strict_actions": "Check that actions really ran (recommended)",
-          "jh_mail_block": "Block actions after reading an email (recommended)",
+          "jh_mail_block": "Block actions after reading an email, web page, calendar, document or camera (recommended)",
           "jh_facts_only_briefings": "Scheduled briefings use real facts only, no AI text (recommended)",
           "camera_watch_default": "Camera Watch opens on this camera"
         }

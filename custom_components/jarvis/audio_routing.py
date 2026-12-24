@@ -751,6 +751,23 @@ def observer_speak_target(
 
 # ─── Routing: broadcast (briefing / sentinel / doorbell) ─────────────────────
 
+def _parse_speakers(value) -> list:
+    """jh-audio-665: the saved announcement_speakers as a list. The panel saves a JSON string; a list, a comma list and nothing are accepted."""
+    if isinstance(value, str):
+        try:
+            import json as _json
+            value = _json.loads(value)
+        except Exception:
+            value = [s.strip() for s in value.split(",") if s.strip()]
+    return [str(s) for s in value if s] if isinstance(value, (list, tuple)) else []
+
+
+def _speaker_usable(hass, entity_id) -> bool:
+    """jh-audio-665: the speaker exists and is not unavailable / unknown (a dead speaker cannot take an announcement)."""
+    st = hass.states.get(entity_id)
+    return st is not None and str(st.state) not in ("unavailable", "unknown")
+
+
 def broadcast_target(
     hass: HomeAssistant,
     *,
@@ -781,7 +798,7 @@ def broadcast_target(
         except Exception:
             spk = [s.strip() for s in spk.split(",") if s.strip()]
     if isinstance(spk, (list, tuple)):
-        valid = [s for s in spk if s and hass.states.get(s) is not None]
+        valid = [s for s in spk if s and _speaker_usable(hass, s)]   # jh-audio-665
         if valid:
             return valid
 
@@ -820,9 +837,9 @@ def announcement_targets(hass: HomeAssistant) -> tuple[list[str], Optional[str]]
     # Panel-live announcement_speakers (written by the panel for no-reload changes).
     for data in hass.data.get(DOMAIN, {}).values():
         rc = data.get("runtime_config", {}) if isinstance(data, dict) else {}
-        spk = rc.get("announcement_speakers") if isinstance(rc, dict) else None
+        spk = _parse_speakers(rc.get("announcement_speakers")) if isinstance(rc, dict) else []   # jh-audio-665: a JSON string
         if spk:
-            valid = [s for s in spk if hass.states.get(s)]
+            valid = [s for s in spk if _speaker_usable(hass, s)]
             if valid:
                 speakers = valid
                 break

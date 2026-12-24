@@ -368,6 +368,35 @@ async def evaluate(hass, groq_client, honorific, tts_entity, speakers,
                                       speakers, entity_id, det, source)
 
 
+def _place(hass, entity_id: str) -> str:
+    """jh-package-664: where the package is, in the camera's own words: its friendly name without a trailing camera / cam."""
+    try:
+        st = hass.states.get(entity_id)
+        name = str((st.attributes.get("friendly_name") if st is not None else "") or "").strip()
+        name = re.sub(r"[\s_-]+(camera|cam)$", "", name, flags=re.I).strip()
+        if name:
+            return name
+    except Exception:  # noqa: BLE001
+        pass
+    return "the front door"
+
+
+async def _push_removed(hass, text: str) -> None:
+    """jh-package-664: the removal alert to the phones through the private notify path (the briefing's route); the configured service when
+    that path hands it back."""
+    try:
+        svc = str(_runtime(hass, "notify_service", "") or "").strip()
+        if not svc or "." not in svc:
+            return
+        payload = {"title": "JARVIS", "message": text}
+        from . import jh_notify
+        if not await jh_notify.send_private(hass, svc, payload, category="alert", tag="package_removed"):
+            domain, service = svc.split(".", 1)
+            await hass.services.async_call(domain, service, payload, blocking=False)
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("JARVIS package push failed: %s", exc)
+
+
 async def _evaluate_locked(hass, groq_client, honorific, tts_entity, speakers,
                            entity_id: str, det: dict, source: str) -> bool:
     from .tts_helper import async_announce
@@ -397,32 +426,44 @@ async def _evaluate_locked(hass, groq_client, honorific, tts_entity, speakers,
         prev_present = legacy_present
     quiet = _in_quiet_hours(hass)
     can_speak = _announcements_on(hass) and not quiet
-    loc = "the front door"
+    loc = _place(hass, entity_id)   # jh-package-664: the camera's own name
     spoke = False
+    untold = False   # jh-package-664: a delivery seen in quiet hours, to be told afterwards
+
+    def _delivered_msg(n):
+        return (f"{honorific}, {n} packages have been delivered to {loc}."
+                if n and n > 1 else
+                f"{honorific}, a package has been delivered to {loc}.")
 
     # Package arrival
     if det.get("package") and not prev_present:
         n = det.get("count", 1)
-        msg = (f"{honorific}, {n} packages have been delivered to {loc}."
-               if n and n > 1 else
-               f"{honorific}, a package has been delivered to {loc}.")
+        msg = _delivered_msg(n)
         _log(hass, entity_id, "delivered", det, source)
         await _mirror_delivery(hass, entity_id, "delivered", n)
         if can_speak and _announce_gate(entity_id, "package"):
             await async_announce(hass, msg, tts_entity, speakers, context="package")
             spoke = True
+        else:
+            untold = bool(quiet) and _announcements_on(hass)
     # Package removed
     elif prev_present and not det.get("package"):
         away = not _anyone_home(hass)
         _log(hass, entity_id, "removed", det, source)
         await _mirror_delivery(hass, entity_id, "removed", 0)
-        if away and can_speak and _announce_gate(entity_id, "removed"):
-            await async_announce(
-                hass,
-                f"{honorific}, a package was just removed from {loc} while no one is home.",
-                tts_entity, speakers, context="package",
-            )
+        if away and _announce_gate(entity_id, "removed"):
+            text = f"{honorific}, a package was just removed from {loc} while no one is home."
+            await _push_removed(hass, text)
+            if can_speak:
+                await async_announce(hass, text, tts_entity, speakers, context="package")
+                spoke = True
+    # A delivery that came in quiet hours: told at the first look after them
+    elif prev_present and det.get("package") and prev.get("untold"):
+        if can_speak and _announce_gate(entity_id, "package"):
+            await async_announce(hass, _delivered_msg(det.get("count", 1)), tts_entity, speakers, context="package")
             spoke = True
+        elif quiet:
+            untold = True
 
     # Mail arrival
     if det.get("mail") and not prev.get("mail"):
@@ -440,6 +481,7 @@ async def _evaluate_locked(hass, groq_client, honorific, tts_entity, speakers,
         "count": int(det.get("count", 0) or 0),
         "since": datetime.now(timezone.utc).replace(tzinfo=None),
         "desc": det.get("description", ""),
+        "untold": bool(untold and det.get("package")),
     }
     return spoke
 

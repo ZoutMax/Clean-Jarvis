@@ -51,14 +51,24 @@ APP_DOMAINS = frozenset({"tuya", "tapo_control"})
 # Tuya OpenAPI helpers
 # ---------------------------------------------------------------------------
 
-def _tuya_sign(access_id: str, access_secret: str, t: int, nonce: str, str_to_sign: str) -> str:
-    """HMAC-SHA256 signature per Tuya OpenAPI spec."""
-    message = access_id + str(t) + nonce + str_to_sign
+def _tuya_sign(access_id: str, access_secret: str, t: int, nonce: str, str_to_sign: str, token: str = "") -> str:
+    """HMAC-SHA256 signature per Tuya OpenAPI spec (step 654): the token request is signed over client_id + t + nonce +
+    stringToSign, every other request over client_id + access_token + t + nonce + stringToSign. Upper-case hex."""
+    message = access_id + (token or "") + str(t) + nonce + str_to_sign
     return hmac.new(
         access_secret.encode("utf-8"),
         message.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest().upper()
+
+
+def _tuya_url_to_sign(path: str) -> str:
+    """Step 654: the URL part of stringToSign is the path WITH its query, the parameters sorted by key
+    (path?key1=value1&key2=value2; no "?" without parameters)."""
+    from urllib.parse import parse_qsl
+    base, _, query = path.partition("?")
+    pairs = sorted(parse_qsl(query, keep_blank_values=True), key=lambda kv: kv[0])
+    return base + ("?" + "&".join("%s=%s" % kv for kv in pairs) if pairs else "")
 
 
 async def _tuya_request(session, method: str, base_url: str, path: str,
@@ -67,9 +77,8 @@ async def _tuya_request(session, method: str, base_url: str, path: str,
     t = int(time.time() * 1000)
     nonce = hashlib.md5(str(t).encode()).hexdigest()[:8]
     content_hash = hashlib.sha256(b"").hexdigest()
-    path_no_query = path.split("?")[0]
-    str_to_sign = f"{method}\n{content_hash}\n\n{path_no_query}"
-    sign = _tuya_sign(access_id, access_secret, t, nonce, str_to_sign)
+    str_to_sign = f"{method}\n{content_hash}\n\n{_tuya_url_to_sign(path)}"
+    sign = _tuya_sign(access_id, access_secret, t, nonce, str_to_sign, token or "")
     headers: dict[str, str] = {
         "client_id": access_id,
         "t": str(t),
@@ -94,6 +103,36 @@ async def _tuya_get_token(session, base_url: str, access_id: str, access_secret:
         return result["result"]["access_token"]
     _LOGGER.debug("JARVIS integration_sync: Tuya token request failed: %s", result.get("msg"))
     return None
+
+
+TUYA_PAGE = 20      # step 654: page_size of /v2.0/cloud/thing/device (Tuya's documented maximum)
+TUYA_PAGES = 50     # step 654: most pages read in one run (1000 devices)
+
+
+async def _tuya_list_devices(session, base_url: str, access_id: str, access_secret: str, token: str):
+    """Step 654: every device of the Tuya project, page after page (page_size, then last_id = the last device id of the page).
+    Returns (devices, failed_msg, complete): failed_msg is the Tuya message of the first page when it failed (None otherwise);
+    complete is False when the pages stopped for any other reason than the last, short page (an error later on, the page limit)."""
+    devices, seen, last_id = [], set(), ""
+    for _ in range(TUYA_PAGES):
+        query = "page_size=%d" % TUYA_PAGE + ("&last_id=%s" % last_id if last_id else "")
+        res = await _tuya_request(session, "GET", base_url, "/v2.0/cloud/thing/device?" + query,
+                                  access_id, access_secret, token=token)
+        if not res.get("success"):
+            return devices, (None if devices else str(res.get("msg") or "unknown")), False
+        raw = res.get("result") or []
+        if isinstance(raw, dict):
+            raw = raw.get("list") or raw.get("devices") or []
+        new = [d for d in raw if isinstance(d, dict) and str(d.get("id") or d.get("device_id") or "") not in seen]
+        for d in new:
+            seen.add(str(d.get("id") or d.get("device_id") or ""))
+        devices += new
+        if len(raw) < TUYA_PAGE or not new:
+            return devices, None, True
+        last_id = str(new[-1].get("id") or new[-1].get("device_id") or "")
+        if not last_id:
+            return devices, None, False
+    return devices, None, False
 
 
 # ---------------------------------------------------------------------------
@@ -208,21 +247,10 @@ async def _sync_tuya(hass, entry, dev_reg, area_reg, summary: dict) -> None:
             if not token:
                 return
 
-            result = await _tuya_request(
-                session, "GET", base_url,
-                "/v2.0/cloud/thing/device?page_size=100",
-                access_id, access_secret, token=token,
-            )
-            if not result.get("success"):
-                _LOGGER.debug("JARVIS integration_sync: Tuya device list failed: %s",
-                              result.get("msg", "unknown"))
+            devices_raw, failed, _complete = await _tuya_list_devices(session, base_url, access_id, access_secret, token)
+            if failed is not None:
+                _LOGGER.debug("JARVIS integration_sync: Tuya device list failed: %s", failed)
                 return
-
-            devices_raw = result.get("result") or []
-            if isinstance(devices_raw, dict):
-                devices_raw = (devices_raw.get("list")
-                               or devices_raw.get("devices")
-                               or [])
 
             for dev_info in devices_raw:
                 _apply_tuya_device(dev_info, dev_reg, area_reg, summary)

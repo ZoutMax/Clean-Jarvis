@@ -64,27 +64,10 @@ class InfrastructureTriage:
     """Evaluate core infrastructure entities and produce a spoken verdict."""
 
     #: Percentage utilisation probes.
-    THRESHOLD_CHECKS: tuple[_ThresholdCheck, ...] = (
-        _ThresholdCheck(
-            "sensor.server_root_storage_usage", "root storage",
-            warn_above=90.0, critical_above=96.0,
-        ),
-        _ThresholdCheck(
-            "sensor.server_ram_usage", "system memory",
-            warn_above=92.0, critical_above=92.0,
-        ),
-    )
+    THRESHOLD_CHECKS: tuple[_ThresholdCheck, ...] = ()   # jh-infra-668: none built in (no entity ids of one particular house)
 
     #: Connectivity / liveness probes (a binary_sensor in ``bad_state`` is a fault).
-    BINARY_CHECKS: tuple[_BinaryCheck, ...] = (
-        _BinaryCheck(
-            "binary_sensor.core_switch_status", "the core network switch", "off",
-        ),
-        _BinaryCheck(
-            "binary_sensor.basement_freeze_sensor_connectivity",
-            "the basement freeze sensor", "off",
-        ),
-    )
+    BINARY_CHECKS: tuple[_BinaryCheck, ...] = ()   # jh-infra-668: none built in
 
     #: Root-cause diagnostic tree for the core switch — when it drops offline,
     #: its upstream power monitor distinguishes a power loss from a link fault.
