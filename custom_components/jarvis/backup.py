@@ -24,14 +24,29 @@ _STATE_PATHS = [
 _BACKUP_SUBDIR = "jarvis_backups"
 
 
-# jh-backup-693: databases in WAL mode keep their -wal / -shm files while Home Assistant copies the config folder
+# jh-backup-693: JARVIS's databases keep their helper files while Home Assistant copies the config folder
+_JH_WAL_TRIES = 6
 _JH_HOLD_MAX_S = 3600
 _jh_held: list = []
 _jh_timer: list = []
 
 
+def _jh_to_wal(conn) -> bool:
+    """Move a database to WAL mode. It needs a moment without other users, so it is tried a few times."""
+    import sqlite3
+    for n in range(_JH_WAL_TRIES):
+        if n:
+            time.sleep(0.3)
+        try:
+            if str(conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]).lower() == "wal":
+                return True
+        except sqlite3.OperationalError:   # in use right now
+            continue
+    return False
+
+
 def _jh_hold(config_dir: str) -> int:
-    """Open one idle connection to every JARVIS database that is in WAL mode. Returns how many are held."""
+    """Open one idle connection to every JARVIS database, so its -wal file stays. Returns how many are held."""
     import pathlib
     import sqlite3
     _jh_release()
@@ -42,10 +57,13 @@ def _jh_hold(config_dir: str) -> int:
         try:
             with open(path, "rb") as fh:
                 head = fh.read(20)
-            if not head.startswith(b"SQLite format 3") or head[18:20] != b"\x02\x02":   # 2 = WAL
+            if not head.startswith(b"SQLite format 3"):
                 continue
             conn = sqlite3.connect(pathlib.Path(path).absolute().as_uri() + "?mode=rw", uri=True, timeout=5,
                                    check_same_thread=False, isolation_level=None)
+            if head[18:20] != b"\x02\x02" and not _jh_to_wal(conn):   # 2 = WAL; the old mode has a -journal that comes and goes
+                conn.close()
+                continue
             conn.execute("SELECT count(*) FROM sqlite_master").fetchone()   # opens the -wal; no lock stays
             _jh_held.append(conn)
         except (OSError, ValueError, sqlite3.Error):
@@ -86,11 +104,19 @@ def create_backup(config_dir: str) -> str:
     os.makedirs(bdir, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     path = os.path.join(bdir, f"jarvis-state-{stamp}.tar.gz")
-    with tarfile.open(path, "w:gz") as tar:
-        for rel in _STATE_PATHS:
-            full = os.path.join(config_dir, rel)
-            if os.path.exists(full):
-                tar.add(full, arcname=rel)
+    own = not _jh_held   # a Home Assistant backup that runs now already holds them
+    if own:
+        _jh_hold(config_dir)
+    try:
+        with tarfile.open(path, "w:gz") as tar:
+            for rel in _STATE_PATHS:
+                full = os.path.join(config_dir, rel)
+                if os.path.exists(full):
+                    # a -shm is scratch memory that SQLite makes again
+                    tar.add(full, arcname=rel, filter=lambda i: None if i.name.endswith("-shm") else i)
+    finally:
+        if own:
+            _jh_release()
     return path
 
 

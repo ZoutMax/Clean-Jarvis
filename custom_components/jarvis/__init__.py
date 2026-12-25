@@ -320,7 +320,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return _JH_EVENTS_KEEP_DEFAULT
 
     async def _jh_purge_events(_now=None):
-        if hass.data.get("jarvis_jh_events_purging"):
+        from . import backup as _jh_b256
+        if hass.data.get("jarvis_jh_events_purging") or _jh_b256._jh_held:   # a backup reads the file now: the next round does it
             return
         hass.data["jarvis_jh_events_purging"] = True
         try:
