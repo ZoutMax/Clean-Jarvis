@@ -167,10 +167,11 @@ def _snapshot(hass):
         if "tuya" in ids or "tuya_local" in ids:
             devs.append({"id": d.id, "name": d.name_by_user or d.name or d.id, "area_id": d.area_id,
                          "tuya_id": ids.get("tuya"), "local_id": ids.get("tuya_local")})
+    dev_ids = {d["id"] for d in devs}
     ents = [{"entity_id": e.entity_id, "device_id": e.device_id, "labels": list(e.labels or ()), "area_id": e.area_id,
              "disabled_by": e.disabled_by, "device_class": e.device_class, "original_device_class": e.original_device_class,
              "entity_category": getattr(e, "entity_category", None)}
-            for e in ent_reg.entities.values() if e.device_id in {d["id"] for d in devs}]
+            for e in ent_reg.entities.values() if e.device_id in dev_ids]
     areas = [{"area_id": a.id, "name": a.name, "aliases": sorted(a.aliases or ())} for a in ar.async_get(hass).async_list_areas()]
     labels = [{"label_id": l.label_id, "name": l.name} for l in lr.async_get(hass).async_list_labels()]
     return devs, ents, areas, labels

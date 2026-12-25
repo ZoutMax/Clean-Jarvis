@@ -460,12 +460,11 @@ def _entry_hosts(hass: HomeAssistant, entry_id) -> tuple:
                 if m:
                     host = m.group(1).strip("[]").lower()
                     tail0 = [x for x in (m.group(2) or "").split("/") if x]
-                    if tail0 and text.lower().startswith(("rtsp", "rtmp", "http")) and host not in ("",):
+                    if tail0 and host and text.lower().startswith(("rtsp", "rtmp", "http")):
                         refs.add((host, tail0[-1].lower()))
                     if host in _LOCAL_HOSTS:
-                        tail = [x for x in (m.group(2) or "").split("/") if x]
-                        if tail:
-                            relays.add(tail[-1].lower())
+                        if tail0:
+                            relays.add(tail0[-1].lower())
                     else:
                         hosts.add(host)
             elif key in _HOST_KEYS and text.lower() not in _LOCAL_HOSTS:
@@ -518,7 +517,6 @@ def stream_hosts(streams: dict, name: str, depth: int = 0, seen=None) -> set:
 async def _fetch_streams(hass: HomeAssistant, servers) -> dict:
     """{relay host: its /api/streams answer} for the go2rtc relays the cameras' stream addresses point to (cached a minute; a relay
     that does not answer is {})."""
-    import time
     cache = hass.data.setdefault("jh_pad_streams", {})
     now, out = time.monotonic(), {}
     for host in sorted(h for h in servers if h and ":" not in h):

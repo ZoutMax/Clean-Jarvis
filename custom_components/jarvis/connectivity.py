@@ -40,6 +40,7 @@ class _BreakerState:
     consecutive_failures: int = 0
     opened_at: float = 0.0
     half_open_probes: int = 0
+    probe_at: float = 0.0   # jh-halfopen-702: when the half-open probe was handed out
     last_success: float = 0.0
     last_failure: float = 0.0
     total_failures: int = 0
@@ -125,8 +126,11 @@ def allow_request() -> bool:
                 return False
 
         # HALF_OPEN (either just transitioned or already there)
+        if _BREAKER.half_open_probes >= _HALF_OPEN_MAX_PROBES and (now - _BREAKER.probe_at) >= _OPEN_COOLDOWN:
+            _BREAKER.half_open_probes = 0   # jh-halfopen-702: the probe never reported back (cancelled): hand out a new one
         if _BREAKER.half_open_probes < _HALF_OPEN_MAX_PROBES:
             _BREAKER.half_open_probes += 1
+            _BREAKER.probe_at = now
             return True
         return False
 

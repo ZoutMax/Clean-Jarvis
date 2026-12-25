@@ -129,10 +129,10 @@ def sleep_signal(hass, only=None) -> Optional[bool]:
             val = str(ent.get("value", "")).strip().lower()
             if val in _UNKNOWN:
                 continue
+            if val in ("awake", "off", "not_asleep", "out_of_bed"):   # jh-sleep-awake-701: first, "not_asleep" holds "asleep"
+                return False
             if any(a in val for a in _ASLEEP_VALUES):
                 return True
-            if val in ("awake", "off", "not_asleep", "out_of_bed"):
-                return False
     return None
 
 

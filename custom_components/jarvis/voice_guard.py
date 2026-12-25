@@ -98,6 +98,10 @@ def classify(hass, text, open_question: bool = False):
         return "ignore"
     if all(t in SAFE for t in toks):
         return None
+    # a transcript that starts in another script (Thai, Chinese, Japanese, ...) is not judged: the word splitting and the length rules
+    # below are made for Latin text and would drop a plain "no" or "turn on the light" as noise
+    if not _LATIN.match(first):
+        return None
     # one word said again and again, with no real word beside it
     if n >= 3 and len(set(toks)) / n <= 0.5 and not any(t in verbs or t in SAFE for t in toks):
         return "ignore"

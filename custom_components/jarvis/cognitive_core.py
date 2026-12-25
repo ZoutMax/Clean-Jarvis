@@ -2593,8 +2593,8 @@ class ProactiveManager:
                 continue  # already lit
 
             key = f"dark:{area_id}"
-            if self._on_cooldown(key):
-                return None
+            if self._on_cooldown(key):   # jh-cooldown-701: try the next room
+                continue
             # Cooldown is marked by the tick only when this offer is actually
             # delivered (see _tick), so deferred offers re-surface naturally.
 
@@ -2642,8 +2642,8 @@ class ProactiveManager:
                 continue
 
             key = f"stale:{s.entity_id}"
-            if self._on_cooldown(key):
-                return None
+            if self._on_cooldown(key):   # jh-cooldown-701: try the next light
+                continue
 
             honorific = self.config.get("honorific", "sir")
             name = s.attributes.get("friendly_name", s.entity_id)
@@ -2674,8 +2674,8 @@ class ProactiveManager:
                 continue
 
             key = f"hvac:{s.entity_id}"
-            if self._on_cooldown(key):
-                return None
+            if self._on_cooldown(key):   # jh-cooldown-701: try the next one
+                continue
 
             honorific = self.config.get("honorific", "sir")
             name = s.attributes.get("friendly_name", s.entity_id)
@@ -5556,7 +5556,7 @@ async def backfill_from_history(hass: HomeAssistant, days: int = 30) -> dict:
         return out
 
     _meta = ("automation", "script", "scene", "input_boolean", "input_number")
-    _noisy = ("sensor", "binary_sensor", "weather", "sun", "update", "device_tracker")
+    _noisy = ("sensor", "binary_sensor", "weather", "sun", "update", "device_tracker", "event")   # jh-backfill-event-701: as live logging
     dc_by: dict = {}
     relevant: list = []
     try:

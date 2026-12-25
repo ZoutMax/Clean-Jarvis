@@ -478,8 +478,8 @@ _JH_COUNTRIES = {
     "UA": "Ukraine", "US": "the United States", "VN": "Vietnam", "ZA": "South Africa",
     "RU": "Russia", "BY": "Belarus", "KZ": "Kazakhstan", "GE": "Georgia", "AM": "Armenia", "AZ": "Azerbaijan", "MD": "Moldova",
     "IR": "Iran", "IQ": "Iraq", "JO": "Jordan", "LB": "Lebanon", "SY": "Syria", "KW": "Kuwait", "QA": "Qatar", "BH": "Bahrain",
-    "OM": "Oman", "YE": "Yemen", "MA": "Morocco", "DZ": "Algeria", "TN": "Tunisia", "LY": "Libya", "SD": "Sudan",
-    "PK": "Pakistan", "BD": "Bangladesh", "NP": "Nepal", "MM": "Myanmar", "MN": "Mongolia", "BT": "Bhutan", "ET": "Ethiopia",
+    "OM": "Oman", "YE": "Yemen", "DZ": "Algeria", "TN": "Tunisia", "LY": "Libya", "SD": "Sudan",
+    "PK": "Pakistan", "BD": "Bangladesh", "NP": "Nepal", "MN": "Mongolia", "BT": "Bhutan", "ET": "Ethiopia",
     "MK": "North Macedonia", "BA": "Bosnia and Herzegovina", "ME": "Montenegro", "AL": "Albania", "MO": "Macao",
 }
 
@@ -1024,7 +1024,7 @@ def jh_where_text_de(hass, info, exact=False, you=False, home_question=False) ->
     dist = "" if d is None or d < 1 else (f"etwa {d:.1f} km von zu Hause entfernt" if d < 10 else f"etwa {round(d):,} km von zu Hause entfernt".replace(",", "."))
     gage = info.get("geo_age")
     if place and gage is not None and gage <= JH_STALE_S:
-        return f"{lead}{subj} {be} {'bei' if exact else 'in'} {place}{', ' + dist if dist else ''}. Letzte Aktualisierung: {_jh_ago_de(gage)}."
+        return f"{lead}{subj} {be} {'bei' if exact and info['address'] else 'in'} {place}{', ' + dist if dist else ''}. Letzte Aktualisierung: {_jh_ago_de(gage)}."
     if place:
         when = f", {_jh_ago_de(gage)}" if gage is not None else ""
         owner = "Ihr" if you else f"Der von {info['name']}"

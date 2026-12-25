@@ -149,6 +149,11 @@ def _advance_repeating(reminder: dict) -> None:
             next_time = current + timedelta(hours=1)
         else:
             return
+        # jh-clean-703: an overdue reminder skips the missed turns (one period only was still in the past: it fired every tick)
+        step = next_time - current
+        now = datetime.now(next_time.tzinfo) if next_time.tzinfo else _jh_tz_now()
+        while next_time <= now:
+            next_time += step
         with _connect() as conn:
             conn.execute(
                 "UPDATE reminders SET trigger_at = ?, last_fired = NULL WHERE id = ?",

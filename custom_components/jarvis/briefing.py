@@ -35,7 +35,6 @@ def _time_greeting() -> str:
     try:   # jh-r23-tz (step 165, review round 23 #8): Home Assistant's time zone
         from .const import jh_ha_zone as jh_ha_zone
     except ImportError:   # a stubbed const (tests): the process clock
-        import datetime as _jh_dt23
         jh_ha_zone = (lambda: None)
     hour = datetime.now(jh_ha_zone()).hour
     if hour < 12:
@@ -571,6 +570,9 @@ async def async_briefing(
             _LOGGER.error("JARVIS briefing error: %s", exc)
             briefing_text = ""
             _empty_reason = f"exception={type(exc).__name__}"
+        if briefing_text:   # step 14 dropped upstream's scrubs; model text is cleaned again (a false "all secure", an action it did not do)
+            briefing_text = _scrub_false_security_claims(briefing_text, bool(open_things))
+            briefing_text = _scrub_unconfirmed_action_claims(briefing_text)
 
     # The model sometimes returns an empty completion (a local-model hiccup, or
     # an unusual prompt). Rather than silently skip the announce, read the facts

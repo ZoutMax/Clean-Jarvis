@@ -29,13 +29,10 @@ Every script URL carries the file's content hash, so an update reaches every bro
 from __future__ import annotations
 
 import hashlib
-import logging
 import re
 from pathlib import Path
 
 from .const import DOMAIN
-
-_LOGGER = logging.getLogger(__name__)
 
 BRAND_KEY = "jh_opt_brand"
 MEDIABAR_KEY = "jh_opt_mediabar"
@@ -52,7 +49,6 @@ ASSIST_JS = "assist/assist-history.js"
 NOADS_JS = "noads/hide-cloud-ads.js"
 SIDEBAR_JS = "sidebar/jh-default-sidebar.js"
 CAMPAD_JS = "campad/camera-pad.js"
-ICON = re.compile(r"^(favicon|maskable_icon|tile-win)[^/]*\.(png|ico)$")
 SIZE = re.compile(r"(\d+)x(\d+)")
 _STATE = "jh_optional_looks"
 
@@ -61,29 +57,31 @@ def _st(hass) -> dict:
     return hass.data.setdefault(_STATE, {})
 
 
-def _on(hass, key) -> bool:
+def _loaded_entry(hass):
+    """The JARVIS entry that is loaded (not disabled), or None: a disabled or unloaded JARVIS shows Home Assistant's own logos."""
     try:
         entries = [e for e in hass.config_entries.async_entries(DOMAIN) if not getattr(e, "disabled_by", None)
                    and str(getattr(getattr(e, "state", None), "value", "loaded") or "loaded") in ("loaded", "setup_in_progress")]
     except Exception:  # noqa: BLE001
-        return False
-    if not entries:   # review round 7: a disabled or unloaded JARVIS shows Home Assistant's own logos
+        return None
+    return entries[0] if entries else None   # review round 7
+
+
+def _on(hass, key) -> bool:
+    entry = _loaded_entry(hass)
+    if entry is None:
         return False
     from . import jarvis_config
-    return jarvis_config.runtime_get(hass, entries[0], key, False) is True
+    return jarvis_config.runtime_get(hass, entry, key, False) is True
 
 
 def _on_default_true(hass, key) -> bool:
     """Step 370: an option that is ON until an administrator switches it off (false). Same loaded-entry rule as _on."""
-    try:
-        entries = [e for e in hass.config_entries.async_entries(DOMAIN) if not getattr(e, "disabled_by", None)
-                   and str(getattr(getattr(e, "state", None), "value", "loaded") or "loaded") in ("loaded", "setup_in_progress")]
-    except Exception:  # noqa: BLE001
-        return False
-    if not entries:
+    entry = _loaded_entry(hass)
+    if entry is None:
         return False
     from . import jarvis_config
-    return jarvis_config.runtime_get(hass, entries[0], key, True) is not False
+    return jarvis_config.runtime_get(hass, entry, key, True) is not False
 
 
 def brand_on(hass) -> bool:

@@ -290,14 +290,16 @@ def alert_repeat(tag, message, now=None) -> bool:
     return False
 
 
+def alert_forget(tag, message) -> None:
+    """Take an alert back out of the 30-minute table when no phone took it, so the next one is not held back."""
+    _SENT.pop((str(tag or ""), str(message or "")), None)
+
+
 async def _push(hass, services, payload, blocking=False) -> list:
     sent = []
     for service in services:
         try:
-            if blocking:
-                await hass.services.async_call("notify", service, dict(payload), blocking=True)
-            else:
-                await hass.services.async_call("notify", service, dict(payload), blocking=False)
+            await hass.services.async_call("notify", service, dict(payload), blocking=blocking)
             sent.append("notify." + service)
         except Exception as exc:  # noqa: BLE001
             _LOGGER.warning("JARVIS: a push to notify.%s failed: %s", service, type(exc).__name__)
@@ -342,7 +344,10 @@ async def alert_all(hass, payload, tag=None, blocking=False):
     if alert_repeat(tag, (payload or {}).get("message")):
         _LOGGER.debug("JARVIS: alert %s repeated within 30 minutes, not pushed again", tag)
         return []
-    return await _push(hass, phones, with_channel(payload, ALERT, tag), blocking)
+    sent = await _push(hass, phones, with_channel(payload, ALERT, tag), blocking)
+    if not sent:
+        alert_forget(tag, (payload or {}).get("message"))
+    return sent
 
 
 async def route_private(hass, payload, category=ALERT, kind=None, tag=None, blocking=False):
@@ -366,6 +371,8 @@ async def route_private(hass, payload, category=ALERT, kind=None, tag=None, bloc
     if category == ALERT and alert_repeat(tag, (payload or {}).get("message")):
         return log_private(payload, "repeat within 30 minutes")
     sent = await _push(hass, phones, with_channel(payload, category, tag), blocking)
+    if not sent and category == ALERT:
+        alert_forget(tag, (payload or {}).get("message"))
     return sent or log_private(payload, "no phone of an Admin alerts person took it")
 
 

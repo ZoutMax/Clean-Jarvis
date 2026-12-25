@@ -4,6 +4,7 @@ The panel used to send the whole per-floor map for every upload, built from its 
 together (or from two devices) made the second one drop the first floor's picture without a word. This command changes ONE
 floor on the server, in the stored map, so the other floors are never touched, and refuses a picture that is too large.
 Administrators only (it writes the floor-plan configuration)."""
+import asyncio
 import json
 import logging
 import re
@@ -12,7 +13,14 @@ _LOGGER = logging.getLogger(__name__)
 
 DATA = "jh_floorplan_bg"
 MAX_IMAGE_CHARS = 2_800_000   # a data URL of about a 2 MB picture (base64 adds a third)
+LOCK_KEY = "jh_floorplan_bg_lock"
 _FLOOR = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+
+
+def lock(hass) -> asyncio.Lock:
+    """One lock for every writer of the stored map (this command and the Import Map button): read, merge and write happen together,
+    otherwise a second upload that starts during the write of the first one merges into the old map and drops the first floor."""
+    return hass.data.setdefault(LOCK_KEY, asyncio.Lock())
 
 
 def merge_background(raw, floor: str, image: str) -> str:
@@ -57,19 +65,20 @@ def register(hass) -> None:
     async def ws_floorplan_background(hass_, connection, msg):
         from . import jarvis_config
         try:
-            try:
-                raw = jarvis_config.get("floor_plan_bg", {})
-            except Exception:  # noqa: BLE001
-                raw = {}
-            merged = merge_background(raw, msg["floor"], msg["image"])
-            await hass_.async_add_executor_job(jarvis_config.set_many, {"floor_plan_bg": merged})
-            try:   # the open panel and the other readers see it at once
-                from .const import DOMAIN
-                for data in (hass_.data.get(DOMAIN) or {}).values():
-                    if isinstance(data, dict):
-                        data.setdefault("runtime_config", {})["floor_plan_bg"] = merged
-            except Exception:  # noqa: BLE001
-                pass
+            async with lock(hass_):
+                try:
+                    raw = jarvis_config.get("floor_plan_bg", {})
+                except Exception:  # noqa: BLE001
+                    raw = {}
+                merged = merge_background(raw, msg["floor"], msg["image"])
+                await hass_.async_add_executor_job(jarvis_config.set_many, {"floor_plan_bg": merged})
+                try:   # the open panel and the other readers see it at once
+                    from .const import DOMAIN
+                    for data in (hass_.data.get(DOMAIN) or {}).values():
+                        if isinstance(data, dict):
+                            data.setdefault("runtime_config", {})["floor_plan_bg"] = merged
+                except Exception:  # noqa: BLE001
+                    pass
             connection.send_result(msg["id"], {"floor": msg["floor"], "floors": sorted(json.loads(merged))})
         except ValueError as exc:
             connection.send_error(msg["id"], "floorplan_background_invalid", str(exc))

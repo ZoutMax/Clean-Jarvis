@@ -199,8 +199,7 @@ class EventLedger:
                 if not n_rows:
                     break
                 out["deleted"] += n_rows
-                rows = range(n_rows)
-                if len(rows) < batch:
+                if n_rows < batch:
                     break
                 if _t.monotonic() - started >= max_seconds:   # >= : a 0 limit stops after one batch (Windows clock steps of ~16 ms made > flaky)
                     out["more"] = True

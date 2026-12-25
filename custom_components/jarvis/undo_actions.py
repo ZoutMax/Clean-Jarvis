@@ -61,7 +61,6 @@ TEXT = {
         "v_not": "I sent the command for %(name)s at %(time)s, but it has not shown it: it is %(state)s.",
         "v_secure": "I %(verb)s %(name)s at %(time)s and it is %(state)s now.",
         "v_secure_not": "I sent that for %(name)s at %(time)s, but it shows %(state)s, not the end state I expected.",
-        "on": "on", "off": "off", "toggled": "over", "lock": "locked", "close": "closed", "arm": "armed",
     },
     "fr": {
         "none": "Il n'y a rien à annuler : je n'ai rien changé pour vous ces %(min)d dernières minutes.",
@@ -78,7 +77,6 @@ TEXT = {
         "v_not": "J'ai envoyé la commande pour %(name)s à %(time)s, mais il ne l'a pas montré : il est %(state)s.",
         "v_secure": "J'ai %(verb)s %(name)s à %(time)s et il est %(state)s maintenant.",
         "v_secure_not": "J'ai envoyé cela pour %(name)s à %(time)s, mais il indique %(state)s, pas l'état attendu.",
-        "on": "allumé", "off": "éteint", "toggled": "inversé", "lock": "verrouillé", "close": "fermé", "arm": "armé",
     },
 }
 _STATE_WORD = {"en": {"on": "on", "off": "off"}, "fr": {"on": "allumé", "off": "éteint"}}

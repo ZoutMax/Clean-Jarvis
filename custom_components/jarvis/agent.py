@@ -1865,10 +1865,11 @@ async def _exec_get_area_devices(hass: HomeAssistant, args: dict) -> str:
 
         devices = []
         for entry in ent_reg.entities.values():
-            in_area = entry.area_id == target.id
-            if not in_area and entry.device_id:
-                device = dev_reg.async_get(entry.device_id)
-                in_area = device and device.area_id == target.id
+            if entry.area_id:   # jh-area-own-701: an entity's own area wins over its device's
+                in_area = entry.area_id == target.id
+            else:
+                device = dev_reg.async_get(entry.device_id) if entry.device_id else None
+                in_area = bool(device and device.area_id == target.id)
             if in_area:
                 state = hass.states.get(entry.entity_id)
                 if state:
@@ -3573,7 +3574,7 @@ async def _exec_energy_status(hass: HomeAssistant, args: dict) -> str:
 def _jh_live_energy(hass, grid=None, costs=None, flows=None):
     """Clean Jarvis (2026-11-15): the daily energy and cost sensors and an energy price, read live now. Review round 8
     (jh-r8-live): the daily meters and costs are found the language-free way (local_engine.jh_is_daily_meter)."""
-    energy, cost, price = [], [], None
+    cost, price = [], None
     try:
         from .local_engine import _jh_cost_sensors
         cost = [{"name": s.attributes.get("friendly_name") or s.entity_id, "value": round(v, 2),
@@ -3601,7 +3602,7 @@ def _jh_live_energy(hass, grid=None, costs=None, flows=None):
                 "meter, so the house's own use is not known; never call this the house's use" if en.get("grid_only") else
                 "only the measured devices")
     except Exception:
-        out = {"energy_today": sorted(energy, key=lambda r: -r["kwh"])[:12]}
+        out = {"energy_today": []}
     if cost:   # review round 3: counted once and in one currency, as the instant answer (local_engine.jh_today_cost)
         try:
             from .local_engine import jh_today_cost
@@ -5497,6 +5498,7 @@ async def _run_delegated(hass, args: dict, *, persona: str, provider_name: str,
     except Exception:   # pragma: no cover - defensive
         _actor = None
 
+    _jh_tok = None
     try:
         if _actor is not None and actor_name:
             _ctx = _actor.scope(actor_name)
@@ -5515,6 +5517,7 @@ async def _run_delegated(hass, args: dict, *, persona: str, provider_name: str,
                 extra_directive=directive,
             )
         _JH_SUB.reset(_jh_tok)
+        _jh_tok = None
         out = {"objective": objective, "result": result, "jh_tools": _jh_sub_report(_jh_box)}
         if profile:
             out["profile"] = label
@@ -5523,6 +5526,8 @@ async def _run_delegated(hass, args: dict, *, persona: str, provider_name: str,
         _emit_delegation_shadow(succeeded=bool(result and str(result).strip()))
         return json.dumps(out)
     except Exception as exc:
+        if _jh_tok is not None:
+            _JH_SUB.reset(_jh_tok)
         _emit_delegation_shadow(succeeded=False)
         return json.dumps({"error": "sub-agent failed: %s" % exc})
 
@@ -6241,13 +6246,11 @@ _JH_ACT_TOOLS = frozenset({
     "control_device", "bulk_control", "execute_plan", "run_scene_or_script", "set_mode", "delegate_task",
     "remember", "ignore_entity", "unignore_entity", "manage_autonomy", "approve_suggestion", "dismiss_suggestion",
     "create_automation", "schedule_followup", "manage_followups", "create_goal", "update_goal", "manage_goals",
-    "dismiss_intrusion", "acknowledge_alert", "ingest_documents"})
+    "dismiss_intrusion", "acknowledge_alert", "ingest_documents",
+    "send_notification"})   # jh-r18-sent: it acts (a held or failed send is a failure), but it is no device tool
 # Only these move a device, so only these can back a reply to a device command. Home Assistant's own tools count too (Hass*
 # actions, and scripts it exposes as tools), except the ones that keep a timer or a list or only talk.
 _JH_DEVICE_TOOLS = frozenset({"control_device", "bulk_control", "execute_plan", "run_scene_or_script"})
-# jh-r18-sent (step 160, review round 18 #6): send_notification acts (it is no read): a held or failed send ("delivered": false)
-# is a failure, so "I've sent it" gets the failure added and a reply that says it was not delivered stands. Not a device tool.
-_JH_ACT_TOOLS = _JH_ACT_TOOLS | {"send_notification"}
 # Jarvis Home patch (2026-11-07): whole words of the tool name, so a script called kitchen_playlist is still a device tool.
 _JH_NOT_DEVICE_WORDS = frozenset("timer timers list lists todo shopping calendar broadcast nevermind respond".split())
 
@@ -6289,7 +6292,8 @@ async def _jh_turn(hass, user_input) -> tuple:
         text = getattr(user_input, "text", "") or ""
         aliases = await hass.async_add_executor_job(_load_learned_aliases, hass)
         _cmd, _q = device_command(hass, text, aliases), is_question(text)
-        _JH_STATEMENT.set(_jh_is_statement(text, _cmd, _q))   # jh-statement-ack-571
+        if user_input is not None:   # a delegated sub-run has no user text and must not overwrite the parent's value
+            _JH_STATEMENT.set(_jh_is_statement(text, _cmd, _q))   # jh-statement-ack-571
         return _cmd, _q
     except Exception as exc:
         _LOGGER.debug("JARVIS: could not sort this turn: %s", exc)
@@ -6882,6 +6886,7 @@ def _jh_nudge(text: str, st: dict, cmd: bool, asked: bool = False) -> Optional[s
 
 def _jh_final_en(text: str, st: dict, cmd: bool, honorific: str, asked: bool = False) -> str:
     """Last check, when no retry is left."""
+    honorific = "sir" if honorific is None else honorific   # a null form of address is the default, never the word None
     problem = _jh_problem(text, st, cmd, asked)
     if problem is None:
         return text
@@ -6936,14 +6941,7 @@ _JH_TARGET_KEYS = frozenset({"entity_id", "area_id", "device_id", "floor_id", "l
 async def _jh_caller_is_admin(hass) -> bool:
     """Review round 15: the login behind this request is an administrator (False for voice with no login, the house group and
     every member; False when unsure)."""
-    uid = _JH_CALLER.get()
-    if not uid:
-        return False
-    try:
-        user = await hass.auth.async_get_user(uid)
-    except Exception:
-        return False
-    return bool(user is not None and user.is_admin)
+    return await _jh_caller_admin(hass, _JH_CALLER.get())
 
 
 async def _jh_limited_caller(hass) -> Optional[str]:
@@ -8066,6 +8064,7 @@ async def run_agent(
         return _jh_plain(_final) if _final else _empty_reply_fallback(config)   # review 2026-11-15: plain text
     except Exception:
         hon = (config.get("honorific", "sir") if isinstance(config, dict) else "sir")
+        hon = "sir" if hon is None else hon
         if _jh_st["changed"]:
             return f"Part of that ran, {hon}, but I could not confirm all of it."
         return f"That did not go through, {hon}. Nothing was changed."

@@ -1034,7 +1034,7 @@ def _jh_manual_states(hass) -> list:
 
 def _jh_plug_watts(hass, eid):
     """Watts from the plug's power sensor (same device, or named after the plug), or None."""
-    for st in _jh_linked_sensors(hass, eid, "power"):   # jh-live-answers
+    for st in _jh_linked_sensors(hass, eid, "power"):
         unit = str(st.attributes.get("unit_of_measurement") or "").lower()
         try:
             watts = float(st.state)
@@ -1042,28 +1042,6 @@ def _jh_plug_watts(hass, eid):
             continue
         if unit in ("w", "kw"):
             return watts * 1000 if unit == "kw" else watts
-    return None
-    try:
-        from homeassistant.helpers import entity_registry as er
-        reg = er.async_get(hass)
-        entry = reg.async_get(eid)
-        device_id = getattr(entry, "device_id", None)
-        if not device_id:
-            return None
-        for other in list(reg.entities.values()):
-            if getattr(other, "device_id", None) != device_id or getattr(other, "disabled_by", None) is not None:
-                continue
-            st = hass.states.get(getattr(other, "entity_id", ""))
-            unit = str((st.attributes.get("unit_of_measurement") if st is not None else "") or "").lower()
-            if st is None or st.attributes.get("device_class") != "power" or unit not in ("w", "kw"):
-                continue
-            try:
-                watts = float(st.state)
-            except (TypeError, ValueError):
-                continue
-            return watts * 1000 if unit == "kw" else watts
-    except Exception:
-        return None
     return None
 
 
@@ -1654,7 +1632,6 @@ def jh_manual_in_actions(hass, actions, _jh_vars=None):
     """Review round 5: the reason when automation actions (any nesting: choose, if/then/else, sequence, parallel, repeat)
     would switch a manual heater, else None. Each service step goes through jh_strip_manual; a device action or a scene step
     is checked by its entity."""
-    seen = []
     known = {}   # jh-qa-templates-460: the variables of the script / automation, as far as they can be rendered now
     _jh_add_vars(hass, known, _jh_vars)
 
@@ -1745,7 +1722,7 @@ def jh_strip_manual(hass, domain, service, data, target):
     must not run); None otherwise."""
     if not jh_switching_service(domain, service):   # review round 4: open_cover, unlock, set_valve_position, ... switch too
         return data, target, None
-    manual = _jh_manual_states(hass)   # (review round 2: no early return; a scene or a hidden plug named directly still counts)
+    # (review round 2: no early return; a scene or a hidden plug named directly still counts)
     data, target = dict(data or {}), (dict(target) if isinstance(target, dict) else target)
     for _jh_hd in (data, target if isinstance(target, dict) else {}):   # review round 4: checked as Home Assistant reads them
         if _jh_hd.get("entity_id") not in (None, "", "all") and not (isinstance(_jh_hd.get("entity_id"), str) and _jh_hd["entity_id"].strip().lower() == "all"):
@@ -5564,7 +5541,8 @@ async def jh_previous_question(hass, text, user_id, device_id, honorific, getter
                 return 0
         pick = min(asks, key=lambda r: abs(ts(r) - want))
     try:
-        when = dt_util.as_local(dt_util.as_utc(__import__("datetime").datetime.fromisoformat(pick["timestamp"]))).strftime("%H:%M")
+        from .const import jh_utc_to_local   # the stored stamp is naive UTC; as_utc() would read it as the home's own zone
+        when = jh_utc_to_local(pick["timestamp"]).strftime("%H:%M")
         when = f" at {when}"
     except Exception:
         when = ""
@@ -5990,7 +5968,6 @@ def jh_today_cost(hass, grid=None, costs=None):
             if v >= by_key.get(key, (None, -1.0))[1]:
                 by_key[key] = (s, v)
     if by_key:
-        mine = {id(s) for s, _v in by_key.values()}
         grid_rows = {id(s) for s, _v in rows if (s.entity_id in gcost or _jh_meter_source(hass, s) in gcost)}
         parts = [(str(s.attributes.get("friendly_name") or s.entity_id), round(v, 2)) for s, v in rows if id(s) not in grid_rows]
         return {"total": round(sum(v for _s, v in by_key.values()), 2), "unit": unit, "whole_house": True, "parts": parts}

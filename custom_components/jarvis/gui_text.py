@@ -5,8 +5,6 @@
   suggestions    learned suggestions without nonsense pairs (the same device on both sides, a switch and its own wrapper, two
                  entities with the same name) or a manual heater, with friendly names and human delays in every text, and chip
                  names for the panel (entity_names)
-  is_room        an area that is a room: it holds a presence / motion / occupancy sensor, a light, a climate device or a media
-                 player, or the floor plan has it; a helper area such as one for system, weather or energy sensors is no room
 """
 from __future__ import annotations
 
@@ -170,50 +168,6 @@ def suggestions(hass, items) -> list:
     return out
 
 
-# ---------------------------------------------------------------------------------------------------- rooms (step 247)
-ROOM_DOMAINS = ("light", "climate", "media_player", "fan", "cover", "vacuum", "humidifier")
-PRESENCE_CLASSES = ("occupancy", "presence", "motion")
-
-
-def room_area_ids(hass) -> set | None:
-    """The areas that are rooms: they hold a presence / motion / occupancy sensor, a light, a climate device, a media player,
-    a fan, a cover, a vacuum or a humidifier (by entity or by its device), or a camera. None when the registries cannot be
-    read (then every area counts, as before)."""
-    try:
-        from homeassistant.helpers import device_registry as dr, entity_registry as er
-        ereg, dreg = er.async_get(hass), dr.async_get(hass)
-        devs = getattr(dreg, "devices", {}) or {}
-        out = set()
-        for ent in list((getattr(ereg, "entities", {}) or {}).values()):
-            if getattr(ent, "disabled_by", None) or getattr(ent, "entity_category", None):
-                continue
-            eid = str(getattr(ent, "entity_id", "") or "")
-            dom = eid.split(".", 1)[0]
-            area = getattr(ent, "area_id", None)
-            if not area and getattr(ent, "device_id", None):
-                dev = devs.get(ent.device_id) if hasattr(devs, "get") else None
-                area = getattr(dev, "area_id", None)
-            if not area:
-                continue
-            if dom in ROOM_DOMAINS or dom == "camera":
-                out.add(area)
-                continue
-            if dom == "binary_sensor":
-                st = hass.states.get(eid)
-                dc = (st.attributes.get("device_class") if st is not None else None) or getattr(ent, "device_class", None) \
-                    or getattr(ent, "original_device_class", None)
-                if dc in PRESENCE_CLASSES:
-                    out.add(area)
-        return out
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def is_room(hass, area_id, rooms=None) -> bool:
-    rooms = room_area_ids(hass) if rooms is None else rooms
-    return True if rooms is None else area_id in rooms
-
-
 # ---------------------------------------------------------------------------------------------------- activity feed (step 243)
 NOISE_PLATFORMS = ("mobile_app",)
 
@@ -262,12 +216,10 @@ def tidy_feed(hass, entries) -> list:
         names = list(dict.fromkeys(g["names"]))
         if len(names) < 2:
             continue
-        dname = _device_name(hass, g["row"].get("_jh_dev") or "") or ""
-        if not dname:
-            try:
-                dname = _device_name(hass, reg.async_get(g["row"]["entity_id"]).device_id)
-            except Exception:  # noqa: BLE001
-                dname = ""
+        try:
+            dname = _device_name(hass, reg.async_get(g["row"]["entity_id"]).device_id)
+        except Exception:  # noqa: BLE001
+            dname = ""
         dname = dname or names[0]
         low = dname.casefold()
         parts = [n[len(dname):].strip(" -:") if n.casefold().startswith(low) and len(n) > len(dname) else n for n in names]

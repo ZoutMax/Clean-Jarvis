@@ -307,7 +307,7 @@ def gather(hass, now: float) -> tuple:
         for e in d["entities"]:
             if e["domain"] != "binary_sensor" or not d["area_id"]:
                 continue
-            ts = by_entity.get(e["eid"], [])
+            ts = steady.get(e["eid"], [])   # without restart bursts, like the rhythm above
             r = rooms.setdefault(d["area_id"], {"room": d["room"], "presence_recent": 0, "contacts": []})
             if e["dc"] in PRESENCE_CLASSES:
                 r["presence_recent"] += sum(1 for t in ts if t >= cut)

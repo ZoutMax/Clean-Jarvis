@@ -101,13 +101,13 @@ const T = {
     unmute: "Unmute notifications", clear: "Clear chat", clearAsk: "Clear this chat for you? The others keep their copy.",
     del: "Delete for everyone", delAsk: "Delete this message for everyone?", cancel: "Cancel", ok: "OK", you: "You",
     nobody: "No messages yet. Say hello!", failed: "Not sent. Tap to try again.", former: "Former member",
-    pick: "Pick a chat", offline: "Connecting…", tooBig: "That photo is too large.", nudge: "Nudge",
+    pick: "Pick a chat", tooBig: "That photo is too large.", nudge: "Nudge",
     nudged: (n) => `${n} sent a nudge`, youNudged: "You sent a nudge", tooSoon: "Wait a few seconds before nudging again.",
     notMember: "This login is not linked to a person, so it has no chats.", left: "This person has left.",
-    send: "Send", attach: "Send a photo", dropHere: "Drop files here", removePic: "Remove picture", notPicture: "Only pictures can be sent", back: "Back", menu: "Menu", muted: "Muted", members: (n) => `${n} people`,
+    send: "Send", attach: "Send a photo", dropHere: "Drop files here", removePic: "Remove picture", notPicture: "Only pictures can be sent", back: "Back", menu: "Menu", muted: "Muted",
     online: "online", offline: "offline", idle: (w) => (w ? `idle · last active ${w}` : "idle"), lastSeen: (w) => `last seen ${w}`, at: (d, t) => `${d} at ${t}`, hideOnline: "Hide my online status",
     showOnline: "Show my online status",
-    reply: "Reply", edit: "Edit", edited: "edited", delMe: "Delete for me", replyingTo: (n) => `Replying to ${n}`,
+    reply: "Reply", edit: "Edit", edited: "edited", delMe: "Delete for me",
     editing: "Edit message", newMsgs: "New messages", jarvisHint: "Ask JARVIS anything, as in the JARVIS chat. You can also send a picture.",
     emoji: "Emoji", noRecent: "Emoji you use show up here.",
     voiceMsg: "Voice message", attachPhoto: "Photo", attachVideo: "Video", attachFile: "File", recording: "Recording",
@@ -128,14 +128,14 @@ const T = {
     unmute: "Meldingen aan", clear: "Chat wissen", clearAsk: "Deze chat voor jou wissen? De anderen houden hun kopie.",
     del: "Verwijderen voor iedereen", delAsk: "Dit bericht voor iedereen verwijderen?", cancel: "Annuleren", ok: "OK",
     you: "Jij", nobody: "Nog geen berichten. Zeg hallo!", failed: "Niet verstuurd. Tik om opnieuw te proberen.",
-    former: "Oud-lid", pick: "Kies een chat", offline: "Verbinden…", tooBig: "Die foto is te groot.", nudge: "Por",
+    former: "Oud-lid", pick: "Kies een chat", tooBig: "Die foto is te groot.", nudge: "Por",
     nudged: (n) => `${n} gaf een por`, youNudged: "Je gaf een por", tooSoon: "Wacht een paar seconden voor je weer port.",
     notMember: "Deze login hoort niet bij een persoon en heeft dus geen chats.", left: "Deze persoon is vertrokken.",
-    send: "Versturen", attach: "Foto versturen", dropHere: "Zet bestanden hier neer", removePic: "Foto weghalen", notPicture: "Alleen foto's kunnen worden verstuurd", back: "Terug", menu: "Menu", muted: "Gedempt", members: (n) => `${n} personen`,
+    send: "Versturen", attach: "Foto versturen", dropHere: "Zet bestanden hier neer", removePic: "Foto weghalen", notPicture: "Alleen foto's kunnen worden verstuurd", back: "Terug", menu: "Menu", muted: "Gedempt",
     online: "online", offline: "offline", idle: (w) => (w ? `inactief · laatst actief ${w}` : "inactief"), lastSeen: (w) => `laatst gezien ${w}`, at: (d, t) => `${d} om ${t}`, hideOnline: "Mijn online-status verbergen",
     showOnline: "Mijn online-status tonen",
     reply: "Beantwoorden", edit: "Bewerken", edited: "bewerkt", delMe: "Verwijderen voor mij",
-    replyingTo: (n) => `Antwoord aan ${n}`, editing: "Bericht bewerken", newMsgs: "Nieuwe berichten",
+    editing: "Bericht bewerken", newMsgs: "Nieuwe berichten",
     jarvisHint: "Vraag JARVIS wat je wilt, net als in de JARVIS-chat. Je kunt ook een foto sturen.",
     emoji: "Emoji", noRecent: "Emoji die je gebruikt komen hier.",
     voiceMsg: "Spraakbericht", attachPhoto: "Foto", attachVideo: "Video", attachFile: "Bestand", recording: "Opnemen",
@@ -173,7 +173,6 @@ const ICONS = {
   file: "M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z",
   download: "M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z",
   video: "M17,10.5V7A1,1 0 0,0 16,6H4A1,1 0 0,0 3,7V17A1,1 0 0,0 4,18H16A1,1 0 0,0 17,17V13.5L21,17.5V6.5L17,10.5Z",
-  image: "M8.5,13.5L11,16.5L14.5,12L19,18H5M21,19V5A2,2 0 0,0 19,3H5A2,2 0 0,0 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19Z",
   attach: "M16.5,6V17.5A4,4 0 0,1 12.5,21.5A4,4 0 0,1 8.5,17.5V5A2.5,2.5 0 0,1 11,2.5A2.5,2.5 0 0,1 13.5,5V15.5A1,1 0 0,1 12.5,16.5A1,1 0 0,1 11.5,15.5V6H10V15.5A2.5,2.5 0 0,0 12.5,18A2.5,2.5 0 0,0 15,15.5V5A4,4 0 0,0 11,1A4,4 0 0,0 7,5V17.5A5.5,5.5 0 0,0 12.5,23A5.5,5.5 0 0,0 18,17.5V6H16.5Z",
   back: "M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z",
   dots: "M12,16A2,2 0 0,1 14,18A2,2 0 0,1 12,20A2,2 0 0,1 10,18A2,2 0 0,1 12,16M12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8A2,2 0 0,1 10,6A2,2 0 0,1 12,4Z",
@@ -182,7 +181,6 @@ const ICONS = {
   search: "M9.5,3A6.5,6.5 0 0,1 16,9.5C16,11.11 15.41,12.59 14.44,13.73L14.71,14H15.5L20.5,19L19,20.5L14,15.5V14.71L13.73,14.44C12.59,15.41 11.11,16 9.5,16A6.5,6.5 0 0,1 3,9.5A6.5,6.5 0 0,1 9.5,3M9.5,5C7,5 5,7 5,9.5C5,12 7,14 9.5,14C12,14 14,12 14,9.5C14,7 12,5 9.5,5Z",
   close: "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
   fwd: "M14,8V4L22,12L14,20V16C8,16 4,18 1,22C2,15 6,9 14,8Z",
-  bell: "M21,19V20H3V19L5,17V11C5,7.9 7.03,5.17 10,4.29C10,4.19 10,4.1 10,4A2,2 0 0,1 12,2A2,2 0 0,1 14,4C14,4.1 14,4.19 14,4.29C16.97,5.17 19,7.9 19,11V17L21,19M14,21A2,2 0 0,1 12,23A2,2 0 0,1 10,21",
   muted: "M20.84,22.73L18.11,20H3V19L5,17V11C5,9.86 5.29,8.73 5.83,7.72L1.11,3L2.39,1.73L22.11,21.46L20.84,22.73M19,15.8V11C19,7.9 16.97,5.17 14,4.29C14,4.19 14,4.1 14,4A2,2 0 0,0 12,2A2,2 0 0,0 10,4C10,4.1 10,4.19 10,4.29C9.39,4.47 8.8,4.74 8.26,5.09L19,15.8M12,23A2,2 0 0,0 14,21H10A2,2 0 0,0 12,23Z",
   check: "M9,20.42L2.79,14.21L5.62,11.38L9,14.77L18.88,4.88L21.71,7.71L9,20.42Z",
   clock: "M12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22C6.47,22 2,17.5 2,12A10,10 0 0,1 12,2M12.5,7V12.25L17,14.92L16.25,16.15L11,13V7H12.5Z",
@@ -1280,9 +1278,7 @@ class HouseholdChatPanel extends HTMLElement {
       box.appendChild(row);
       prev = m;
     }
-    if (scroll === "older") box.scrollTop = box.scrollHeight - fromBottom;
-    else if (scroll === "keep") box.scrollTop = box.scrollHeight - fromBottom;
-    else if (scroll === "unread" && unreadEl) unreadEl.scrollIntoView({ block: "center" });
+    if (scroll === "unread" && unreadEl) unreadEl.scrollIntoView({ block: "center" });
     else if (scroll === "bottom" || scroll === "unread" || (scroll === "keep-or-bottom" && wasAtBottom)) box.scrollTop = box.scrollHeight;
     else box.scrollTop = box.scrollHeight - fromBottom;
     this._stickDays();

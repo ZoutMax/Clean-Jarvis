@@ -45,7 +45,6 @@ ATTACK_TRIES = 5
 ALERT_GAP = 15 * 60
 PENDING_S = 120                  # a login step is matched with the refresh token that follows within this many seconds
 POLL = timedelta(seconds=20)
-KINDS = ("new_device", "after_failed", "attack")
 DEFAULT_SETTINGS = {"enabled": True, "new_device": True, "after_failed": True, "attack": True}
 TEXT = {
     "en": {

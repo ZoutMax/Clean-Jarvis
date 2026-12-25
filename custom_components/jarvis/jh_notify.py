@@ -175,19 +175,6 @@ async def _call(hass, service, payload, blocking):
 HELD = "held:admin_log"
 
 
-async def _group_services(hass) -> set:
-    """notify services of Home Assistant's notify group platform (each one reaches several devices)."""
-    out = set()
-    try:
-        for svc in list(((hass.data.get("notify_services") or {}).get("group")) or []):
-            name = getattr(svc, "_service_name", None)
-            if name:
-                out.add(str(name))
-    except Exception:  # noqa: BLE001
-        pass
-    return out
-
-
 async def is_broadcast(hass, configured) -> bool:
     """jh-r18-allow (step 160, review round 18 #3, #9): an ALLOWLIST, fail closed. While Private alerts is "Admin phones only",
     the only service that counts as private is an active administrator's OWN Home Assistant app: a notify.mobile_app_<name>

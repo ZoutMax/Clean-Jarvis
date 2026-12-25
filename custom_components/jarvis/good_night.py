@@ -12,7 +12,6 @@ again. Open, edit, rename or delete it in Settings > Automations & scenes > Scri
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 

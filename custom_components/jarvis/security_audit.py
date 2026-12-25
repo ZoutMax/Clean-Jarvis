@@ -103,8 +103,8 @@ def _check_exposed_sensitive_entities(hass, findings: list) -> None:
     """Locks / alarms / cameras reachable by the conversation agent. Best-effort:
     if HA's exposure helper isn't importable, the check simply no-ops."""
     try:
-        from homeassistant.helpers import entity as _entity
-        should_expose = getattr(_entity, "async_should_expose", None)
+        # jh-clean-703: the helper is in the exposed_entities component, not in helpers.entity
+        from homeassistant.components.homeassistant.exposed_entities import async_should_expose as should_expose
         if should_expose is None:
             return
     except Exception:
@@ -136,9 +136,13 @@ async def _check_long_lived_tokens(hass, findings: list) -> None:
     Best-effort: the auth manager/shape varies by HA version, so guard heavily."""
     try:
         auth = getattr(hass, "auth", None)
-        if auth is None or not hasattr(auth, "async_get_refresh_tokens"):
+        # jh-clean-703: the manager has no list of all tokens; they sit on the users
+        if auth is None or not (hasattr(auth, "async_get_refresh_tokens") or hasattr(auth, "async_get_users")):
             return
-        tokens = await auth.async_get_refresh_tokens()
+        if hasattr(auth, "async_get_refresh_tokens"):
+            tokens = await auth.async_get_refresh_tokens()
+        else:
+            tokens = [t for u in await auth.async_get_users() for t in u.refresh_tokens.values()]
         lived = [t for t in (tokens or [])
                  if getattr(t, "token_type", None) == "long_lived_access_token"]
         if not lived:

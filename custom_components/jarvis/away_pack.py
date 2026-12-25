@@ -347,7 +347,7 @@ def _deduped(hass, tag, minutes, now) -> bool:
     seen = _st(hass).setdefault("sent", {})
     if now - seen.get(tag, 0) < float(minutes) * 60:
         return True
-    seen[tag] = now
+    seen[tag] = now   # recorded now so a second alert arriving while this one is sent is held back; taken out again if no phone took it
     return False
 
 
@@ -370,6 +370,8 @@ async def notify_admins(hass, message, title=None, tag=None, camera=None, url=No
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("JARVIS notify_admins: notify.%s failed: %s", svc, exc)
     if not sent:
+        if tag and dedupe:   # only an alert a phone took holds back the next one (a held one must be retried)
+            _st(hass).setdefault("sent", {}).pop(tag, None)
         _LOGGER.warning("JARVIS admin alert held (no admin alerts phone reachable): %s", str(title or message)[:120])
     return {"sent": sent, "deduped": False, "held": not sent}
 

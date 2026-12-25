@@ -132,11 +132,10 @@ def _place(frames) -> tuple:
         return b["site"], False
     deepest = None
     for f in frames:   # innermost first
-        fn = f.f_code.co_filename
         where = _where(f)
         if deepest is None:
             deepest = where
-        if (_OWN in fn or "/jarvis/" in fn or _module(f).startswith("custom_components.jarvis")) and "loop_watch" not in fn:
+        if _is_jarvis(f):
             return where, True
     return deepest or "?", False
 

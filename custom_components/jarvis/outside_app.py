@@ -126,8 +126,8 @@ async def publish(hass) -> None:
     try:
         s = await get_app(hass, slug)
         old = hass.states.get(ENTITY)
-        # the page calls a reading of more than 30 minutes old out of date: an unchanged state is written again every 10 minutes
-        aged = old is not None and (datetime.now(timezone.utc) - old.last_updated) > timedelta(minutes=10)
+        # the SYSTEM tab calls a reading of more than 7 minutes old out of date: an unchanged state is written again every 4 minutes
+        aged = old is not None and (datetime.now(timezone.utc) - old.last_updated) > timedelta(minutes=4)
         hass.states.async_set(ENTITY, "on" if s["on"] else "off", attrs(slug, s["boot"], s["name"]), force_update=aged)
     except Exception as exc:  # noqa: BLE001
         _LOGGER.debug("JARVIS outside access: state: %s", type(exc).__name__)

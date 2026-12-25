@@ -44,6 +44,7 @@ import copy
 import json
 import logging
 import re
+import time
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ CONFIRM_RUNS = 2
 TAPO_TRIES = 3
 TAPO_RETRY_S = 5
 TAPO_TIMEOUT_S = 25
+TAPO_FAIL_SKIP_S = 6 * 3600   # a camera that could not be read is left alone this long (repeated wrong logins lock a camera out)
 NOTE_PREFIX = "jarvis_apps_lead_"
 _STATE = "jh_apps_lead"
 
@@ -476,8 +478,9 @@ async def tapo_onvif_reports(hass, dev_reg, logins, other_reports, reader=None) 
             continue
         mac = next((norm_mac(v) for k, v in getattr(d, "connections", None) or () if k == "mac"), "")
         name = named.get(mac) if mac else None
-        if name is None and logins:
-            host = str((getattr(mine[0], "data", None) or {}).get("host") or "")
+        host = str((getattr(mine[0], "data", None) or {}).get("host") or "")
+        failed = _state(hass).setdefault("tapo_failed", {})
+        if name is None and logins and time.monotonic() - failed.get((d.id, host), -TAPO_FAIL_SKIP_S) >= TAPO_FAIL_SKIP_S:
             for pw in logins:
                 try:
                     info = await asyncio.wait_for(hass.async_add_executor_job(reader, host, pw),
@@ -488,6 +491,8 @@ async def tapo_onvif_reports(hass, dev_reg, logins, other_reports, reader=None) 
                 if not mac or not info.get("mac") or info["mac"] == mac:
                     name = camera_name(info, getattr(d, "model", None))
                 break
+            if name is None:
+                failed[(d.id, host)] = time.monotonic()
         if name:
             items.append({"device_id": d.id, "name": name, "room": name, "room_create": False})
     return [{"source": "Tapo", "entry_id": "onvif", "complete": False, "owned": set(), "items": items}] if items else []

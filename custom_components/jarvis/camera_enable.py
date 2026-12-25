@@ -3,12 +3,14 @@
 The Settings page used to build the whole "cameras JARVIS must not use" list from its own copy and save it whole: a second device (or a tab
 left open) with an older copy wrote the old list back over a camera somebody had just switched. This command changes only the cameras it is
 given, in the list stored on the server. Administrators only (it writes JARVIS settings)."""
+import asyncio
 import json
 import logging
 
 _LOGGER = logging.getLogger(__name__)
 
 DATA = "jh_camera_enable"
+_LOCK = asyncio.Lock()   # read, change and save are one turn: a second tap must read the list the first one saved
 
 
 def apply_change(raw, entity_ids, enabled: bool) -> list:
@@ -43,13 +45,14 @@ def register(hass) -> None:
     async def ws_camera_enabled(hass_, connection, msg):
         from . import jarvis_config
         try:
-            try:
-                raw = jarvis_config.get("disabled_cameras", [])
-            except Exception:  # noqa: BLE001
-                raw = []
-            new = apply_change(raw, msg["entity_ids"], msg["enabled"])
-            value = json.dumps(new)
-            await hass_.async_add_executor_job(jarvis_config.set_many, {"disabled_cameras": value})
+            async with _LOCK:
+                try:
+                    raw = jarvis_config.get("disabled_cameras", [])
+                except Exception:  # noqa: BLE001
+                    raw = []
+                new = apply_change(raw, msg["entity_ids"], msg["enabled"])
+                value = json.dumps(new)
+                await hass_.async_add_executor_job(jarvis_config.set_many, {"disabled_cameras": value})
             try:   # the open panel and the other readers see it at once
                 from .const import DOMAIN
                 for data in (hass_.data.get(DOMAIN) or {}).values():

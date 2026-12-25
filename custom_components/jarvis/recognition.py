@@ -1350,8 +1350,7 @@ def _graduated_llm_guess(hass, camera_entity: str) -> Optional[dict]:
 _JH_PROFILE_PATH = config_path_str("jarvis", "face_profile_sync.json")
 _JH_PROFILE_MAX = 512
 _JH_PROFILE_MAX_BYTES = 25 * 1024 * 1024
-import threading as _jh_pthreading
-_JH_PROFILE_FILE_LOCK = _jh_pthreading.RLock()
+_JH_PROFILE_FILE_LOCK = threading.RLock()
 _JH_PROFILE_LOCK = None     # asyncio.Lock, made on first use inside the loop
 
 

@@ -211,23 +211,21 @@
     if (proto._jhMapDevices || typeof proto._getMapEntities !== "function" || typeof proto.willUpdate !== "function") return;
     proto._jhMapDevices = true;
     const getEntities = proto._getMapEntities, willUpdate = proto.willUpdate, onSelect = proto._handleOverviewSelect;
-    // A person's device is named "Alex - tablet Galaxy Tab"; a chosen device that the page leaves out (a person's own phone) is added
-    // while it is chosen.
+    // A person's device is named "Alex - tablet Galaxy Tab": the names are replaced here, no entry is added (a chosen device that the
+    // page leaves out is drawn later, in ha-map).
     proto._getMapEntities = function (...args) {
       const list = getEntities.apply(this, args);
       if (!Array.isArray(list) || this.layout !== "panel") return list;
       // the owner's photo when the person has one (see ha-map below), else the device icon: the full name is in the panel
       const look = id => (photoOf(this._states, id) ? {} : { label_mode: "icon" });
-      const out = list.map(e => (S.owner[e.entity_id] && !e.name ? { ...e, name: S.owner[e.entity_id].name, ...look(e.entity_id) } : e));
-      return out;
+      return list.map(e => (S.owner[e.entity_id] && !e.name ? { ...e, name: S.owner[e.entity_id].name, ...look(e.entity_id) } : e));
     };
     proto.willUpdate = function (changed, ...rest) {
       if (this.layout === "panel") {
         S.cards.add(this); load(hassNow());
         if (changed && changed.has && changed.has("_overviewSelected") && this._mapEntities) this._mapEntities = this._getMapEntities();
       }
-      const r = willUpdate.call(this, changed, ...rest);
-      return r;
+      return willUpdate.call(this, changed, ...rest);
     };
     // Picking a person whose device was chosen before goes straight to that device
     if (typeof onSelect === "function") {

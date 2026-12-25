@@ -107,7 +107,7 @@ async def async_activate_by_intent(
     valid_ids = {s["entity_id"] for s in scenes}
     if pick == "none" or pick not in valid_ids:
         # Sometimes LLM returns extra whitespace or quotes — try to recover
-        pick_clean = pick.strip('\'".,` ').split()[0] if pick else ""
+        pick_clean = (pick.strip('\'".,` ').split() or [""])[0]   # jh-clean-703: only quotes or dots is no match, not an IndexError
         if pick_clean not in valid_ids:
             msg = f"Nothing quite matches that intent, {honorific}."
             if announce:

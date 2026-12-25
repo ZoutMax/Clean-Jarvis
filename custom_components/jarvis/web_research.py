@@ -271,7 +271,10 @@ def _shape_searxng(q: str, data: dict) -> dict:
     if not results:
         answers = (data or {}).get("answers") or []
         if answers:
-            return {"query": q, "answer": _clip(answers[0], _MAX_ABSTRACT),
+            first = answers[0]   # jh-clean-703: SearXNG may send an object with an "answer" text
+            if isinstance(first, dict):
+                first = first.get("answer")
+            return {"query": q, "answer": _clip(first, _MAX_ABSTRACT),
                     "source": "", "source_name": "", "related": [],
                     "backend": "searxng"}
         return {"query": q, "error": "no results"}

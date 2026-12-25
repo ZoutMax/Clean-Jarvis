@@ -138,6 +138,17 @@ def upgrade_configs(data: list, configs: list, rev: int, reset=None) -> list:
     return done
 
 
+def _backup_old(hass, done) -> None:
+    """Keep every replaced automation as it was, one file per automation in jarvis/automation_backups (sync, run in the executor)."""
+    import json
+    import time as _t
+    d = hass.config.path("jarvis", "automation_backups")
+    os.makedirs(d, exist_ok=True)
+    for i, old in done:
+        with open(os.path.join(d, "%s-%d.json" % (i, int(_t.time()))), "w", encoding="utf-8") as f:
+            json.dump(old, f, indent=1, default=str)
+
+
 async def upgrade(hass, configs: list, rev: int, reset=None) -> list:
     """Step 602: upgrade_configs on automations.yaml; each replaced automation is kept as it was in
     /config/jarvis/automation_backups/<id>-<time>.json; then automations are reloaded. Returns the ids replaced."""
@@ -150,15 +161,7 @@ async def upgrade(hass, configs: list, rev: int, reset=None) -> list:
         if not done:
             return []
 
-        def _backup():
-            import json
-            import time as _t
-            d = hass.config.path("jarvis", "automation_backups")
-            os.makedirs(d, exist_ok=True)
-            for i, old in done:
-                with open(os.path.join(d, "%s-%d.json" % (i, int(_t.time()))), "w", encoding="utf-8") as f:
-                    json.dump(old, f, indent=1, default=str)
-        await hass.async_add_executor_job(_backup)
+        await hass.async_add_executor_job(_backup_old, hass, done)
         await hass.async_add_executor_job(write_file, p, data)
     await hass.services.async_call("automation", "reload", {}, blocking=True)
     _LOGGER.warning("JARVIS: %s updated to revision %s (the old version is in jarvis/automation_backups)",
@@ -211,15 +214,7 @@ async def patch_text(hass, automation_ids, pairs) -> list:
         if not done:
             return []
 
-        def _backup():
-            import json
-            import time as _t
-            d = hass.config.path("jarvis", "automation_backups")
-            os.makedirs(d, exist_ok=True)
-            for i, old in done:
-                with open(os.path.join(d, "%s-%d.json" % (i, int(_t.time()))), "w", encoding="utf-8") as f:
-                    json.dump(old, f, indent=1, default=str)
-        await hass.async_add_executor_job(_backup)
+        await hass.async_add_executor_job(_backup_old, hass, done)
         await hass.async_add_executor_job(write_file, p, data)
     await hass.services.async_call("automation", "reload", {}, blocking=True)
     _LOGGER.warning("JARVIS: %s updated (camera label rule; the old version is in jarvis/automation_backups)", ", ".join(i for i, _ in done))
@@ -361,6 +356,7 @@ def setup_camera_label(hass, entry) -> None:
         entry.async_on_unload(hass.bus.async_listen(ev, changed))
 
     def cancel():
+        st.pop("on", None)   # the listeners go with the entry: a reload must register them again
         w = st.pop("wait", None)
         if w:
             w()

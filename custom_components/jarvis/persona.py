@@ -272,14 +272,11 @@ _GREET_BUCKETS = ["night", "morning", "afternoon", "evening", "night"]
 def greeting(honorific: str = "sir", hour: Optional[int] = None) -> str:
     if hour is None:
         try:   # jh-r23-tz (step 165, review round 23 #8): the greeting's part of the day in Home Assistant's time zone
-            try:
-                from .const import jh_local_now as jh_local_now
-            except ImportError:   # a stubbed const (tests): the process clock
-                import datetime as _jh_dt23
-                jh_local_now = _jh_dt23.datetime.now
-            hour = jh_local_now().hour
-        except ImportError:   # loaded on its own (no package): the process clock
-            hour = time.localtime().tm_hour
+            from .const import jh_local_now as jh_local_now
+        except ImportError:   # a stubbed const (tests), or loaded on its own with no package: the process clock
+            import datetime as _jh_dt23
+            jh_local_now = _jh_dt23.datetime.now
+        hour = jh_local_now().hour
     bucket = _GREET_BUCKETS[bisect.bisect_right(_GREET_EDGES, hour)]
     return _pick(_GREET[bucket], f"greet:{bucket}", honorific)
 

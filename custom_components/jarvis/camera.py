@@ -1304,9 +1304,8 @@ def plain_camera_name(name):   # jh-plaincam-400: a trailing joystick marks the 
 
 def display_name(entity_id: str, friendly: Optional[str],
                  names: Optional[dict]) -> str:
-    """JARVIS-only camera display name (v6.48.0): the `camera_names` runtime
-    map wins, else the HA friendly name, else the entity id. Blank or
-    non-string custom names are ignored — they mean 'revert'."""
+    """The camera's display name: Home Assistant's name (from the camera's app), else the entity id. `names` is kept only so
+    old callers still work; JARVIS-only names are no longer used."""
     # jh-dyn-264 (step 264): Home Assistant's name (from the camera's app) is the one name; JARVIS's own camera_names map no
     # longer overrides it (it hid app renames). The map is cleared once at the start (app_follow.clear_camera_names).
     return plain_camera_name(friendly) or entity_id   # jh-plaincam-400

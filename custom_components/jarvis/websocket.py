@@ -1076,9 +1076,8 @@ def _jh_plain_cam(name):   # jh-plaincam-400
 
 
 def _get_cameras(hass: HomeAssistant) -> list[dict]:
-    """Camera entities for the picker/chips. `name` honours the JARVIS-only
-    camera_names map (v6.48.0); `raw_name` keeps the HA friendly name so the
-    rename UI can show what blank reverts to."""
+    """Camera entities for the picker/chips. `name` is Home Assistant's own name (camera.display_name); `raw_name` is the
+    Home Assistant name without the PTZ joystick icon."""
     cams = []
     names = _get_camera_names()
     try:
@@ -1124,7 +1123,7 @@ def _get_cast_devices(hass: HomeAssistant) -> list[dict]:
             or "sonos" in name.lower()
             or "home_group" in eid
             or "group" in eid
-            or state.attributes.get("supported_features", 0) & 16384  # PLAY_MEDIA
+            or state.attributes.get("supported_features", 0) & (512 | 16384)  # jh-clean-703: PLAY_MEDIA (512) or PLAY (16384)
         )
         if is_cast and state.state not in ("unavailable",):
             devices.append({
@@ -4046,7 +4045,6 @@ async def _fetch_models(hass, provider: str, api_key: str, base_url: str) -> lis
         return await hass.async_add_executor_job(_fetch_gemini_models, api_key)
 
     from homeassistant.helpers import aiohttp_client
-    import async_timeout
 
     session = aiohttp_client.async_get_clientsession(hass)
     url = ""
@@ -4075,7 +4073,7 @@ async def _fetch_models(hass, provider: str, api_key: str, base_url: str) -> lis
     # SSRF hardening: only ever fetch http(s) endpoints (GHSA-fx76-fcmp-phmq).
     _validate_fetch_url(url)
 
-    async with async_timeout.timeout(12):
+    async with asyncio.timeout(12):   # jh-clean-703: the async_timeout package is not part of Home Assistant 2026.12
         async with session.get(url, headers=headers) as resp:
             if resp.status != 200:
                 # Do not reflect the upstream response body back to the caller —
@@ -4529,10 +4527,13 @@ async def ws_chat_picture(hass: HomeAssistant, connection: websocket_api.ActiveC
     if uid in busy:
         connection.send_error(msg["id"], "busy", "JARVIS is still looking at your last picture.")
         return
+    from .chat_vision import NoVision, answer   # jh-clean-703: before the try, so the except clauses below always know NoVision
     busy.add(uid)
     try:
-        data = base64.b64decode(msg["image"], validate=True)
-        from .chat_vision import NoVision, answer
+        try:
+            data = base64.b64decode(msg["image"], validate=True)
+        except ValueError as exc:   # binascii.Error is one; text that is not ASCII is another
+            raise binascii.Error(str(exc)) from exc
         said = await answer(hass, data, msg["text"].strip(), hass.config.language, connection.user.id)   # jh-chat-faces-508
         connection.send_result(msg["id"], {"response": {"speech": {"plain": {"speech": said}}}})
     except binascii.Error:
@@ -5149,7 +5150,7 @@ async def ws_intrusion(
             connection.send_result(msg["id"], {
                 "events": _jh_ps303.sign_rows(hass, intrusion.get_log(msg.get("limit", 50)), getattr(connection, "refresh_token_id", None))
                 if _is_admin(connection) else [],   # jh-private-snaps-303: signed, short-lived addresses of the private stills
-                "learning": intrusion.learning_summary(),
+                "learning": intrusion.learning_summary() if _is_admin(connection) else {},   # jh-clean-703: rooms and times are for administrators
             })
         elif msg["action"] == "label":
             # The training signal: mark an event real or false
@@ -5342,9 +5343,8 @@ async def ws_face_reference(
     msg: dict,
 ) -> None:
     """Return one resident's enrolled reference photo as an inline data URL so
-    the Faces panel can show the snapshot the user uploaded (#394). A read, so
-    it is not admin-gated — the whole Faces panel sits behind Home Assistant
-    auth, and this only ever returns a photo the user themselves enrolled."""
+    the Faces panel can show the snapshot the user uploaded (#394). Administrators
+    only: any other login gets an empty image."""
     if not _is_admin(connection):  # Jarvis Home patch: a resident's photo is not for every login
         connection.send_result(msg["id"], {"image": None})
         return
@@ -5370,8 +5370,8 @@ async def ws_voices(
     msg: dict,
 ) -> None:
     """Voices panel (vocal biometrics, Path B; #397): enrolled voiceprints and
-    the live in-process speaker. Writes (enroll / forget) require an admin; the
-    list/identify reads stay open like the rest of the panel. Audio is embedded
+    the live in-process speaker. Enroll / forget / identify require an admin; only
+    the list read is open, and it shows no profile names to other logins. Audio is embedded
     on the executor (model inference) and only the embedding is kept — never the
     clip."""
     try:

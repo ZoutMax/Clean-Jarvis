@@ -1543,7 +1543,6 @@ class JarvisPanel extends HTMLElement {
     this._jhCamZoomInit();   // Jarvis Home patch (2026-11-14): Camera Watch zoom
     this._hass = null;
     this._narrow = false;
-    this._roomRotationIdx = 0;
     this._clockInterval = null;
     this._rotationInterval = null;
     this._fetchInterval = null;
@@ -4348,23 +4347,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   }
 
   _rotateDominantRoom() {
-    // Only runs as pre-live-data demo; stops once WS returns data
-    return;   // jh-panel-poll-230: no demo rooms rotate in the panel, also before live data arrives
-    const data = this._mockData();
-    this._roomRotationIdx = (this._roomRotationIdx + 1) % data.roomRotation.length;
-    const r = data.roomRotation[this._roomRotationIdx];
-    const nameEl  = this.shadowRoot.querySelector("#dom-name");
-    const subEl   = this.shadowRoot.querySelector("#dom-sub");
-    const coordEl = this.shadowRoot.querySelector("#dom-coord");
-    if (!nameEl) return;
-    nameEl.style.opacity = 0;
-    setTimeout(() => {
-      nameEl.textContent = r.name;
-      subEl.textContent  = r.subtitle;
-      if (coordEl) coordEl.textContent = r.coord;
-      this._updateDomGauges(r);
-      nameEl.style.opacity = 1;
-    }, 250);
+    // jh-panel-poll-230: no demo rooms rotate in the panel, also before live data arrives; the timer stays, it only calls this
+    return;
   }
 
   // ─── HTML helpers (avoid nested template literals) ─────────────────────────
@@ -5593,6 +5577,22 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         catch (err) { this._jhOptSay("Not set as default: " + ((err && err.message) || err) + ". Use Settings > Dashboards instead.", true); }
         return;
       }
+      const sbu = e.target.closest(".jh-sidebar-use");   // jh-sidebar-203: the admin's own order becomes the default
+      if (sbu && this._hass) {
+        try { this._jhOptSay(await this.jhSaveDefaultSidebar(), false); }
+        catch (err) { this._jhOptSay("not saved: " + ((err && err.message) || err), true); }
+        return;
+      }
+      const sec = e.target.closest(".jh-security-all");   // jh-security-204: Home Assistant's own panel setting
+      if (sec && this._hass) {
+        const open = sec.dataset.open === "1";
+        try {
+          await this._hass.callWS({ type: "frontend/update_panel", url_path: "security", require_admin: open });
+          this._jhOptSay(open ? "the Security page is for administrators again" : "the Security page is open to every login", false);
+        } catch (err) { this._jhOptSay("not changed: " + ((err && err.message) || err), true); }
+        await this._fetchAndRender();
+        return;
+      }
       const btn = e.target.closest(".jh-opt-setup, .jh-opt-remove");
       if (!btn || !this._hass || this._jhOptBusy) return;
       const f = btn.getAttribute("data-opt"), remove = btn.classList.contains("jh-opt-remove"), s = this._jhOptSpecs()[f];
@@ -5619,22 +5619,6 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           await this._jhRoomsEnsure();
           this._jhOptSay("Rooms dashboard address saved", false);
         } catch (err) { this._jhOptSay("address not saved: " + ((err && err.message) || err), true); }
-        await this._fetchAndRender();
-        return;
-      }
-      const sbu = e.target.closest(".jh-sidebar-use");   // jh-sidebar-203: the admin's own order becomes the default
-      if (sbu && this._hass) {
-        try { this._jhOptSay(await this.jhSaveDefaultSidebar(), false); }
-        catch (err) { this._jhOptSay("not saved: " + ((err && err.message) || err), true); }
-        return;
-      }
-      const sec = e.target.closest(".jh-security-all");   // jh-security-204: Home Assistant's own panel setting
-      if (sec && this._hass) {
-        const open = sec.dataset.open === "1";
-        try {
-          await this._hass.callWS({ type: "frontend/update_panel", url_path: "security", require_admin: open });
-          this._jhOptSay(open ? "the Security page is for administrators again" : "the Security page is open to every login", false);
-        } catch (err) { this._jhOptSay("not changed: " + ((err && err.message) || err), true); }
         await this._fetchAndRender();
         return;
       }
@@ -7443,14 +7427,6 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     const cap = r.text + ' \u00b7 ' + this._jhAgo(r.ago_s) + (r.asked_by ? ' \u00b7 asked by ' + r.asked_by : '');
     return [{ kind: 'jarvis', by: r.by, person: j.person || '', area_id: r.area_id, area: r.area, keys: this._jhAreaKeys(r.area, r.area_id),
               name: j.name, picture: j.picture, caption: cap }];
-  }
-
-  _jhJarvisMarkers() {
-    const j = this._jhJarvisRooms();
-    if (!j.rooms.length) return '';
-    return `<div class="jh-jarvis-markers" style="position:absolute;left:8px;top:8px;display:flex;flex-direction:column;gap:4px;pointer-events:none;z-index:3;">`
-      + j.rooms.map(r => `<div class="jh-jarvis-marker" style="display:flex;align-items:center;gap:6px;padding:3px 8px 3px 3px;border-radius:14px;background:rgba(0,0,0,.55);color:#fff;font-size:11px;">${this._jhJarvisFace(j, 22)}<span><b>${this._esc(j.name)}</b> · ${this._esc(r.area)} · ${this._esc(r.text)} · ${this._jhAgo(r.ago_s)}${r.asked_by ? ' · asked by ' + this._esc(r.asked_by) : ''}</span></div>`).join('')
-      + `</div>`;
   }
 
   _buildResidenceAnnotations() {
@@ -10399,7 +10375,7 @@ ${this._renderExcludedEntities(d)}
       proactive_questions_interactive: d.config?.proactive_questions_interactive !== false,
       quiet_hours_push_critical_only:  !!(d.config?.quiet_hours_push_critical_only),
       briefing_include_presence:       d.config?.briefing_include_presence !== false,
-      ollama_keep_warm:                d.config?.ollama_keep_warm !== false,
+      ollama_keep_warm:                !!(d.config?.ollama_keep_warm),   // jh-keepwarm-704: off unless switched on, like the Persona card
       goals_kernel_authoritative:      d.config?.goals_kernel_authoritative !== false,
       camera_audio_enabled:            !!(d.config?.camera_audio_enabled),
     };
@@ -11189,7 +11165,7 @@ ${this._renderExcludedEntities(d)}
       else if (kind === 'run') el.addEventListener('click', () => { el.disabled = true; set({ run_now: true }); });
       else if (card) el.addEventListener('click', async () => {
         try {
-          const res = await this._hass.callWS({ type: 'jarvis/weekly_review_action', id: card.getAttribute('data-wk-id'), action: kind });
+          const res = await this._hass.callWS({ type: 'jarvis/weekly_review_action', proposal_id: card.getAttribute('data-wk-id'), action: kind });
           this._toast(kind === 'approve' ? (res.ok ? '\u2713 applied (backup kept)' : '\u2717 not applied: ' + (res.reason || '')) : '\u2713 dismissed', res.ok === false ? 'err' : 'ok');
         } catch (err) { this._toast(`\u2717 weekly review \u2014 ${err?.message || err}`, 'err'); }
         await reload();
@@ -13458,6 +13434,8 @@ ${this._renderExcludedEntities(d)}
       return;
     }
 
+    if (document.hidden || this.isConnected === false || this._currentTab !== "dashboard") return;   // jh-cam-hidden-704: no new stream for a tab nobody sees
+
     if (!entity) {
       feed.querySelector("img")?.remove();
       if (!feed.querySelector(".cam-none")) {
@@ -14786,8 +14764,6 @@ ${this._renderExcludedEntities(d)}
     for (const c of [own, s.last]) if (c && this._facesCamOk(c)) return c;
     return this._facesBestCam();
   }
-
-  _facesSnapCamShown() { return this._facesSnapCamFor(""); }
 
   _jhCamArea(eid) {
     const h = this._hass || {};
@@ -18893,7 +18869,7 @@ ${this._renderExcludedEntities(d)}
   .cam-vig { position: absolute; inset: 0; z-index: 3; pointer-events: none;
     background: radial-gradient(ellipse 78% 80% at 50% 46%, transparent 55%, rgba(0,0,0,0.7) 100%); }
   /* jh-r34-cam-scan (step 178): .cam-scan rule removed */
-  .cam-tag { position: absolute; top: 8px; left: 10px; z-index: 6; font-family: var(--font-mono);
+  .cam-feed > .cam-tag { position: absolute; top: 8px; left: 10px; z-index: 6; font-family: var(--font-mono);   /* jh-camtag-704: not the editor badges */
     font-size: 9px; letter-spacing: 0.08em; color: rgba(0,242,254,0.7); }
   .cam-focus { position: absolute; top: 8px; right: 10px; z-index: 6; font-family: var(--font-mono);
     font-size: 9px; letter-spacing: 0.08em; color: var(--red); display: flex; align-items: center; gap: 5px;

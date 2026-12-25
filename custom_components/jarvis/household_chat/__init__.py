@@ -446,9 +446,6 @@ class ChatHub:
                     out.append((interactive, contact))
         return out
 
-    def phone_sensors(self, user: str) -> list[str]:
-        return [sensor for sensor, _ in self.phones_of(user)]
-
     def owner_of_sensor(self, entity_id: str) -> str | None:
         ent = er.async_get(self.hass).async_get(entity_id)
         if not ent or not (ent.unique_id or "").endswith("interactive") or not ent.config_entry_id:
@@ -2053,7 +2050,8 @@ def _register_post_service(hass: HomeAssistant) -> None:
 
 
 COMMANDS = (ws_bootstrap, ws_history, ws_send, ws_edit, ws_react, ws_hide, ws_nudge, ws_read, ws_typing, ws_delete,
-            ws_clear, ws_mute, ws_settings, ws_subscribe, ws_view, ws_devices, ws_ai_get, ws_ai_set)
+            ws_clear, ws_mute, ws_settings, ws_subscribe, ws_view, ws_devices, ws_ai_get, ws_ai_set,
+            ws_search, ws_forward, ws_info)
 
 
 # ---- jh-calls-559 (step 559): the call commands and what they need (see ChatHub, "jh-calls-559", for how a call works)

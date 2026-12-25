@@ -176,13 +176,15 @@ async def async_import_to_floor(hass, entity_id: str, floor: str = "1f") -> dict
     # config store (runtime_config + config.json), so it shows up immediately and
     # survives restarts — same key the manual upload writes.
     from . import jarvis_config
-    try:
-        raw = jarvis_config.get("floor_plan_bg", {})
-    except Exception:
-        raw = {}
-    merged = _merge_background(raw, floor, data_url)
-    await hass.async_add_executor_job(
-        jarvis_config.set_many, {"floor_plan_bg": merged})
+    from .floorplan_bg import lock as _jh_lock702   # jh-fpbglock-702: read, merge and write together with the panel's upload command
+    async with _jh_lock702(hass):
+        try:
+            raw = jarvis_config.get("floor_plan_bg", {})
+        except Exception:
+            raw = {}
+        merged = _merge_background(raw, floor, data_url)
+        await hass.async_add_executor_job(
+            jarvis_config.set_many, {"floor_plan_bg": merged})
     # Mirror into the live runtime_config so the open panel re-renders at once.
     try:
         from .const import DOMAIN

@@ -143,7 +143,8 @@ def _load() -> list:
                            "src": str(e.get("src", ""))})
     except Exception:  # noqa: BLE001 - none yet, or unreadable: start empty
         ev = []
-    _EV = ev
+    if _EV is None:   # the read at start runs in a worker: what was added meanwhile stays
+        _EV = ev
     return _EV
 
 
@@ -384,6 +385,7 @@ def register(hass) -> None:
     if hass.data.get(DATA):
         return
     hass.data[DATA] = True
+    hass.async_add_executor_job(_load)   # read once off the event loop, before the first message asks for it
     import voluptuous as vol
     from homeassistant.components import websocket_api
 

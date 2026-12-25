@@ -310,7 +310,8 @@ def get_recent_activity(
 def get_activity_count_today() -> int:
     """Count of spoken announcements today."""
     try:
-        today = datetime.now(timezone.utc).replace(tzinfo=None).replace(hour=0, minute=0, second=0).isoformat()
+        from .const import jh_local_now, jh_local_to_utc   # jh-today-702: midnight of Home Assistant's day, as naive UTC like the stamps
+        today = jh_local_to_utc(jh_local_now().replace(hour=0, minute=0, second=0, microsecond=0)).isoformat()
         with _connect() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) FROM activity_log WHERE timestamp > ? AND was_spoken = 1",

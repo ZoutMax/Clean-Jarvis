@@ -31,7 +31,6 @@ WINDOW_MIN = 45         # ... within this many minutes of each other
 NEW_DAYS = 14
 MAX_IDEAS = 3           # new-automation proposals per week
 MAX_NAMES = 8           # names listed in an information line
-HAND_STATES = {"on": "turn_on", "off": "turn_off", "open": "open", "closed": "close"}
 SERVICES = {   # domain -> {state: service}
     "light": {"on": "turn_on", "off": "turn_off"}, "switch": {"on": "turn_on", "off": "turn_off"},
     "fan": {"on": "turn_on", "off": "turn_off"}, "input_boolean": {"on": "turn_on", "off": "turn_off"},
@@ -170,8 +169,7 @@ def fetch_hand(hass, entity_ids, start, end) -> dict:
 
 
 def read_house(hass, now) -> dict:
-    """What the ideas need from Home Assistant: {"names": {eid: name}, "new": [...], "unused": [...], "covered": {area: text}}. Runs in
-    the executor."""
+    """What the ideas need from Home Assistant: {"names": {eid: name}, "new": [...], "unused": [...]}. Runs in the executor."""
     from datetime import timedelta
     from homeassistant.components.automation import automations_with_entity
     from homeassistant.components.script import scripts_with_entity
@@ -202,7 +200,7 @@ def read_house(hass, now) -> dict:
             new.append({"entity_id": ent.entity_id, "name": name, "area": area.name if area else "", "area_id": aid or ""})
         elif sensor and (dom == "sensor" or dc in USEFUL_BINARY):
             unused.append(name)
-    return {"names": names, "new": sorted(new, key=lambda n: n["entity_id"]), "unused": sorted(set(unused)), "covered": {}}
+    return {"names": names, "new": sorted(new, key=lambda n: n["entity_id"]), "unused": sorted(set(unused))}
 
 
 def covered_rooms(autos, rooms) -> dict:

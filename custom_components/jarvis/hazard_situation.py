@@ -137,6 +137,12 @@ def mirror_freeze_sync(hass, action: str, reading: Optional[str] = None) -> None
         from .kernel import situation as S
         mgr = _get_manager(hass)
         cur = mgr.get(_freeze_situation_id) if _freeze_situation_id else None
+        if cur is None:   # jh-hazfreeze-702: an episode left open before a restart or reload is the one to resolve or reuse
+            for _jh_s702 in mgr.open_situations("hazard"):
+                if _jh_s702.subject == "freeze":
+                    cur = _jh_s702
+                    _freeze_situation_id = cur.id
+                    break
         episode_id: Optional[str] = None
 
         if action == "warning":

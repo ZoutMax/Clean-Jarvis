@@ -47,7 +47,6 @@ Everything follows Home Assistant's registries; nothing names one home.
 """
 from __future__ import annotations
 
-import asyncio
 import copy
 import hashlib
 import itertools
@@ -56,8 +55,6 @@ import logging
 import math
 import re
 from datetime import datetime as _datetime, timedelta, timezone as _timezone
-
-from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -680,7 +677,7 @@ def _energy_compact(home: Home, members) -> list:
 
 def _media_compact(home: Home, members) -> list:
     """One tile per media device: a TV's player, its remote and a cast player of the same name are one thing."""
-    out, seen = [], {}
+    seen = {}
     media = sorted([e for e in members if e["entity_id"].split(".")[0] in MEDIA_DOMAINS],
                    key=lambda e: (e["entity_id"].split(".")[0] != "media_player", e["entity_id"]))
     for e in media:

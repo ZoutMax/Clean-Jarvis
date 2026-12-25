@@ -11,8 +11,8 @@ where it can be read and edited in Settings > Automations; its settings are the 
     last pause_minutes (a hand change pauses the room: the automation never fights you);
   * the room has been empty for off_minutes (default 5, the panel setting is the default for new rooms) and lamps have been on at
     least that long: JARVIS remembers each lamp (on/off, brightness, colour or white, effect), then they go off. A lamp switched on
-    by hand a minute ago in an empty room is not fought. Step 420: after twice off_minutes empty, every lamp still on that was
-    not switched by a login goes off too (a lamp whose connection blipped had a fresh "last changed" and was never switched off);
+    by hand a minute ago in an empty room is not fought. Step 420: after twice off_minutes empty, a lamp with the label "Reconnecting lamp" that is
+    still on and was not switched by a login goes off too (its connection blips, so it had a fresh "last changed" and was never switched off);
   * night mode: nothing happens in a room while an input_boolean in that room carrying the label "Night mode" is on, or between
     night_from and night_to (HH:MM, empty = no window);
   * restart-safe: after a Home Assistant start or an automation reload the room is checked again one minute later (someone already
@@ -482,8 +482,8 @@ _T_DARK = ("{%- set dk = namespace(v=(state_attr('sun.sun', 'elevation') | float
            "{%- endfor -%}"
            "{%- set dark = dk.v -%}")
 # step 420: a lamp that was on before the room emptied also goes off when a connection blip reset its last_changed (a cloud lamp
-# that reconnects every few minutes never looked "on for off_minutes"): once the room is empty for twice off_minutes, every lamp
-# that is on and was not switched by a login (app / dashboard / voice) counts
+# that reconnects every few minutes never looked "on for off_minutes"): once the room is empty for twice off_minutes, a lamp with the
+# label "Reconnecting lamp" that is on and was not switched by a login (app / dashboard / voice) counts; other lamps keep the room's delay
 # step 450: an area label "Lights off after N min" (label id or name) sets that room's off delay; else off_minutes
 _T_OFFM = ("{%- set om = namespace(v=off_minutes | float(5)) -%}"
            "{%- for l in labels(area) -%}{%- set mm = (l ~ ' ' ~ (label_name(l) or '')) | lower | regex_findall('" + OFF_AFTER_RE + "') -%}"

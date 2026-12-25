@@ -425,10 +425,7 @@ async def async_overview_unsync(hass, url: str) -> list:
 
 
 async def _overview_unsync(hass, url: str) -> list:
-    from homeassistant.helpers.storage import Store
-    st = _state(hass)
-    mem_store = st.get("overview_store") or Store(hass, 1, "jarvis.overview_sync")
-    st["overview_store"] = mem_store
+    mem_store = _mem_store(hass)
     mem = (await mem_store.async_load()) or {}
     mine = mem.get(url) or {}
     store = _lovelace_dashboards(hass).get(url)
@@ -484,10 +481,7 @@ async def _overview_sync(hass) -> list:
         fresh = type(exc).__name__ == "ConfigNotFound"
     if not isinstance(cfg, dict) or "strategy" in cfg:
         return []
-    from homeassistant.helpers.storage import Store
-    st = _state(hass)
-    mem_store = st.get("overview_store") or Store(hass, 1, "jarvis.overview_sync")
-    st["overview_store"] = mem_store
+    mem_store = _mem_store(hass)
     mem = (await mem_store.async_load()) or {}
     if (mem.get(url) or {}).get("removed"):   # jh-r18-remove: Remove took the views out; only Set up brings them back
         return []
@@ -824,16 +818,7 @@ async def ws_chat_history(hass, connection, msg):
     cut = len(pairs) > msg["limit"]   # review round 4: more pairs than shown also means "Older chats"
     pairs = pairs[-msg["limit"]:]
     await hass.async_add_executor_job(_chat_answers, pairs)   # review round 3: an answer beyond the page edge
-    try:
-        from .household_chat import GROUP_LOGIN
-    except Exception:  # noqa: BLE001
-        GROUP_LOGIN = "JARVIS house group"
-    users = {}
-    for u in await hass.auth.async_get_users():
-        if not u.system_generated:
-            users[u.id] = u.name
-        elif u.name == GROUP_LOGIN:   # review 2026-11-15: JARVIS's answers in the house group chat
-            users[u.id] = "House group chat"
+    users = await _chat_users(hass)
     for p in pairs:
         p["who"] = users.get(p["user_id"]) or ("voice, no login" if not p["user_id"] else "former login")
     connection.send_result(msg["id"], {"entries": list(reversed(pairs)), "whos": await _chat_whos(hass, others, users),
@@ -866,18 +851,24 @@ def _assist_entry(t: dict) -> dict:
             "who": t.get("agent_name") or "Another assistant", "q": t.get("q", ""), "a": t.get("a", "")}
 
 
+async def _chat_users(hass) -> dict:
+    """{user id: name} of the logins that can have chats, plus JARVIS's own login under the name of the house group chat."""
+    try:
+        from .household_chat import GROUP_LOGIN
+    except Exception:  # noqa: BLE001
+        GROUP_LOGIN = "JARVIS house group"
+    users = {}
+    for u in await hass.auth.async_get_users():
+        if not u.system_generated:
+            users[u.id] = u.name
+        elif u.name == GROUP_LOGIN:   # review 2026-11-15: JARVIS's answers in the house group chat
+            users[u.id] = "House group chat"
+    return users
+
+
 async def _chat_whos(hass, others: list, users: dict | None = None) -> list:
     if users is None:
-        try:
-            from .household_chat import GROUP_LOGIN
-        except Exception:  # noqa: BLE001
-            GROUP_LOGIN = "JARVIS house group"
-        users = {}
-        for u in await hass.auth.async_get_users():
-            if not u.system_generated:
-                users[u.id] = u.name
-            elif u.name == GROUP_LOGIN:
-                users[u.id] = "House group chat"
+        users = await _chat_users(hass)
     whos = [{"id": "*", "name": "Everyone"}] + [{"id": k, "name": v or "?"} for k, v in sorted(users.items(), key=lambda kv: (kv[1] or "").casefold())] + [
         {"id": "", "name": "Voice, no login"}]
     agents = {}
@@ -956,8 +947,7 @@ async def async_setup(hass: HomeAssistant, entry) -> None:
         except Exception as exc:  # noqa: BLE001 - never break JARVIS
             _LOGGER.warning("JARVIS: answer watcher log not pruned: %s", type(exc).__name__)
     await watch_prune()
-    from datetime import timedelta as _td
-    entry.async_on_unload(async_track_time_interval(hass, watch_prune, _td(hours=WATCH_PRUNE_EVERY_H)))
+    entry.async_on_unload(async_track_time_interval(hass, watch_prune, timedelta(hours=WATCH_PRUNE_EVERY_H)))
 
     def stop_log():
         try:

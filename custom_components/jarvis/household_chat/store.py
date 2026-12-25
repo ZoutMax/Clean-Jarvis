@@ -72,6 +72,7 @@ MIME_EXT = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/
             "video/quicktime": "mov", "application/octet-stream": "bin"}
 ATTACH_KINDS = ("voice", "video", "file")   # step 558: a message can carry one of these instead of a photo
 UNSENT_PHOTO_DAYS = 1
+PART_FILE_AGE = 3600     # a partial upload file older than this (seconds) at start belongs to a lost upload
 
 
 def sniff(data: bytes) -> str | None:
@@ -239,6 +240,14 @@ class ChatStore:
             for row in old:
                 self._unlink(row["id"], row["mime"])
                 db.execute("DELETE FROM media WHERE id = ?", (row["id"],))
+            # a chunked upload keeps its state in memory only: after a restart its .part file is an orphan
+            for name in os.listdir(self.media_dir):
+                part = os.path.join(self.media_dir, name)
+                if name.endswith(".part") and time.time() - os.path.getmtime(part) > PART_FILE_AGE:
+                    try:
+                        os.remove(part)
+                    except OSError:
+                        pass
         self._run(go)
 
     # ---- reading

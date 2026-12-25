@@ -23,7 +23,6 @@ bell that every login reads. Nothing here names a home, a room, a person or a de
 """
 from __future__ import annotations
 
-import datetime as dt
 import json
 import logging
 import os
@@ -617,14 +616,15 @@ def register(hass) -> None:
                                            "proposals": [p for p in d["proposals"] if p.get("status") in ("pending", "applied", "stale", "info")]})
 
     @websocket_api.require_admin
-    @websocket_api.websocket_command({vol.Required("type"): "jarvis/weekly_review_action", vol.Required("id"): str,
+    @websocket_api.websocket_command({vol.Required("type"): "jarvis/weekly_review_action", vol.Required("proposal_id"): str,
                                       vol.Required("action"): vol.In(["approve", "dismiss"])})
     @websocket_api.async_response
     async def ws_action(hass_, connection, msg):
+        # "id" is the websocket message id; the proposal has its own key.
         if msg["action"] == "approve":
-            connection.send_result(msg["id"], await approve(hass_, msg["id"]))
+            connection.send_result(msg["id"], await approve(hass_, msg["proposal_id"]))
         else:
-            connection.send_result(msg["id"], {"ok": await dismiss(hass_, msg["id"])})
+            connection.send_result(msg["id"], {"ok": await dismiss(hass_, msg["proposal_id"])})
 
     @websocket_api.require_admin
     @websocket_api.websocket_command({vol.Required("type"): "jarvis/weekly_review_settings", vol.Optional("enabled"): bool,

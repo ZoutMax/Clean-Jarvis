@@ -14,4 +14,3 @@ MAX_VIDEO = 200 * 1024 * 1024   # a video
 MAX_FILE = 200 * 1024 * 1024    # any other file
 MAX_NAME = 120                  # characters of a file name that are kept
 PAGE = 50
-TYPING_GAP = 2.5

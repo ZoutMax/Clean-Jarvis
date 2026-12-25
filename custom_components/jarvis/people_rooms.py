@@ -1,7 +1,7 @@
 """Clean Jarvis step 198: where is each person (JARVIS option "Where is each person", jh_opt_whereis, off by default).
 
-Switching it on makes two helpers (Settings > Devices & services > Helpers, normal helpers you can see and change) and five
-ordinary automations (step 420: + the camera person sensor clear; label "JARVIS where is each person", yours to read and edit in Settings > Automations; their settings are
+Switching it on makes two helpers (Settings > Devices & services > Helpers, normal helpers you can see and change) and six
+ordinary automations (step 420: + the camera person sensor clear; step 470: + the self-healing after a start; label "JARVIS where is each person", yours to read and edit in Settings > Automations; their settings are
 their variables):
 
   * helper "JARVIS people in rooms" (input_text.jarvis_people_in_rooms, up to 255 characters): JSON {"<person id>": "<area id>",

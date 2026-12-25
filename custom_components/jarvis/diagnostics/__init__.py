@@ -282,16 +282,9 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict:
     except Exception as exc:
         diag["audio_routing_error"] = str(exc)[:200]
 
-    # Recent activity log tail — includes the reply-routing decisions (which
-    # speaker each spoken reply targeted, whether it reached a Cast speaker or
-    # fell back to the satellite), so a "no audible reply" issue is diagnosable
-    # straight from the download.
     # jh-diag-647: no log lines in a file that is shared (they hold what people said); the Logs page shows them to administrators
     diag["logs_note"] = ("The recent log and conversation lines are not part of this file because they hold what people in the home "
                          "said. Read them on the Logs page (administrators only).")
-
-    # Dedicated conversation/reply-routing log — survives observer/anomaly floods
-    # that evict the reply-delivery decisions from the main log above.
 
     # Final guarantee: whatever the collectors handed back, the download must be a
     # valid, parseable JSON file. HA serialises this with json.dumps; a non-string

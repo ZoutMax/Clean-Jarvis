@@ -108,8 +108,7 @@ class SavedHistoryCard extends HTMLElement {
     try {
       const r = await this._hass.callWS({ type: 'frontend/get_user_data', key: 'saved_history_views' });
       this._views = (r && Array.isArray(r.value)) ? r.value : [];
-      this._loaded = true;
-    } catch (e) { this._views = []; this._loaded = false; }
+    } catch (e) { this._views = []; }
     this._render();
   }
   // The latest list from HA (another device may have changed it). A read that fails throws, so nothing is saved over the
@@ -117,7 +116,6 @@ class SavedHistoryCard extends HTMLElement {
   async _fresh() {
     const r = await this._hass.callWS({ type: 'frontend/get_user_data', key: 'saved_history_views' });
     if (r && r.value != null && !Array.isArray(r.value)) throw new Error('the saved views could not be read');
-    this._loaded = true;
     return (r && Array.isArray(r.value)) ? r.value : [];
   }
   _change(fn) {   // re-fetch, apply the change, save, one at a time: no lost views when two devices edit

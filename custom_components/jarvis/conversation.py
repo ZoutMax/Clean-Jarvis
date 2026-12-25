@@ -520,6 +520,7 @@ def _jh_live_names(hass, kind: str, state_on: bool) -> list:
         reg = _er.async_get(hass)
     except Exception:
         reg = None
+    heaters = _jh_heater_ids(hass) if kind != "lights" else ()   # read once, not once per state
     out = []
     for st in hass.states.async_all():
         eid = st.entity_id
@@ -528,7 +529,7 @@ def _jh_live_names(hass, kind: str, state_on: bool) -> list:
         if kind == "lights":   # jh-r4-no-manual-light (review round 4): a manual heater shown as a light is no light to offer
             ok = dom == "light" and not _jh_manual_light(hass, eid)
         else:
-            ok = eid in _jh_heater_ids(hass)   # review 2026-11-15: the kit's live heaters, never a manual_heater plug
+            ok = eid in heaters   # review 2026-11-15: the kit's live heaters, never a manual_heater plug
         if not ok or st.state in ("unavailable", "unknown"):
             continue
         ent = reg.async_get(eid) if reg is not None else None
@@ -579,29 +580,6 @@ def jh_vague_question(hass, text: str, history: list, honorific: str) -> str:
             return f"{lead}{h}? " + _jh_conv_t(hass, "jh_vague_propose_" + act, kind=kind_word, names=shown)
         return f"{lead}{h}? " + _jh_conv_t(hass, "jh_vague_none_" + act, kind=kind_word)
     return f"{lead}{h}? " + _jh_conv_t(hass, "jh_vague_nothing")
-
-
-def _jh_vague_question_en(hass, text: str, history: list, honorific: str) -> str:
-    """The clarifying question for a vague command: what is meant, with a proposal when the last question makes it clear."""
-    t = (text or "").lower()
-    act = "off" if _jh_vre.search(r"\b(?:off|uit)\b", t) else ("on" if _jh_vre.search(r"\b(?:on|aan)\b", t) else "")
-    lead = "Do all of what" if _jh_vre.search(r"\b(?:all|alles|allemaal)\b", t) else (f"Turn {act} what" if act else "Do what")
-    h = f", {honorific}" if honorific else ""
-    prev = next((str(m.get("content") or "") for m in reversed(history or []) if m.get("role") == "user"), "").lower()
-    kind = next((k for k, words in _JH_KINDS if any(_jh_vre.search(rf"\b{w}\b", prev) for w in words)), None)
-    if not act and kind:
-        if _jh_vre.search(r"\b(?:on|aan)\b\W*$", prev) or _jh_vre.search(r"\b(?:are|is|staan|staat)\b.*\b(?:on|aan)\b", prev):
-            act = "off"
-        elif _jh_vre.search(r"\b(?:off|uit)\b", prev):
-            act = "on"
-    if kind and act:
-        names = _jh_live_names(hass, kind, state_on=(act == "off"))
-        if names:
-            shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
-            return f"{lead}{h}? Turn {act} the {kind} that are {'on' if act == 'off' else 'off'} now ({shown})?"
-        return f"{lead}{h}? No {kind} are {'on' if act == 'off' else 'off'} right now. Tell me what you would like me to do."
-    return (f"{lead}{h}? I have nothing recent to go on. Tell me what to do, for example "
-            f"\"turn off the living room lights\".")
 
 
 # Review round 3: a proactive offer can be answered for 10 minutes; after that it no longer takes a "yes" or turns off the vague

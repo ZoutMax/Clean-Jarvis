@@ -225,6 +225,9 @@ def delete_source(filename: str) -> dict:
     its chunks from FTS/chroma and its vectors from the embedding store. Returns
     {"ok", "filename", "error"?}. Never raises."""
     safe = _safe_filename(filename)
+    _jh_raw702 = os.path.basename(str(filename or "").replace("\\", "/").strip())   # jh-delraw-702: a file dropped into the folder keeps its own name
+    if _jh_raw702 not in ("", ".", "..") and os.path.splitext(_jh_raw702)[1].lower() in _SUPPORTED and (Path(DOCS_DIR) / _jh_raw702).is_file():
+        safe = _jh_raw702
     if not safe:
         return {"ok": False, "error": "invalid filename"}
     # purge chunks (FTS + chroma)
