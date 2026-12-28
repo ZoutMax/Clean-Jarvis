@@ -1,0 +1,13 @@
+{
+  "id": "coder",
+  "order": 32,
+  "title": "Coder workspace",
+  "cmd": ["{python}", "-u", "C:\\Coder\\coder_service.py"],
+  "cwd": "C:\\Coder",
+  "needs_paths": ["C:\\Coder\\coder_service.py", "C:\\Coder\\coder.json"],
+  "bind_port": 8906,
+  "health": {"type": "http", "url": "http://127.0.0.1:8906/health", "interval_s": 60, "grace_s": 30, "fails": 3, "timeout_s": 10},
+  "restart": {"min_s": 5, "max_s": 120},
+  "stdout_file": "C:\\Coder\\coder-service.log",
+  "busy_retry_s": 2
+}

@@ -63,8 +63,9 @@ def room_helpers(home: dict) -> dict:
 def switch_config(area_id: str, name: str, helper: str, status) -> dict:
     """One template switch (the layout of Home Assistant's template integration, an item of a "switch:" list)."""
     if status:
-        text = ("{% set s = states('" + status + "') %}{% if s not in " + UNKNOWN + " %}{{ s }}{% else %}"
-                "{{ 'On' if is_state('" + helper + "', 'on') else 'Off' }}{% endif %}")
+        # step 714: a text that says the opposite of the switch ("On - ..." while it is off) is not shown: the controller has yet to write it
+        text = ("{% set s = states('" + status + "') %}{% set on = is_state('" + helper + "', 'on') %}"
+                "{% if s not in " + UNKNOWN + " and s.startswith('On') == on %}{{ s }}{% else %}{{ 'On' if on else 'Off' }}{% endif %}")
     else:
         text = "{{ 'On' if is_state('" + helper + "', 'on') else 'Off' }}"
     return {"name": "%s Heater" % name, "unique_id": UID_PREFIX + area_id,

@@ -7,7 +7,10 @@ read live, never a fixed name) and the NEXT STEP in plain words. Nothing to fix:
   missing set-up   no vision model while cameras exist; nowhere to send alerts (no notify service, no phone with the app); a room with
                    lamps but no presence sensor while presence lighting is on; a room with a heater but no temperature sensor
   sensors          devices unavailable, quiet for much longer than their own rhythm, or missing events (sensor_watch rules)
+                   step 535b: no "missing events" for a device that is demonstrably alive (an entity of it reported, or Zigbee heard it,
+                   within the window), nor for a door or window while no person came or went in that time
   batteries        a battery under 20 percent (sensor_watch rules)
+                   step 535b: not for phones and tablets (the Home Assistant app) or a device that is charging or says it is rechargeable
   integrations     Home Assistant integrations that wait to retry (setup_retry) or failed to set up
   options          a JARVIS option that is switched on while what it needs is missing (the table OPTION_NEEDS, one line each)
   system           an announcement queue that never opened (the boot guard) and long stalls of Home Assistant's event loop (the loop watch);
@@ -21,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import sys
 import time
 
 _LOGGER = logging.getLogger(__name__)
@@ -32,6 +36,10 @@ LOOP_WINDOW_S = 86400
 LOOP_CORE_REPEAT = 3       # step 539: a stall inside Home Assistant itself is reported only when it came this often in the last day
 BOOT_WAIT_S = 600          # the announcement queue must be open this long after the integration started
 PRESENCE_CLASSES = ("occupancy", "presence", "motion")
+OPENING_CLASSES = ("door", "window", "opening", "garage_door")
+MISSING_DAYS = 3
+START_GRACE_S = 900        # step 535b: what was written while Home Assistant started is no sign of life and no movement
+NEVER_S = 10 ** 9          # step 535b: "no change seen", as an age in seconds
 SENSOR_KINDS = {"unavailable": "sensors", "quiet": "sensors", "missing": "sensors", "battery": "batteries"}
 GROUPS = ("inputs", "sensors", "batteries", "integrations", "options", "housekeeping", "system")
 
@@ -194,6 +202,20 @@ def _day(ts) -> str:
         return "?"
 
 
+def _false_alarm(ctx: dict, f: dict) -> bool:
+    """Step 535b: True for a "missing" or "battery" finding that what is known of the device (ctx["devices"]) shows to be wrong."""
+    dev = (ctx.get("devices") or {}).get(f.get("id")) or {}
+    if f.get("kind") == "battery":
+        return bool(dev.get("mobile") or dev.get("charging"))
+    if f.get("kind") != "missing":
+        return False
+    window = int(f.get("days") or MISSING_DAYS) * 86400
+    if dev.get("seen") is not None and dev["seen"] <= window:
+        return True
+    still = ctx.get("people_still_s")   # None: no person is tracked, so nothing is known about who came or went
+    return bool(dev.get("opening") and still is not None and still > window)
+
+
 def diagnose(ctx: dict, lang: str = "en") -> list:
     """ctx (see read_house) -> [{"id", "group", "level", "what", "where", "next"}], urgent first, then by group and place. Pure."""
     t = _t(lang)
@@ -215,7 +237,7 @@ def diagnose(ctx: dict, lang: str = "en") -> list:
             add("heat:" + str(r.get("area_id")), "inputs", "warn", t["heat_w"], name, t["heat_n"])
     for f in ctx.get("sensor_findings", []):
         k = f.get("kind")
-        if k not in SENSOR_KINDS:
+        if k not in SENSOR_KINDS or _false_alarm(ctx, f):
             continue
         place = " / ".join(x for x in (f.get("room") or t["no_room"], f.get("device")) if x)
         dev = f.get("device") or "?"
@@ -339,6 +361,61 @@ def entry_ignored(device_label_sets) -> bool:
     return bool(sets) and all(sensor_watch._ignored(ls) for ls in sets)
 
 
+def zigbee_last_seen(hass) -> dict:
+    """Step 535b: {ieee: time Zigbee last heard the device} from the running ZHA integration; {} without it. Nothing is imported."""
+    try:
+        helpers = sys.modules.get("homeassistant.components.zha.helpers")
+        if helpers is None:
+            return {}
+        proxies = helpers.get_zha_gateway_proxy(hass).device_proxies
+        return {str(ieee): float(p.device.last_seen) for ieee, p in proxies.items() if p.device.last_seen}
+    except Exception:  # noqa: BLE001 - ZHA not ready or changed: the entities' own reports are used
+        return {}
+
+
+def _stamp(st, *names):
+    """The first of these times the state has, as a timestamp; None when it has none."""
+    for n in names:
+        v = getattr(st, n, None)
+        if v is not None:
+            return v.timestamp()
+    return None
+
+
+def _started():
+    try:
+        from . import websocket as ws
+        return float(getattr(ws, "_STARTUP_TS", None) or 0) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _device_facts(facts: dict, ent, dev, st, now: float, since: float, heard: dict) -> None:
+    """Step 535b: adds what this entity says about its device to facts[device id]."""
+    d = facts.get(ent.device_id)
+    if d is None:
+        ids = getattr(dev, "identifiers", None) or ()
+        d = facts[ent.device_id] = {"seen": None, "mobile": any(i[0] == "mobile_app" for i in ids), "charging": False, "opening": False}
+        for i in ids:
+            if i[0] == "zha" and str(i[1]) in heard:
+                d["seen"] = max(0.0, now - heard[str(i[1])])
+    platform = getattr(ent, "platform", None)
+    value = str(st.state).strip().casefold()
+    dc = st.attributes.get("device_class")
+    if platform == "mobile_app":
+        d["mobile"] = True
+    if ent.domain == "binary_sensor" and dc == "battery_charging":
+        d["charging"] = d["charging"] or value == "on"
+    elif ent.domain == "sensor" and value in ("charging", "rechargeable"):
+        d["charging"] = True
+    if ent.domain == "binary_sensor" and dc in OPENING_CLASSES:
+        d["opening"] = True
+    at = _stamp(st, "last_reported", "last_updated")
+    if at is not None and at > since and value not in ("unavailable", "unknown") and platform != "jarvis":
+        age = max(0.0, now - at)
+        d["seen"] = age if d["seen"] is None else min(d["seen"], age)
+
+
 def read_house(hass) -> dict:
     """The snapshot diagnose() needs, from Home Assistant's registries, states and services. Reads only. Runs on the loop (no recorder)."""
     from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er, label_registry as lr
@@ -350,15 +427,24 @@ def read_house(hass) -> dict:
 
     rooms, heater_devs, cameras, persons, speakers = {}, set(), 0, 0, 0
     temps = []
+    now, started = time.time(), _started()
+    since = started + START_GRACE_S if started else 0
+    facts, heard, people_still = {}, zigbee_last_seen(hass), None
     for ent in ereg.entities.values():
         st = hass.states.get(ent.entity_id)
         if ent.disabled_by or st is None:
             continue
         dev = dreg.async_get(ent.device_id) if ent.device_id else None
+        if ent.device_id:
+            _device_facts(facts, ent, dev, st, now, since, heard)
         if ent.domain == "camera":
             cameras += 1
         elif ent.domain == "person":
             persons += 1
+            at = _stamp(st, "last_changed")
+            if at is not None and st.state not in ("unavailable", "unknown"):
+                age = max(0.0, now - at) if at > since else NEVER_S
+                people_still = age if people_still is None else min(people_still, age)
         elif ent.domain == "media_player":
             speakers += 1
         aid = ent.area_id or (dev.area_id if dev else None)
@@ -410,12 +496,6 @@ def read_house(hass) -> dict:
     except Exception:  # noqa: BLE001
         pass
     buf = (hass.data.get(domain) or {}).get("_alert_buffer") if isinstance(hass.data.get(domain), dict) else None
-    started = None
-    try:
-        from . import websocket as ws
-        started = getattr(ws, "_STARTUP_TS", None)
-    except Exception:  # noqa: BLE001
-        pass
     loop = {}
     try:
         from . import loop_watch
@@ -431,7 +511,7 @@ def read_house(hass) -> dict:
             "tuya": any(e["domain"] in ("tuya", "tuya_local") for e in entries),
             "boot": {"exists": buf is not None, "ready": bool(getattr(buf, "ready", True)),
                      "pending": buf.pending() if buf is not None else 0, "age": time.time() - started if started else 0},
-            "loop": loop, "sensor_findings": [], "voice": voice_problems(hass)}
+            "loop": loop, "sensor_findings": [], "voice": voice_problems(hass), "devices": facts, "people_still_s": people_still}
 
 
 SENSORS_KEY = "jh_health_doctor_sensors"

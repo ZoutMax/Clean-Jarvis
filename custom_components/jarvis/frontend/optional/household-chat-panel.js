@@ -118,6 +118,9 @@ const T = {
     search: "Search", searchPlaceholder: "Search in this chat", searchHint: "Type to find messages in this chat.", noHits: "No messages found.",
     fullscreen: "Full screen", close: "Close", forward: "Forward", forwarded: "Forwarded", forwardTo: "Forward to", forwardDone: "Forwarded", forwardFailed: "Could not forward to some chats.",
     info: "Info", infoTitle: "Message info", delivered: "Delivered", readBy: "Read", notYet: "Not yet", yes: "Yes", noOthers: "Nobody else can see this message.",
+    propHead: "Change for approval", propNew: "new file", propShow: "Show the change", propHide: "Hide the change", propYes: "Approve", propNo: "Reject",
+    propAsk: "Make this change now? The old files are kept as a backup.", propNoAsk: "Reject this change?", propGone: "This proposal is no longer in the list.",
+    propState: { waiting: "Waiting for approval", applying: "Being made and checked\u2026", applied: "Approved and made", rejected: "Rejected", undone: "Undone: the check found errors", failed: "Not made" },
     emojiGroups: { recent: "Recent", smileys: "Smileys", people: "People", nature: "Animals & nature", food: "Food & drink",
       activity: "Activities & travel", objects: "Objects", symbols: "Symbols & flags" },
   },
@@ -146,6 +149,9 @@ const T = {
     search: "Zoeken", searchPlaceholder: "Zoek in deze chat", searchHint: "Typ om berichten in deze chat te vinden.", noHits: "Geen berichten gevonden.",
     fullscreen: "Volledig scherm", close: "Sluiten", forward: "Doorsturen", forwarded: "Doorgestuurd", forwardTo: "Doorsturen naar", forwardDone: "Doorgestuurd", forwardFailed: "Doorsturen naar sommige chats lukte niet.",
     info: "Info", infoTitle: "Berichtinfo", delivered: "Afgeleverd", readBy: "Gelezen", notYet: "Nog niet", yes: "Ja", noOthers: "Niemand anders kan dit bericht zien.",
+    propHead: "Wijziging ter goedkeuring", propNew: "nieuw bestand", propShow: "Toon de wijziging", propHide: "Verberg de wijziging", propYes: "Goedkeuren", propNo: "Afwijzen",
+    propAsk: "Deze wijziging nu uitvoeren? De oude bestanden worden bewaard.", propNoAsk: "Deze wijziging afwijzen?", propGone: "Dit voorstel staat niet meer in de lijst.",
+    propState: { waiting: "Wacht op goedkeuring", applying: "Wordt uitgevoerd en gecontroleerd\u2026", applied: "Goedgekeurd en uitgevoerd", rejected: "Afgewezen", undone: "Teruggedraaid: de controle vond fouten", failed: "Niet uitgevoerd" },
     emojiGroups: { recent: "Recent", smileys: "Smileys", people: "Mensen", nature: "Dieren en natuur", food: "Eten en drinken",
       activity: "Activiteiten en reizen", objects: "Voorwerpen", symbols: "Symbolen en vlaggen" },
   },
@@ -364,7 +370,7 @@ header .av .dot { width:11px; height:11px; border-color:var(--app-header-backgro
 .dialog { position:absolute; inset:0; background:rgba(0,0,0,.4); display:flex; align-items:center; justify-content:center; z-index:8; }
 .dialog .box { background:var(--card-background-color); border-radius:12px; padding:20px; max-width:340px; margin:16px; }
 .dialog .btns { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
-.dialog .btns button { background:none; border:none; color:var(--accent); font:inherit; font-weight:500; padding:8px 12px; cursor:pointer; }
+.dialog .btns button { background:none; border:none; color:var(--accent); font:inherit; font-weight:500; padding:8px 12px; min-width:44px; min-height:44px; cursor:pointer; }
 .quote { border-left:4px solid var(--qc, var(--accent)); background:rgba(127,127,127,.14); border-radius:6px;
   padding:4px 8px; margin:0 0 4px; font-size:13px; cursor:pointer; overflow:hidden; }
 .quote .qn { font-weight:500; color:var(--qc, var(--accent)); font-size:12.5px; }
@@ -377,6 +383,27 @@ header .av .dot { width:11px; height:11px; border-color:var(--app-header-backgro
 .m { flex-wrap:wrap; }
 .m .reacts { flex-basis:100%; }
 .edited { font-style:italic; margin-right:3px; }
+/* step 716: a change of the Coder that waits for approval */
+.bubble.prop { width:min(92%, 620px); max-width:none; box-sizing:border-box; }
+.prop .ph { font-size:12.5px; color:var(--secondary-text-color); padding-right:26px; }
+.prop .pt2 { font-weight:500; margin:2px 0 4px; overflow-wrap:anywhere; }
+.prop .pr { white-space:pre-wrap; overflow-wrap:anywhere; }
+.prop .pf { display:flex; justify-content:space-between; gap:10px; font-size:13px; margin-top:6px; }
+.prop .pf span:first-child { overflow-wrap:anywhere; min-width:0; }
+.prop .pf span:last-child { white-space:nowrap; color:var(--secondary-text-color); }
+.prop .pd { margin:6px 0 0; max-height:50vh; overflow:auto; overscroll-behavior:contain; background:rgba(127,127,127,.12); border-radius:6px; padding:6px 0;
+  font:12px/1.45 ui-monospace,Consolas,Menlo,monospace; -webkit-user-select:text; user-select:text; }
+.prop .pd div { white-space:pre-wrap; overflow-wrap:anywhere; padding:0 8px; }
+.prop .pd .add { background:rgba(46,160,67,.24); }
+.prop .pd .del { background:rgba(218,54,51,.24); }
+.prop .pd .at { color:var(--secondary-text-color); }
+.prop .ps { font-size:13px; font-weight:500; margin-top:8px; overflow-wrap:anywhere; }
+.prop .pb { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+.prop .pb button { flex:1 1 120px; min-height:44px; border-radius:22px; border:1px solid var(--divider-color); background:transparent; color:inherit; font:inherit;
+  font-size:14.5px; font-weight:500; padding:6px 14px; cursor:pointer; }
+.prop .pb button.yes { background:var(--accent); border-color:var(--accent); color:#fff; }
+.prop .pb button:disabled { opacity:.5; cursor:default; }
+.prop .pb button.show { flex-basis:100%; }
 .flash .bubble { animation:flash 1.2s; }
 @keyframes flash { 0%,60% { box-shadow:0 0 0 3px var(--accent); } 100% { box-shadow:0 1px .5px rgba(0,0,0,.13); } }
 .bar { display:flex; align-items:center; gap:8px; padding:6px 10px 0; background:var(--card-background-color); }
@@ -670,6 +697,9 @@ class HouseholdChatPanel extends HTMLElement {
       const list = this._msgs.get(ev.conv);
       const msg = list && list.find((x) => x.id === ev.message_id);
       if (msg) { msg.reactions = ev.reactions; if (this._open === ev.conv) this._renderMessages("keep"); }
+    } else if (ev.type === "proposal") {   // step 716: it was decided, or its outcome is known
+      (this._props = this._props || new Map()).delete(ev.id);
+      if (this._open === ev.conv) this._renderMessages("keep");
     } else if (ev.type === "hidden") {
       const list = this._msgs.get(ev.conv);
       if (list) this._msgs.set(ev.conv, list.filter((x) => x.id !== ev.message_id));
@@ -1246,7 +1276,8 @@ class HouseholdChatPanel extends HTMLElement {
         if (m.photo || m.localPhoto) b.appendChild(this._photo(m));
         const att = m.attach || m.localAttach;   // step 558
         if (att) b.appendChild(att.kind === "voice" ? this._voiceBubble(m, att) : att.kind === "video" ? this._videoBubble(m, att) : this._fileBubble(m, att));
-        if (m.text) b.appendChild(this._linkify(m.text));
+        if (m.kind === "proposal") { b.classList.add("prop"); this._proposal(b, m); }   // step 716
+        else if (m.text) b.appendChild(this._linkify(m.text));
       }
       const meta = el("span", "meta");
       if ((m.photo || m.localPhoto) && !m.text && !m.reply && !m.fwd && !m.deleted) b.classList.add("photoonly");   // step 562: the time sits on the picture
@@ -1729,6 +1760,68 @@ class HouseholdChatPanel extends HTMLElement {
 
   _react(m, emoji) {
     this._hass.callWS({ type: "household_chat/react", message_id: m.id, emoji }).catch((err) => this._toast(String((err && err.message) || err)));
+  }
+
+  // step 716: a change the Coder tool set proposes. The message says which one (ref); what it is and how it stands is read live, so
+  // every approver sees the same state. The difference is shown as plain text, never as HTML.
+  _proposal(b, m) {
+    this._props = this._props || new Map();
+    this._propOpen = this._propOpen || new Set();
+    const p = this._props.get(m.ref);
+    if (!p) {
+      b.appendChild(el("div", "pr", m.text || this.t.propHead));
+      this._props.set(m.ref, { loading: true });
+      this._hass.callWS({ type: "jarvis/coder_proposal", proposal: m.ref }).then((r) => this._props.set(m.ref, r), () => this._props.set(m.ref, { gone: true }))
+        .then(() => this._renderMessages("keep-or-bottom"));
+      return;
+    }
+    if (p.loading || p.gone) {
+      b.appendChild(el("div", "pr", m.text || this.t.propHead));
+      if (p.gone) b.appendChild(el("div", "ps", this.t.propGone));
+      return;
+    }
+    b.appendChild(el("div", "ph", this.t.propHead));
+    b.appendChild(el("div", "pt2", p.title));
+    b.appendChild(el("div", "pr", p.reason));
+    for (const f of p.files) {
+      const row = el("div", "pf");
+      row.appendChild(el("span", "", f.path));
+      row.appendChild(el("span", "", (f.new ? this.t.propNew + "  " : "") + `+${f.added} \u2212${f.removed}`));
+      b.appendChild(row);
+    }
+    const open = this._propOpen.has(m.ref);
+    if (open) {
+      const d = el("div", "pd");
+      d.tabIndex = 0;
+      for (const line of p.diff.split("\n")) {
+        const head = line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@");
+        d.appendChild(el("div", head ? "at" : line[0] === "+" ? "add" : line[0] === "-" ? "del" : "", line || " "));
+      }
+      b.appendChild(d);
+    }
+    b.appendChild(el("div", "ps", (this.t.propState[p.status] || p.status) + (p.by && p.status !== "waiting" ? ` (${p.by})` : "")));
+    const bar = el("div", "pb");
+    const button = (cls, text, go) => {
+      const x = el("button", cls, text);
+      x.type = "button";
+      x.addEventListener("click", (e) => { e.stopPropagation(); go(); });
+      bar.appendChild(x);
+      return x;
+    };
+    button("show", open ? this.t.propHide : this.t.propShow, () => { open ? this._propOpen.delete(m.ref) : this._propOpen.add(m.ref); this._renderMessages("keep"); })
+      .setAttribute("aria-expanded", String(open));
+    if (p.can_decide) {
+      const decide = (approve) => this._confirm(approve ? this.t.propAsk : this.t.propNoAsk, () => {
+        for (const x of bar.querySelectorAll("button")) x.disabled = true;
+        this._hass.callWS({ type: "jarvis/coder_decide", proposal: m.ref, approve }).then((r) => this._props.set(m.ref, r), (err) => {
+          this._props.delete(m.ref);
+          this._toast(String((err && err.message) || err));
+        }).then(() => this._renderMessages("keep"));
+      });
+      button("no", this.t.propNo, () => decide(false));
+      button("yes", this.t.propYes, () => decide(true));
+    }
+    b.appendChild(bar);
   }
 
   _messageMenu(m, x, y) {

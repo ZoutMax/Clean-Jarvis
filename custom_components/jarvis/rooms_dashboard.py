@@ -31,6 +31,13 @@ login) with one drag-and-drop tab ("sections" view, built-in cards only) per Hom
   * Camera pictures (step 450): tap, hold and double-tap are "none" (a press opens no pop-up video; the camera control pad
     keeps the press). Every run adds that to a camera picture card that has no action of its own, on every tab; an action the
     owner chose is kept.
+  * Heater colours (step 714): the switch of a heater room that has a status text is shown grey only while the heater is off. Home
+    Assistant colours a tile only while its entity is on, and in Auto the switch is off, so each status has a coloured tile of the
+    status text (orange heating, green target reached, blue waiting or door open; a press switches the same switch) and visibility
+    conditions show one tile at a time: an "On - ..." colour only while the switch is on, an "Auto - ..." one only while it is off, so a
+    press changes the tile at once, before the text is written again. Heater tiles from an older layout, on every tab, get this once.
+  * Heater copies (step 722): a heater's entity with its tile in a tab's Heaters group loses a second, unchanged card in another
+    of this page's groups on that tab. The owner's own cards and headings are left.
   * Renames and removals (step 450): the memory holds the entity id of every registered entity under its stable registry id.
     A run finds an entity renamed in Settings > Entities and puts the new entity id on every card (stacks, conditions, entity
     lists), then drops the cards of entities that were removed from the registry or are disabled (an entity that was never in
@@ -362,7 +369,7 @@ def gone_entities(home: Home, known) -> set:
     return gone
 
 
-_ENTITY_KEYS = ("entity", "camera_image")
+_ENTITY_KEYS = ("entity", "camera_image", "entity_id")   # entity_id: the target of a card's action
 
 
 def rename_cards(cfg, renames: dict) -> int:
@@ -405,7 +412,7 @@ def drop_cards(cfg, gone) -> int:
     n = 0
 
     def referenced(c):
-        return isinstance(c, dict) and isinstance(c.get("entity"), str) and c["entity"] in gone
+        return isinstance(c, dict) and ((isinstance(c.get("entity"), str) and c["entity"] in gone) or heater_of(c) in gone)
 
     def walk(obj):
         nonlocal n
@@ -518,6 +525,223 @@ def climate_cards(home: Home, cfg, done) -> set:
                 walk(v)
     walk(cfg)
     return changed
+
+
+HEATER_COLOURS = (("orange", ("heating",)), ("green", ("reached",)), ("blue", ("waiting", "door")))   # step 714: keys of heating_rooms.STATUS_WORDS
+
+
+def heater_status_id(home: Home, e):
+    """Step 714: the status text (input_text labelled "Heater status") of the room a heater switch was made for; None: it has none."""
+    area = str(e.get("unique_id") or "")[len("jh_heater_switch_"):]
+    return next(iter(sorted(x["entity_id"] for x in home.entities if x["entity_id"].startswith("input_text.") and home.area_of(x) == area
+                            and not x.get("disabled_by") and not x.get("hidden_by") and _jh_target_slider(x))), None)
+
+
+def heater_of(card):
+    """Step 714: the heater switch a coloured status tile stands for; None: another card."""
+    if not isinstance(card, dict) or "color" not in card or not str(card.get("entity") or "").startswith("input_text."):
+        return None
+    act = card.get("icon_tap_action")
+    target = act.get("target") if isinstance(act, dict) and act.get("perform_action") == "switch.toggle" else None
+    return target.get("entity_id") if isinstance(target, dict) and isinstance(target.get("entity_id"), str) else None
+
+
+def heater_visible(status_id: str, switch_id: str, colour=None) -> list:
+    """Step 714: when a heater's tile of this colour shows (None: the switch's own grey tile, whenever no colour does)."""
+    from .heating_rooms import STATUS_MODES, status_texts
+
+    def state(eid, value):
+        return {"condition": "state", "entity": eid, "state": value}
+    ors = [{"condition": "and", "conditions": [state(status_id, [t for t in status_texts(*words) if t.startswith(mode)]),
+                                               state(switch_id, "on" if mode == "On" else "off")]}
+           for c, words in HEATER_COLOURS if colour in (None, c) for mode in STATUS_MODES]
+    one = {"condition": "or", "conditions": ors}
+    return [one if colour else {"condition": "not", "conditions": [one]}]   # Home Assistant's "not" of a list is "not all of them"
+
+
+def _heater_visible_first(status_id: str, colour=None) -> list:
+    """The conditions of the first version of step 714 (the text alone), to recognise its tiles."""
+    from .heating_rooms import status_texts
+    texts = [t for c, words in HEATER_COLOURS if colour in (None, c) for t in status_texts(*words)]
+    return [{"condition": "state", "entity": status_id, "state" if colour else "state_not": texts}]
+
+
+def heater_tiles(card: dict, status_id: str) -> list:
+    """Step 714: one heater switch tile -> itself (grey: off, or no status) and a tile of the status text per colour, one of them
+    visible at a time. They look the same (the room's name, the text) and a press or a hold does the same as on the switch's tile."""
+    eid = card["entity"]
+
+    def same(action, default):   # what the switch's tile does, asked from a tile of another entity
+        action = action if isinstance(action, dict) else {"action": default}
+        if action.get("action") == "toggle":
+            return dict({k: v for k, v in action.items() if k != "action"},
+                        action="perform-action", perform_action="switch.toggle", target={"entity_id": eid})
+        return dict(action, entity=eid) if action.get("action") == "more-info" and "entity" not in action else dict(action)
+    out = [dict(copy.deepcopy(card), visibility=heater_visible(status_id, eid))]
+    for colour, _words in HEATER_COLOURS:
+        c = {k: copy.deepcopy(v) for k, v in card.items() if k not in ("state_content",)}
+        c.update(entity=status_id, color=colour, tap_action=same(card.get("tap_action"), "more-info"),
+                 icon_tap_action=same(card.get("icon_tap_action"), "toggle"), hold_action=same(card.get("hold_action"), "more-info"),
+                 visibility=heater_visible(status_id, eid, colour))
+        c.setdefault("name", [{"type": "area"}, {"type": "text", "text": "Heater"}])   # the switch's own name, live: "<Room> Heater"
+        out.append(c)
+    return out
+
+
+def heater_cards(home: Home, cfg, done) -> set:
+    """Step 714: every heater switch tile without a colour or condition of its own gets the coloured tiles, once per switch (done =
+    the switches handled before, so tiles the owner takes away stay away). Tiles of the first version get today's conditions, unless the
+    owner changed them. Returns the switches changed."""
+    every = heater_ids(home)
+    ids = {k: v for k, v in every.items() if k not in done}
+    changed = set()
+
+    def newer(c):
+        sw = (heater_of(c) or c.get("entity")) if isinstance(c, dict) and c.get("type") == "tile" else None
+        colour = c.get("color") if sw and heater_of(c) else None
+        if sw in every and c.get("visibility") == _heater_visible_first(every[sw], colour):
+            c["visibility"] = heater_visible(every[sw], sw, colour)
+            changed.add(sw)
+
+    def walk(obj):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k == "cards" and isinstance(v, list):
+                    out = []
+                    for c in v:
+                        if isinstance(c, dict) and c.get("type") == "tile" and c.get("entity") in ids and not {"color", "visibility"} & set(c):
+                            changed.add(c["entity"])
+                            out += heater_tiles(c, ids[c["entity"]])
+                        else:
+                            newer(c)
+                            walk(c)
+                            out.append(c)
+                    obj[k] = out
+                else:
+                    walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                walk(v)
+    if every:
+        walk(cfg)
+    return changed
+
+
+def plain_heaters(home: Home, cfg) -> int:
+    """Step 714: the status text of a heater switch's tile is gone: its coloured tiles leave and the switch's own tile shows always
+    again (Home Assistant hides a card whose condition names a missing entity). Returns how many tiles changed."""
+    live = {e["entity_id"] for e in home.entities if not e.get("disabled_by")} | set(home.states)
+    n = 0
+
+    def gone(c):
+        vis = c.get("visibility") if isinstance(c, dict) and c.get("type") == "tile" else None
+        text = re.search(r'"(input_text\.[a-z0-9_]+)"', json.dumps(vis)) if vis else None
+        return bool(text) and text.group(1) not in live and (
+            heater_of(c) is not None or vis in (heater_visible(text.group(1), c.get("entity")), _heater_visible_first(text.group(1))))
+
+    def walk(obj):
+        nonlocal n
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k == "cards" and isinstance(v, list):
+                    n += sum(1 for c in v if gone(c))
+                    v[:] = [c for c in v if not (gone(c) and heater_of(c))]
+                    for c in v:
+                        if gone(c):
+                            c.pop("visibility")
+                walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                walk(v)
+    if home.entities:
+        walk(cfg)
+    return n
+
+
+def heater_ids(home: Home) -> dict:
+    """{heater switch: its room's status text} for every heater switch that has one."""
+    return {e["entity_id"]: s for e in home.entities if _jh_tpl_switch(e) and (s := heater_status_id(home, e))}
+
+
+_GENERATED_KEYS = {"type", "entity", "state_content", "grid_options", "color", "name", "tap_action", "icon_tap_action",
+                   "hold_action", "visibility", "features", "features_position", "hide_state"}
+
+
+def _own_heater_card(home: Home, card: dict, e) -> bool:
+    """Step 722: the card is one this page writes for heater entity e (today's or an older layout's, a coloured status tile too),
+    with nothing of the owner's on it: no other key, name, icon, action or condition."""
+    eid = e["entity_id"]
+    if card.get("type") != "tile" or set(card) - _GENERATED_KEYS:
+        return False
+    if heater_of(card) == eid:
+        if card["color"] not in [c for c, _words in HEATER_COLOURS]:
+            return False
+    elif "color" in card:
+        return False
+    if card.get("name") not in (None, [{"type": "area"}, {"type": "text", "text": "Heater"}]):
+        return False
+    actions = (None, {"action": "toggle"}, {"action": "more-info"}, {"action": "more-info", "entity": eid},
+               {"action": "perform-action", "perform_action": "switch.toggle", "target": {"entity_id": eid}})
+    if any(card.get(k) not in actions for k in ("tap_action", "icon_tap_action", "hold_action")):
+        return False
+    if card.get("state_content") not in (None, ["status"]) or card.get("grid_options") not in (None, {"columns": "full"}):
+        return False
+    if "features" in card and card["features"] != card_for(home, e, HEATERS).get("features"):
+        return False
+    known = {eid, heater_status_id(home, e) if _jh_tpl_switch(e) else None}
+
+    def own(cond) -> bool:
+        if not isinstance(cond, dict):
+            return False
+        if cond.get("condition") in ("and", "or", "not"):
+            return all(own(c) for c in cond.get("conditions") or [])
+        return cond.get("condition") == "state" and cond.get("entity") in known
+    return all(own(c) for c in card.get("visibility") or [])
+
+
+def heater_copies(home: Home, cfg) -> int:
+    """Step 722: a heater's entity that has its tile in a tab's Heaters group has no second, plain card in another of this page's
+    groups on that tab (an older layout put it there). A card the owner changed, a card under the owner's own heading (or under
+    none) and every card of another kind stay. Returns how many cards were removed."""
+    by_eid = {e["entity_id"]: e for e in home.entities}
+    rooms = home.room_entities()
+
+    def of(card):
+        return (heater_of(card) or card.get("entity")) if isinstance(card, dict) and card.get("type") == "tile" else None
+
+    def heats(eid) -> bool:
+        e = by_eid.get(eid)
+        return e is not None and kind_of(home, e, _Ctx(home, rooms.get(home.area_of(e)) or [])) == HEATERS
+    n = 0
+    for view in (cfg or {}).get("views") or []:
+        sections = view.get("sections") if isinstance(view, dict) else None
+        grouped = []             # [(section, [(card, the heading above it)])]
+        for s in sections if isinstance(sections, list) else []:
+            if not isinstance(s, dict) or not isinstance(s.get("cards"), list):
+                continue
+            head, cards = None, []
+            for c in s["cards"]:
+                if isinstance(c, dict) and c.get("type") == "heading":
+                    head = c.get("heading")
+                cards.append((c, head))
+            grouped.append((s, cards))
+        shown = {of(c) for _s, cards in grouped for c, head in cards if head == HEATERS}
+        shown = {eid for eid in shown if isinstance(eid, str) and heats(eid)}
+        if not shown:
+            continue
+        for s, cards in grouped:
+            keep = [c for c, head in cards if not (head in KINDS and head != HEATERS and of(c) in shown
+                                                   and _own_heater_card(home, c, by_eid[of(c)]))]
+            n += len(cards) - len(keep)
+            s["cards"] = keep
+    return n
+
+
+def cards_for(home: Home, e, kind=None) -> list:
+    """The card(s) of an entity: one, but a heater switch with a status text has one per colour (step 714)."""
+    card = card_for(home, e, kind)
+    status = heater_status_id(home, e) if _jh_tpl_switch(e) else None
+    return heater_tiles(card, status) if status else [card]
 
 
 def climate_ids(home: Home) -> set:
@@ -688,9 +912,9 @@ def _media_compact(home: Home, members) -> list:
 
 
 def _group_cards(home: Home, kind, members) -> list:
-    tiles = [card_for(home, e, kind) for e in members]
+    tiles = [c for e in members for c in cards_for(home, e, kind)]
     head = heading(kind)
-    conds = [t["visibility"][0] for t in tiles if t.get("visibility")]
+    conds = [t["visibility"][0] for t in tiles if t.get("visibility") and kind != HEATERS]   # step 714: one heater tile always shows
     if conds and len(conds) == len(tiles):   # every tile hides while unreachable: the heading too
         head["visibility"] = [conds[0]] if len(conds) == 1 else [{"condition": "or", "conditions": conds}]
     return [head] + tiles
@@ -700,6 +924,8 @@ def _cards_height(cards) -> float:
     """Tile rows of a list of cards in one column (a heading spans the row, tiles go two by two)."""
     h, row = 0.0, []
     for c in cards + [None]:
+        if heater_of(c):   # step 714: in the place of the switch's own tile
+            continue
         if c is None or c.get("type") == "heading":
             for i in range(0, len(row), 2):
                 h += max(row[i:i + 2])
@@ -867,9 +1093,9 @@ def move_cards(home: Home, views, seen, current, offered, auto=()) -> list:
         for s in src.get("sections") or []:
             if not isinstance(s, dict) or not isinstance(s.get("cards"), list):
                 continue
-            keep = [c for c in s["cards"] if not (isinstance(c, dict) and c.get("entity") == eid)]
+            keep = [c for c in s["cards"] if not (isinstance(c, dict) and (heater_of(c) or c.get("entity")) == eid)]
             if len(keep) != len(s["cards"]):
-                cards += [c for c in s["cards"] if isinstance(c, dict) and c.get("entity") == eid]
+                cards += [c for c in s["cards"] if isinstance(c, dict) and (heater_of(c) or c.get("entity")) == eid]
                 s["cards"] = keep
                 emptied.append(s)
         if not cards:
@@ -962,7 +1188,7 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
             note = "built %d tabs" % len(out["views"])
         new_mem = dict(mem, offered=sorted(_all_keys(home, rooms)), areas=sorted(set(mem.get("areas") or []) | set(rooms)),
                        seen_area=areas_now(home), layout=prints, names=_names(home), eids=eids_now(home),
-                       climate_done=sorted(climate_ids(home)))
+                       climate_done=sorted(climate_ids(home)), heater_done=sorted(heater_ids(home)))
         if not arrange or fresh or cfg is None:
             new_mem["built"] = True
         return (out if out != cfg else None), new_mem, [note]
@@ -993,6 +1219,14 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
     cdone = set(mem.get("climate_done") or [])
     if climate_cards(home, cfg, cdone):   # step 611: a thermostat's card shows its controls and an icon (once per entity)
         notes.append("thermostat cards show their controls")
+    if plain_heaters(home, cfg):
+        notes.append("a heater without a status text shows its switch again")
+    hdone = set(mem.get("heater_done") or [])
+    if heater_cards(home, cfg, hdone):   # step 714: a heater's tile has the colour of its status (once per switch)
+        notes.append("heater tiles show the status by colour")
+    if heater_copies(home, cfg):   # step 722: after the colours, so an old plain copy and its coloured tiles leave together
+        notes.append("second copies of heater tiles removed")
+        empty_groups(cfg, had)
     for area in home.areas:
         aid = area["area_id"]
         ents = rooms.get(aid) or []
@@ -1059,7 +1293,7 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
                     continue
                 cards = [card_for(home, e, CAMERAS)]
             else:
-                cards = [card_for(home, e, kind)]
+                cards = cards_for(home, e, kind)
             put.append(place(home, view, kind, cards))
             present.add(e["entity_id"])
         if put:
@@ -1083,7 +1317,7 @@ def sync(home: Home, cfg, mem, fresh=False, arrange=False):
     paths = {v.get("path") for v in views if isinstance(v, dict)}
     new_mem = dict(mem, offered=sorted(offered), areas=sorted(areas_done), seen_area=current, names=_names(home),
                    layout={p: f for p, f in auto.items() if p in paths}, eids=eids_now(home),
-                   climate_done=sorted(cdone | climate_ids(home)))
+                   climate_done=sorted(cdone | climate_ids(home)), heater_done=sorted(heater_ids(home)))
     return (cfg if notes else None), new_mem, notes
 
 

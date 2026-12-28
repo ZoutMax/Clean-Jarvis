@@ -107,7 +107,8 @@ def sniff_attach(kind: str, head: bytes) -> str | None:
 def _msg(row) -> dict:
     return {"id": row["id"], "conv": row["conv"], "sender": row["sender"], "ts": row["ts"], "kind": row["kind"],
             "text": row["text"], "photo": row["photo"], "deleted": bool(row["deleted"]), "reply_to": row["reply_to"],
-            "edited": row["edited"], "fwd": bool(row["fwd"]), "reactions": {}, "attach": None, "_attach_id": row["attach"]}
+            "edited": row["edited"], "fwd": bool(row["fwd"]), "reactions": {}, "attach": None, "_attach_id": row["attach"],
+            "ref": row["ref"]}   # step 716: the proposal a message of kind "proposal" is about
 
 
 def _snippet(row) -> dict | None:
@@ -221,6 +222,8 @@ class ChatStore:
                 db.execute("ALTER TABLE messages ADD COLUMN attach TEXT")
             if "fwd" not in cols:   # step 561: a forwarded message is marked "Forwarded"
                 db.execute("ALTER TABLE messages ADD COLUMN fwd INTEGER NOT NULL DEFAULT 0")
+            if "ref" not in cols:   # step 716: kind "proposal" = a change to approve; ref = its id
+                db.execute("ALTER TABLE messages ADD COLUMN ref TEXT")
             mcols = {r[1] for r in db.execute("PRAGMA table_info(media)")}
             for col, kind in (("kind", "TEXT"), ("name", "TEXT"), ("size", "INTEGER"), ("secs", "REAL")):
                 if col not in mcols:
@@ -347,7 +350,7 @@ class ChatStore:
 
     # ---- writing
     def add(self, conv: str, sender: str, kind: str, text: str, photo: str | None, members: set[str] | None,
-            reply_to: int | None = None, attach: str | None = None, fwd: bool = False) -> dict:
+            reply_to: int | None = None, attach: str | None = None, fwd: bool = False, ref: str | None = None) -> dict:
         """Stores a message. members (group only): everyone who belongs to the group now gets it, also when they
         never opened the chat yet."""
         def go(db):
@@ -370,9 +373,9 @@ class ChatStore:
                 if not row or row["conv"] != conv:
                     raise ValueError("reply")
             ts = time.time()
-            mid = db.execute("INSERT INTO messages(conv, sender, ts, kind, text, photo, reply_to, attach, fwd) "
-                             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                             (conv, sender, ts, kind, text, photo, reply_to, attach, 1 if fwd else 0)).lastrowid
+            mid = db.execute("INSERT INTO messages(conv, sender, ts, kind, text, photo, reply_to, attach, fwd, ref) "
+                             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                             (conv, sender, ts, kind, text, photo, reply_to, attach, 1 if fwd else 0, ref)).lastrowid
             if photo or attach:
                 db.execute("UPDATE media SET msg = ? WHERE id = ?", (mid, photo or attach))
             db.execute("UPDATE marks SET delivered = MAX(delivered, ?), read = MAX(read, ?) WHERE conv = ? AND user = ?",

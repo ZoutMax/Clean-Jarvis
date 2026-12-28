@@ -132,6 +132,18 @@ ROOM_TEMP = ("Room temperature", "room_temperature", "mdi:home-thermometer")   #
 RADAR = ("Presence radar", "presence_radar", "mdi:radar")   # step 450: a mmWave presence sensor (stuck only after radar_stuck_minutes)
 SWITCH = ("Heater switch", "heater_switch", "mdi:radiator")   # step 545: a room's on/off switch (input_boolean in the room's area)
 STATUS = ("Heater status", "heater_status", "mdi:radiator")   # step 545: its status text (input_text in the room's area)
+# step 714: what a heater room's status text can say: "On - ..." (switched on) or "Auto - ..." and one of these, or STATUS_OFF. The templates that
+# write it and the Rooms page that colours it (rooms_dashboard.heater_tiles) both take the words from here.
+STATUS_WORDS = {"heating": "heating", "reached": "target reached", "waiting": "waiting", "door": "door open"}
+STATUS_MODES = ("On", "Auto")
+STATUS_OFF = "Off"
+
+
+def status_texts(*what) -> list:
+    """Every status text for these keys of STATUS_WORDS, in both modes."""
+    return ["%s - %s" % (m, STATUS_WORDS[w]) for w in what for m in STATUS_MODES]
+
+
 # step 634: an opt-out for a door / window sensor (on the entity or on its device): the room's heater is not stopped by it (an inside door)
 IGNORE_DOOR = ("Heating ignores this door", "heating_ignores_this_door", "mdi:door-closed-lock")
 LABELS = (HEATER, MANUAL, SELF_REG, TARGET, PAUSE_EMPTY, NIGHT, ROOM_TEMP, RADAR, SWITCH, STATUS, IGNORE_DOOR)
@@ -634,7 +646,8 @@ SW_PLAN = "".join([
     "{%- set temp = (tv.l | sum) / (tv.l | count) if tv.l else none -%}",
     "{%- set tg = label_entities(target_label) | select('in', aents) | select('match', 'input_number[.]') | list -%}",
     "{%- set goal = (states(tg[0]) | float(dflt)) if tg else dflt -%}",
-    "{%- set status = 'Off' if not son else ('On - heating' if hs.on else ('On - target reached' if temp is not none and temp >= goal - hyst else 'On - waiting')) -%}",
+    "{%- set status = '" + STATUS_OFF + "' if not son else ('On - " + STATUS_WORDS["heating"] + "' if hs.on else ('On - " + STATUS_WORDS["reached"]
+    + "' if temp is not none and temp >= goal - hyst else 'On - " + STATUS_WORDS["waiting"] + "')) -%}",
     "{%- set out.l = out.l + [{'a': a, 'sw': s, 'on': son, 'st': st[0] if st else '', 'rec': rec, 'heaters': hs.l, 'heating': hs.on, 'status': status, "
     "'flip': rec != '' and rec.startswith('On') != son}] -%}",
     "{%- endif -%}{%- endfor -%}{{ out.l }}",

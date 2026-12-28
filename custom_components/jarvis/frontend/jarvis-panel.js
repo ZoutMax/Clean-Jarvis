@@ -4967,7 +4967,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       health: { key: "jh_opt_health", title: "Sensor health alerts", sub: "One automation (label \"JARVIS sensor health\", yours to edit): every 10 minutes, a Zigbee / Z-Wave sensor or any battery device that is offline for 15 minutes, or sent nothing for 4 hours, is pushed once to the admin alerts phones and listed in the bell; it is forgotten when it recovers. The label \"No health alerts\" leaves an entity out. Admins only.", alone: true, jhText: "_jhHealthText" },   // jh-health-199
       heating: { key: "jh_opt_heating", title: "Presence heating", sub: "One automation, \"Room heating (all heater rooms)\" (label \"JARVIS presence heating\", yours to edit), heats every room with a heater and a presence sensor, found live by area: a plug heater (switch labelled \"Heater\": the plug is the heating), a remote-controlled heater (climate labelled \"Heater\": heat / off, its power level set to medium when it starts from off, its plug only ever switched on) or a self-regulating heater (switch labelled \"Self-regulating heater\": presence only). Plug and remote-controlled heaters need a temperature sensor in the room; rooms that lack a sensor are listed in a notification. Each heater room gets a slider \"<Room> heating target\" (label \"Heating target\", on the Rooms dashboard under Heaters); hysteresis, the default target and \"Heating: presence before start\" (5 minutes: walking through never starts a heater) are helpers too. Off at once when the room is empty or a door or window is open (also those labelled \"Affects heating: <room>\"). Night mode ignores presence gaps. A heater switched by hand pauses its room for 2 hours. \"Manual heater\" is never switched. Admins only.", alone: true, jhText: "_jhHeatingText" },   // jh-heating-200 / jh-heat-290
       report: { key: "jh_opt_report", title: "Morning report", sub: "One automation (label \"JARVIS morning report\", yours to edit): once a day, at the wake time (an entity labelled \"Wake time\") or at report_time (08:00), ONE quiet message (the Info channel) to the admin phones with only what needs attention: devices offline for 30 minutes (not those labelled \"Offline is normal\"), integrations failing, low batteries, heaters on for 6 hours, and watchdog findings. Nothing to report: \"All fine\". Admins only.", alone: true, jhText: "_jhReportText" },   // jh-report-480
-      smartrooms: { key: "jh_opt_smartrooms", title: "Rooms follow SmartLife", sub: "The Smart Life app is the reference for rooms: every Tuya device (and its Tuya Local twin) is put in the Home Assistant area with the same name as its room in the app, read through Home Assistant's own Tuya login at most every 15 minutes. An area is never created (an app room without an area is listed below). A device with a light that is not labelled \"No presence lighting\" or \"Not on presence\", or with a motion / occupancy / presence sensor, is not moved but listed as held back, because moving it would change presence lighting. Switching it off leaves the devices where they are. Admins only.", alone: true, jhText: "_jhSmartRoomsText" },   // jh-smartrooms-617
+      smartrooms: { key: "jh_opt_smartrooms", title: "Rooms follow SmartLife", sub: "The Smart Life app is the reference for rooms: every Tuya device (and its Tuya Local twin) is put in the Home Assistant area with the same name as its room in the app, read through Home Assistant's own Tuya login at most every 15 minutes. A room that is new in the app is made as an area (not while Create rooms is off), and a room renamed in the app renames its area (you are told; rename it back to move the devices instead); an area is never deleted. A device with a light that is not labelled \"No presence lighting\" or \"Not on presence\", or with a motion / occupancy / presence sensor, is not moved but listed as held back, because moving it would change presence lighting. Switching it off leaves the devices where they are. Admins only.", alone: true, jhText: "_jhSmartRoomsText" },   // jh-smartrooms-617
       housekeeping: { key: "jh_opt_housekeeping", title: "Housekeeping round", sub: "Once a day JARVIS reads Housekeeper's open findings and marks \"Fine as is\" only the clearly harmless ones, by two fixed rules: a battery level that is not low, and a sensor that rarely changes, on a device that reports normally (other entities of it updated in the last day / hours). Everything else, such as a device that is silent as a whole, is never marked: it is listed below and on the Maintenance page. It needs Housekeeper with its switches \"AI access\" and \"Change the list\" on (Housekeeper > Settings > AI access; only a person can turn those on). Every mark has a reason in Housekeeper's own log and can be taken back there. Switching it off leaves the marks where they are. Admins only.", alone: true, jhText: "_jhHousekeepingText" },   // jh-housekeeping-618
       sidebar: { key: "jh_opt_sidebar", title: "Normal users' sidebar", sub: "One sidebar order for every login that is not an administrator: press USE MY SIDEBAR to make your own order (and hidden pages) the default; each normal login gets it once at its next page load, new users at their first login, and keeps its own changes after that. Below: Home Assistant's own setting whether the Security page is for administrators only. Admins only.", alone: true },   // jh-sidebar-203
       campad: { key: "jh_opt_campad", title: "Camera control pad", sub: "An always-visible arrow pad in the bottom right corner of every camera picture that has controls (dashboard picture cards, the Rooms live cards, the camera pop-up, the Media page camera player), including the fast-stream twin of a moving camera. Not on this JARVIS page, never on a camera without controls, and a login only sees it for a camera it may control. On by default; the switch alone.", alone: true, dflt: true },   // jh-campad-370
@@ -4991,6 +4991,68 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       await h.callWS({ type: "frontend/set_user_data", key: "core", value: merge(cur) });
       return "for your login";
     }
+  }
+
+  // jh-coder-716 (step 716): the Coder card in Settings > Home & Extras (administrators only)
+  _jhCoSettings(d) {
+    if (!(this._hass && this._hass.user && this._hass.user.is_admin)) return "";
+    return `
+      <div class="panel" id="jh-co-card">
+        <div class="head"><span>Coder</span><span class="side">ADMINS ONLY</span></div>
+        <div class="mem-sub">An assistant with the Coder tool set writes and runs programs in a closed workspace on your PC. Changes to JARVIS or Home Assistant are only proposed: an approver reads them in the Chat and presses Approve or Reject. Tick the tool set in the settings of the assistant itself (Control Home Assistant). How to set up the PC: docs/CODER.md.</div>
+        <div class="jh-co-body" id="jh-co-body"><div class="meta">Loading\u2026</div></div>
+      </div>`;
+  }
+
+  async _jhCoFill() {
+    const el = this.shadowRoot && this.shadowRoot.getElementById("jh-co-body");
+    if (!el || !this._hass || !(this._hass.user && this._hass.user.is_admin)) return;
+    try {
+      if (!this._jhCo) this._jhCo = await this._hass.callWS({ type: "jarvis/coder" });
+      const c = this._jhCo, draft = this._jhCoDraft || {}, any = c.people.some((p) => p.on);
+      el.innerHTML = `
+        <div class="cfg-row field"><label for="jh-co-url">Address of the PC service</label><input class="cfg-field" id="jh-co-url" type="url" autocomplete="off" placeholder="http://192.0.2.10:8906" value="${this._esc(draft.url ?? c.url)}"/></div>
+        <div class="cfg-row field"><label for="jh-co-key">Key <span class="mode-bind-sub">${c.key_set ? "saved; type a new one to replace it" : "from the key file the setup made"}</span></label><input class="cfg-field" id="jh-co-key" type="password" autocomplete="new-password" value="${this._esc(draft.key ?? "")}"/></div>
+        <div class="cfg-row"><button class="ctrl" data-co="save">Save</button><button class="ctrl" data-co="test" ${c.url && c.key_set ? "" : "disabled"}>Test</button></div>
+        ${this._jhCoSaid ? `<div class="meta" role="status">${this._esc(this._jhCoSaid)}</div>` : ""}
+        <div class="mem-sub">Who approves changes${any ? "" : " (nobody chosen: every administrator)"}</div>
+        ${c.people.map((p) => `<div class="cfg-row"><label>${this._esc(p.name)}${p.admin ? ' <span class="mode-bind-sub">administrator</span>' : ""}</label><button class="toggle-btn ${p.on ? "on" : "off"}" data-co-p="${this._esc(p.id)}" aria-pressed="${p.on ? "true" : "false"}">${p.on ? "ON" : "OFF"}</button></div>`).join("")}
+        ${c.chat ? "" : '<div class="meta">The household Chat is off. Turn it on (Optional pages), otherwise nobody can approve a change.</div>'}
+        ${c.waiting ? `<div class="meta">${this._esc(c.waiting)} waiting for approval in the Chat.</div>` : ""}
+        ${(c.kept || []).length ? '<div class="mem-sub">Approved changes of JARVIS, put back after its updates. Remove only stops that; the files stay as they are.</div>' : ""}
+        ${(c.kept || []).map((k) => `<div class="cfg-row"><label>${this._esc(k.title)} <span class="mode-bind-sub">${k.attention ? "NOT in place after the update \u00b7 " : ""}${this._esc(k.files.join(", "))}</span></label><button class="ctrl" data-co="forget" data-co-id="${this._esc(k.id)}">Remove</button></div>`).join("")}`;
+    } catch (err) { el.innerHTML = '<div class="meta">Not available right now</div>'; }
+  }
+
+  _jhCoWire() {
+    this._jhCoFill();
+    const el = this.shadowRoot && this.shadowRoot.getElementById("jh-co-body");
+    if (!el) return;
+    el.oninput = () => { this._jhCoDraft = { url: el.querySelector("#jh-co-url").value, key: el.querySelector("#jh-co-key").value }; };
+    el.onclick = async (e) => {
+      const b = e.target && e.target.closest ? e.target.closest("[data-co], [data-co-p]") : null;
+      if (!b || b.disabled || !this._jhCo) return;
+      b.disabled = true;
+      this._jhCoSaid = "";
+      try {
+        if (b.hasAttribute("data-co-p")) {
+          const id = b.getAttribute("data-co-p");
+          this._jhCo = await this._hass.callWS({ type: "jarvis/coder_settings", approvers: this._jhCo.people.filter((p) => (p.id === id ? !p.on : p.on)).map((p) => p.id) });
+        } else if (b.getAttribute("data-co") === "forget") {   // jh-reapply-721
+          this._jhCo = await this._hass.callWS({ type: "jarvis/coder_settings", forget: b.getAttribute("data-co-id") });
+        } else if (b.getAttribute("data-co") === "save") {
+          const key = el.querySelector("#jh-co-key").value, msg = { type: "jarvis/coder_settings", url: el.querySelector("#jh-co-url").value };
+          if (key) msg.key = key;
+          this._jhCo = await this._hass.callWS(msg);
+          this._jhCoDraft = null;
+          this._jhCoSaid = "Saved.";
+        } else {
+          const r = await this._hass.callWS({ type: "jarvis/coder_test" });
+          this._jhCoSaid = !r.ready ? "The PC answers, but it cannot run programs." : r.own_user ? "Works: programs run closed off, as a Windows user of their own." : "Works, but without a Windows user of its own. Run the setup on the PC.";
+        }
+      } catch (err) { this._jhCoSaid = String((err && err.message) || err); }
+      this._jhCoFill();
+    };
   }
 
   // jh-morningbrief-519 (step 519): the Morning briefing card in Settings > Home & Extras (administrators only)
@@ -5263,14 +5325,16 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     return `<div class="jh-sr" data-jh-housekeeping="1">${sec("Marked as fine", marked, "Nothing marked yet")}${sec("Needs a person", probs, "Nothing")}</div>`;
   }
 
+  // jh-smartlead-719 (step 719): areas are made and renamed after the app's rooms
   _jhSmartRoomsList(c) {
     const st = (c && c.jh_smartrooms_status) || {}, e = (v) => this._esc(v);
     const when = (t) => { try { return new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (_) { return ""; } };
     const sec = (title, items, none) => `<div class="jh-sr-sec"><div class="jh-sr-h">${title} (${items.length})</div>${items.length ? items.map(i => `<div class="jh-sr-item">${i}</div>`).join("") : `<div class="jh-sr-item jh-sr-none">${none}</div>`}</div>`;
     const moved = (st.moved || []).slice().reverse().map(m => `<b>${e(m.device)}</b>${m.twin ? " (Tuya Local)" : ""}: ${e(m.from)} \u2192 ${e(m.to)} <span class="jh-sr-when">${e(when(m.at))}</span>`);
-    const held = (st.held || []).map(h => `<b>${e(h.device)}</b>: ${e(h.why)} (app room ${e(h.room)})`);
+    const held = (st.held || []).map(h => h.to ? `<b>${e(h.room)} \u2192 ${e(h.to)}</b>, ${e(h.why)}` : `<b>${e(h.device)}</b>: ${e(h.why)} (app room ${e(h.room)})`);
     const unk = (st.unknown || []).map(u => `<b>${e(u.room)}</b>: no area with this name (${e(u.device)})`);
-    return `<div class="jh-sr" data-jh-smartrooms="1">${sec("Moved", moved, "Nothing moved yet")}${sec("Held back", held, "Nothing held back")}${sec("App rooms without an area", unk, "None")}</div>`;
+    const ren = (st.renamed || []).slice().reverse().map(r => `${e(r.from)} \u2192 <b>${e(r.to)}</b>`);
+    return `<div class="jh-sr" data-jh-smartrooms="1">${ren.length ? sec("Renamed", ren, "") : ""}${sec("Moved", moved, "Nothing moved yet")}${sec("Held back", held, "Nothing held back")}${sec("App rooms without an area", unk, "None")}</div>`;
   }
 
   // jh-whereis-198 (step 198): what the last run of Where is each person did
@@ -6202,6 +6266,12 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   }
 
 
+  // jh-advice-718 (step 718): JARVIS's advice under an open proposal; the administrator decides
+  _jhAdvice(p) {
+    const a = p && p.jh_advice, word = a && { approve: 'Approve', dismiss: 'Dismiss', unsure: 'Unsure' }[a.verdict];
+    return word ? `<div class="jh-advice jh-advice-${this._esc(a.verdict)}"><b>JARVIS: ${word}</b> \u2014 ${this._esc(a.reason)}</div>` : '';
+  }
+
   // jh-weekly-511 (step 511): the Weekly review card above the composer (administrators only). Proposals are applied only by Approve.
   _jhWeeklyCard() {
     if (!(this._hass && this._hass.user && this._hass.user.is_admin)) return '';
@@ -6212,11 +6282,16 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         .catch(() => { this._jhWeekly = null; this._jhWeeklyLoading = false; });
     }
     if (!w) return '';
+    if (w.advising && !this._jhAdviceT) {   // jh-advice-718: JARVIS is still writing: look again while this tab is open
+      this._jhAdviceT = setTimeout(() => this._hass.callWS({ type: 'jarvis/weekly_review' }).then(r => { this._jhWeekly = r; })
+        .catch(() => { w.advising = false; }).then(() => { this._jhAdviceT = 0; this._render(); }), 4000);
+    }
     const st = w.settings || {}, days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
     const hours = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0') + ':00');
     const props = (w.proposals || []).map(p => `<div class="sug" data-wk-id="${this._esc(p.id)}">
         <div class="sug-desc">${this._esc(p.headline)}</div>
         <ul class="sug-evidence">${(p.evidence || []).map(e => `<li>${this._esc(e)}</li>`).join('')}<li>${p.change ? 'Change' : 'Note'}: ${this._esc(p.summary || (p.change ? p.change.var + ' ' + p.change.old + ' \u2192 ' + p.change.new : ''))}</li></ul>
+        ${this._jhAdvice(p)}
         ${p.status === 'pending' ? `<div class="sug-btns"><button class="ctrl" data-wk="approve">${p.kind === 'new_automation' ? 'Create this automation' : 'Approve'}</button><button class="ctrl" data-wk="dismiss">Dismiss</button></div>`
           : p.status === 'info' ? `<div class="sug-btns"><button class="ctrl" data-wk="dismiss">Dismiss</button></div>`
           : `<div class="meta">${p.status === 'applied' ? 'Applied (a backup of automations.yaml was kept)' : 'Not applied: the setting changed since'}</div>`}
@@ -6228,6 +6303,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         <select class="cfg-field" data-wk="day">${days.map((n, i) => `<option value="${i}" ${st.day === i ? 'selected' : ''}>${this._esc(n)}</option>`).join('')}</select>
         <select class="cfg-field" data-wk="hour">${hours.map((n, i) => `<option value="${i}" ${st.hour === i ? 'selected' : ''}>${this._esc(n)}</option>`).join('')}</select>
         <button class="ctrl" data-wk="run">Run now</button></div>
+      <div class="cfg-row jh-advice-row"><label>JARVIS's advice under each proposal</label><button class="toggle-btn ${st.advice ? 'on' : 'off'}" data-wk="advice">${st.advice ? 'ON' : 'OFF'}</button></div>
       ${props || '<div class="meta">No proposals right now.</div>'}
       ${w.report ? `<details><summary>Last report</summary><pre class="sug-yaml">${this._esc(w.report)}</pre></details>` : ''}
     </div>`;
@@ -6282,6 +6358,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           <span class="sug-conf ${conf}"><i style="width:${pct}%"></i></span>
           <span class="sug-seen">seen ${this._esc(s.count || '?')}× in 30 days</span>
         </div>
+        ${this._jhAdvice(s)}
         <div class="sug-actions">
           <button class="sug-btn sug-approve">✓ Create automation</button>
           <button class="sug-btn sug-dismiss">✕ Dismiss</button>
@@ -8936,6 +9013,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       ${this._jhLwSettings(d)}
       ${this._jhSwSettings(d)}
       ${this._jhMbSettings(d)}
+      ${this._jhCoSettings(d)}
       ${this._renderAuditedSettings(d)}
       <!-- RESIDENCE / HOME -->
       <div class="panel">
@@ -10535,7 +10613,7 @@ ${this._renderExcludedEntities(d)}
       "Doorbell Training": "cameras",
       "Floor Plan Editor": "home", "Wellbeing Context": "home",
       "JARVIS Character & Research": "home", "Document Library": "home",
-      "Optional pages": "home", "Answer watcher": "home", "Login watch": "safety", "Sensor watch": "safety", "Morning briefing": "home",   // jh-optional
+      "Optional pages": "home", "Answer watcher": "home", "Login watch": "safety", "Sensor watch": "safety", "Morning briefing": "home", "Coder": "home",   // jh-optional
       // ── Settings audit (9.166.0): new cards grouped into existing sub-sections.
       // Keys use literal '&' because textContent decodes the HTML '&amp;' entity.
       "Opening Watch": "cameras",
@@ -11160,6 +11238,7 @@ ${this._renderExcludedEntities(d)}
         catch (err) { this._toast(`\u2717 weekly review \u2014 ${err?.message || err}`, 'err'); }
       };
       if (kind === 'toggle') el.addEventListener('click', () => set({ enabled: !((this._jhWeekly || {}).settings || {}).enabled }));
+      else if (kind === 'advice') el.addEventListener('click', () => set({ advice: !((this._jhWeekly || {}).settings || {}).advice }));
       else if (kind === 'day') el.addEventListener('change', () => set({ day: parseInt(el.value, 10) }));
       else if (kind === 'hour') el.addEventListener('change', () => set({ hour: parseInt(el.value, 10) }));
       else if (kind === 'run') el.addEventListener('click', () => { el.disabled = true; set({ run_now: true }); });
@@ -11455,6 +11534,7 @@ ${this._renderExcludedEntities(d)}
     this._jhLwWire();   // jh-loginwatch-517
     this._jhSwWire();   // jh-sensorwatch-518
     this._jhMbWire();   // jh-morningbrief-519
+    this._jhCoWire();   // jh-coder-716
 
     // Voice Confirmation: announce test (v7.94.0)
     // Manual "Analyze Now" — force a pattern-analysis pass (bypasses only the
@@ -16804,7 +16884,12 @@ ${this._renderExcludedEntities(d)}
   .jh-weekly-511 .cfg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .jh-weekly-511 .cfg-row > label { flex: 1 1 100%; }
   .jh-weekly-511 .cfg-row > button, .jh-weekly-511 .cfg-row > select { flex: 1 1 110px; min-width: 0; }
+  .jh-advice { margin: 0 0 9px; padding: 6px 10px; border-left: 3px solid var(--amber); font-size: 12px; line-height: 1.5; color: var(--text); text-transform: none; letter-spacing: normal; overflow-wrap: anywhere; }
+  .jh-advice-approve { border-left-color: var(--green); }
+  .jh-advice-dismiss { border-left-color: var(--red); }
   .jh-weekly-511 .sug-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+  .jh-weekly-511 .jh-advice-row > label { flex: 1 1 0; }
+  .jh-weekly-511 .jh-advice-row > button { flex: 0 0 96px; }
   .jh-weekly-511 .sug-btns > button { flex: 1 1 140px; }
   .jh-weekly-511 summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
   .jh-weekly-511 .sug-yaml { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
@@ -16860,6 +16945,15 @@ ${this._renderExcludedEntities(d)}
   .jh-sys-pop-warn { margin-top: 8px; font-size: 11px; color: #ff9f1a; }
   @media (pointer: coarse) { .jh-sys-pop-x { width: 44px; height: 44px; } .jh-sys-pop-fix { min-height: 44px; } .jh-sys-tog { width: 60px; height: 34px; border-radius: 17px; }
     .jh-sys-tog i { width: 26px; height: 26px; } .jh-sys-tog.on i { left: 29px; } }   /* every value 44 px: equal tiles, a tap target for the switch */
+
+  /* jh-coder-716: the Coder card */
+  #jh-co-card .cfg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #jh-co-card .cfg-row > label { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
+  #jh-co-card .cfg-row.field > label { flex: 1 1 100%; }
+  #jh-co-card .cfg-row > input { flex: 1 1 160px; min-width: 0; min-height: 44px; box-sizing: border-box; }
+  #jh-co-card .toggle-btn { flex: 0 0 auto; }
+  #jh-co-card .cfg-row > button.ctrl { flex: 0 1 auto; min-height: 44px; }
+  #jh-co-card .meta { overflow-wrap: anywhere; }
 
   /* jh-morningbrief-519: the Morning briefing card on a narrow screen */
   #jh-mb-card .jh-mb-person { border-top: 1px solid var(--line); padding: 6px 0; }

@@ -134,7 +134,7 @@
     try { return typeof chat._localize === "function" && m.text === chat._localize("ui.dialogs.voice_command.how_can_i_help"); } catch (e) { return false; }
   };
   const clean = (chat, conv) => (Array.isArray(conv) ? conv : [])
-    .filter(m => m && !isGreeting(chat, m) && typeof m.text === "string" && m.text.trim() && m.text !== "…")
+    .filter(m => m && !m.jhLoading && !isGreeting(chat, m) && typeof m.text === "string" && m.text.trim() && m.text !== "…")
     .map(m => (m.error ? { who: m.who === "user" ? "user" : "hass", text: m.text.slice(0, MAX_TEXT), error: true }
                        : { who: m.who === "user" ? "user" : "hass", text: m.text.slice(0, MAX_TEXT) }))
     .slice(-KEEP);

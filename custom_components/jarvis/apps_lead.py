@@ -36,10 +36,19 @@ Apps read (each defensively; an integration that changes shape is skipped, nothi
     names (an existing area only, never created); a factory alias ("Tapo C100", "C100_9F3E") keeps the model; a refused
     login is tried 3 times, 5 s apart. A camera that is also in the tplink or Tapo control integration (same MAC) takes
     that app name without a login. Without either, ONVIF cameras keep their names: a documented limit, not a guess.
+Step 719 (the owner's rule: the Smart Life app leads device names; all of it dynamic): a Tuya device's only switch (light,
+climate, fan, cover) is shown as "<device> <generic word>" ("<device> Socket"). Its entity name is set to empty, which Home
+Assistant shows as the device name alone, so a rename in the app reaches the entity by itself. Devices with several keep
+their suffixes; a name a person typed, and disabled or hidden entities, are never touched. (Verified on Home Assistant core
+2026.12.3: an empty entity name shows the device name alone; a non-empty one gets the device name in front.) Each write is
+checked on the entity's state: a core that keeps the feature name gets the name taken back and the device listed as held back.
+While Rooms follow SmartLife is on and can read the app's rooms, the rooms of Tuya devices are left to it (their names still follow here). Checked on every run and after
+device and entity registry changes; each change is a line of the run's notes.
 Nothing names one home; everything is read from Home Assistant's registries and the integrations at run time.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -53,6 +62,8 @@ CREATE_KEY = "jh_apps_rooms_create"
 DELETE_KEY = "jh_apps_rooms_delete"
 REMOVE_KEY = "jh_apps_remove"
 SUB_DEFAULTS = {CREATE_KEY: True, DELETE_KEY: False, REMOVE_KEY: False}
+SHOWN_AFTER_S = 1   # step 719: how long the state gets to show a new entity name before it is checked
+KEPT_RETRY_S = 3600   # step 719: a name the state did not show is tried again after this long (or when the device is renamed)
 DEFAULT_ON = True   # step 261: names and rooms follow the apps unless switched off
 STORE_KEY = "jarvis.apps_lead"
 EVERY_S = 300
@@ -99,6 +110,93 @@ def is_default_alias(alias, model) -> bool:
     return re.fullmatch(r"(?i)(tapo[ _-]*)?%s([ _-]*[0-9a-f]{2,8})?" % re.escape(m), str(alias).strip()) is not None
 
 
+TUYA_PLATFORMS = ("tuya", "tuya_local")
+GENERIC_SUFFIXES = {"switch": ("switch", "socket", "outlet", "plug", "indexed_switch", "indexed_socket"), "light": ("light",),
+                    "climate": ("climate", "thermostat"), "fan": ("fan",), "cover": ("cover", "curtain", "blind")}
+ENTITY_CHANGES = {"name", "original_name", "translation_key", "disabled_by", "hidden_by", "device_id", "entity_category"}
+
+
+def _live(state) -> bool:
+    """Step 719: a state whose friendly name says what the registry says. A restored or unavailable one carries the feature
+    name alone and is not rewritten on a registry change."""
+    return state is not None and not state.attributes.get("restored") and getattr(state, "state", None) != "unavailable"
+
+
+def plain_names(ents) -> list:
+    """Step 719: [(entity id, device id, kind)] of the Tuya entities that are to show their device's name alone: at most one
+    per device, and none where another entity (not a setting, not disabled) shows it already, such as a fan's or a lamp's. ents:
+    [{entity_id, device_id, platform, name, original_name, translation_key, has_entity_name, disabled_by, hidden_by,
+    entity_category}]. The entity is the only one of its kind on its device (settings and diagnostics do not count, disabled
+    ones do), has no entity name of its own (None: an empty one is done already, anything else was typed by a person) and its
+    suffix is the generic word for the kind: the translation key, or without one the integration's name ("Switch 1")."""
+    kinds = {}
+    for e in ents:
+        if e.get("device_id") and not e.get("entity_category"):
+            kinds.setdefault((e["device_id"], str(e.get("entity_id", "")).split(".")[0]), []).append(e)
+    out, alone = [], {}     # alone: device id: entities that show the device name already
+    for e in ents:
+        if e.get("device_id") and not e.get("entity_category") and not e.get("disabled_by") \
+                and (e.get("name") == "" or (e.get("name") is None and e.get("has_entity_name") and not e.get("original_name"))):
+            alone[e["device_id"]] = alone.get(e["device_id"], 0) + 1
+    for (did, kind), group in kinds.items():
+        words = GENERIC_SUFFIXES.get(kind)
+        if not words or len(group) != 1:
+            continue
+        e = group[0]
+        if e.get("platform") not in TUYA_PLATFORMS or e.get("name") is not None or e.get("disabled_by") or e.get("hidden_by"):
+            continue
+        if not e.get("has_entity_name") or not e.get("original_name"):
+            continue                          # already the device name, or an old-style name that has no device part
+        word = e.get("translation_key") or re.sub(r" \d+$", "", norm(e["original_name"]))
+        if word in words:
+            out.append((e["entity_id"], did, kind))
+    wanting = [did for _, did, _ in out]
+    return [row for row in out if not alone.get(row[1]) and wanting.count(row[1]) == 1]
+
+
+async def show_device_names(hass, dev_reg, ent_reg) -> list:
+    """Step 719: write the empty entity names plain_names asks for and check what the state then shows; one line per change.
+    A name the state does not show is taken back (None) and nothing is claimed."""
+    fields = ("entity_id", "device_id", "platform", "name", "original_name", "translation_key", "has_entity_name",
+              "disabled_by", "hidden_by", "entity_category")
+    lines, written = [], []
+    kept = _state(hass).setdefault("suffix_kept", {})   # entity id: (line, device name, when), where the state kept the word
+    for eid, did, kind in plain_names([{f: getattr(e, f, None) for f in fields} for e in list(ent_reg.entities.values())]):
+        d = _jh_dev_get(dev_reg, did)
+        was = kept.get(eid)
+        if was and was[1] == str((d.name_by_user or d.name) if d is not None else did) and time.time() - was[2] < KEPT_RETRY_S:
+            lines.append(was[0])
+            continue
+        kept.pop(eid, None)
+        if not _live(hass.states.get(eid)):
+            continue                                  # nothing to check against: nothing written, next run
+        try:
+            ent_reg.async_update_entity(eid, name="")
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("JARVIS apps lead: an entity name was not set: %s", type(exc).__name__)
+            continue
+        written.append((eid, did, kind))
+    if written:
+        await asyncio.sleep(SHOWN_AFTER_S)
+    for eid, did, kind in written:
+        d = _jh_dev_get(dev_reg, did)
+        name = str((d.name_by_user or d.name) if d is not None else did)
+        state = hass.states.get(eid)
+        shown = state.attributes.get("friendly_name") if _live(state) else None
+        if shown is not None and shown.strip() == name.strip():
+            lines.append("%s: %s now shows the device name" % (name, kind))
+            continue
+        try:
+            ent_reg.async_update_entity(eid, name=None)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("JARVIS apps lead: an entity name was not taken back: %s", type(exc).__name__)
+        if shown is not None:      # no live state: nothing to check, tried again at the next run
+            line = "%s: %s held back, this Home Assistant version keeps the feature name" % (name, kind)
+            kept[eid] = (line, name, time.time())
+            lines.append(line)
+    return lines
+
+
 def plan(snap: dict, reports: list, mem: dict, opts: dict) -> dict:
     """What the apps want changed, from plain data (tested without Home Assistant).
 
@@ -141,7 +239,9 @@ def plan(snap: dict, reports: list, mem: dict, opts: dict) -> dict:
                         if e.get("device_id") == did and e.get("name") and old and norm(e["name"]) == norm(old):
                             out["entities"][e["entity_id"]] = None
             room = str(it.get("room") or "").strip()
-            if room:
+            if room and it.get("room_elsewhere"):   # step 719: Rooms follow SmartLife moves it; the app still has the room
+                now_rooms.add(norm(room))
+            elif room:
                 creatable = it.get("room_create", True)   # a camera alias may name a room; it never makes one
                 aid = idx.get(norm(room))
                 if creatable:
@@ -593,6 +693,16 @@ async def read_reports(hass, dev_reg) -> list:
     return reports
 
 
+def leave_tuya_rooms(hass, dev_reg, reports) -> None:
+    """Step 719: with Rooms follow SmartLife on, the Tuya devices' rooms are marked as that option's (names still follow)."""
+    from .smartlife_rooms import owns_room
+    theirs = {d.id for d in _jh_devs(dev_reg) if owns_room(hass, d)}
+    for rep in reports:
+        for it in rep.get("items") or ():
+            if it.get("device_id") in theirs:
+                it["room_elsewhere"] = True
+
+
 async def async_apps_lead(hass, reports=None) -> dict:
     """One run (does nothing while the option is off). Returns the status shown in Settings."""
     if not leader_on(hass):
@@ -619,6 +729,7 @@ async def _run(hass, reports=None) -> dict:
         if reports is None:
             reports = await read_reports(hass, dev_reg)
         snap = snapshot(dev_reg, ent_reg, area_reg)
+        leave_tuya_rooms(hass, dev_reg, reports)
     finally:
         _ECACHE.pop("c", None)
     store = _store(hass)
@@ -657,6 +768,7 @@ async def _run(hass, reports=None) -> dict:
             ent_reg.async_update_entity(eid, area_id=None)
         except Exception:  # noqa: BLE001
             pass
+    result["notes"] += await show_device_names(hass, dev_reg, ent_reg)   # step 719, after the names above were written
     renamed = {did for did, upd in result["devices"].items() if "name_by_user" in upd}
     if renamed:   # a camera renamed by its app shows that name in JARVIS too: its JARVIS-only display name goes
         try:
@@ -722,8 +834,15 @@ async def async_setup(hass, entry) -> None:
             st["wait"]()
         st["wait"] = async_call_later(hass, SETTLE_S, run)
 
+    @callback
+    def entity_changed(event):   # step 719: a new entity, or one whose name parts changed
+        data = event.data
+        if data.get("action") == "create" or ENTITY_CHANGES & set(data.get("changes") or ()):
+            changed()
+
     entry.async_on_unload(async_track_time_interval(hass, run, timedelta(seconds=EVERY_S)))
     entry.async_on_unload(hass.bus.async_listen("device_registry_updated", changed))
+    entry.async_on_unload(hass.bus.async_listen("entity_registry_updated", entity_changed))
 
     def cancel_wait():
         wait = st.pop("wait", None)

@@ -941,6 +941,18 @@ async def async_setup(hass: HomeAssistant, entry) -> None:
     st["overview_run"] = run
     await async_assist_log(hass, enabled(hass, "chatlog"))   # step 139: the other assistants' Assist chats, while Chat history is on
 
+    try:   # step 712: Home Assistant's Assist chats are remembered until their owner clears them
+        from . import assist_memory
+        await assist_memory.async_setup(hass, entry)
+    except Exception as exc:  # noqa: BLE001 - never break JARVIS or a chat
+        _LOGGER.warning("JARVIS: Assist chats are not remembered: %s", type(exc).__name__)
+
+    try:   # step 715: what Whisper writes for silence is not sent to an assistant
+        from . import stt_silence
+        await stt_silence.async_setup(hass, entry)
+    except Exception as exc:  # noqa: BLE001 - never break JARVIS or speech to text
+        _LOGGER.warning("JARVIS: silence is not filtered from speech to text: %s", type(exc).__name__)
+
     async def watch_prune(_now=None):   # review round 20 #7: jh_watch_days holds while the watcher is off too
         try:
             await async_watch_prune(hass)

@@ -4,7 +4,7 @@ optional switches changed outside JARVIS, so removing it restores Home Assistant
   * Home Assistant's own Map dashboard, when the Map page's Set up made it admin-only;
   * the Lovelace resources Set up made (deleted) or took over (their old address back), and the dashboards Set up made;
   * the views JARVIS wrote into an adopted Home overview;
-  * the login screen's downloaded media (/config/www/jarvis-login) and the other assistants' recorded Assist turns.
+  * the login screen's downloaded media (/config/www/jarvis-login) and the other assistants' recorded and remembered Assist turns.
 Each part is tried on its own; a failure is logged and never stops the removal.
 Home Assistant's dashboards and resources collections are found through Home Assistant itself on every version: the old
 hass.data dict, the LovelaceData object, or the collection behind its own websocket command (review round 5: on current Home
@@ -127,7 +127,7 @@ async def async_on_remove(hass, entry) -> None:
             _jh_rc.pop("jh_opt_created", None)
     except Exception as exc:  # noqa: BLE001
         _LOGGER.warning("JARVIS removed: the optional pages' setup record was not cleared: %s", exc)
-    for mod in ("login_screen", "assist_log"):
+    for mod in ("login_screen", "assist_log", "assist_memory", "coder_api"):
         try:
             m = __import__(__package__ + "." + mod, fromlist=["async_remove"])
             await m.async_remove(hass)

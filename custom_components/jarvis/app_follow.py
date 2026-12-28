@@ -352,6 +352,15 @@ async def _tell(hass, key, text) -> None:
         pass
 
 
+def _smartlife_room(hass, dev) -> bool:
+    """Step 719: Rooms follow SmartLife alone moves this device."""
+    try:
+        from .smartlife_rooms import owns_room
+        return owns_room(hass, dev)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def follow_device(hass, dev, old_name=_NO, old_room=_NO) -> list:
     """262: one device whose integration changed its name (old_name) and / or room (old_room; None = it had none). Returns
     what was done."""
@@ -362,7 +371,7 @@ async def follow_device(hass, dev, old_name=_NO, old_room=_NO) -> list:
     if old_name is not _NO and name_follow(dev.name_by_user, old_name, dev.name):
         dev_reg.async_update_device(dev.id, name_by_user=None)
         done.append("name")
-    if old_room is not _NO and old_room != _sa(dev):
+    if old_room is not _NO and old_room != _sa(dev) and not _smartlife_room(hass, dev):
         act = area_follow(dev.area_id, old_room, _sa(dev), _areas(area_reg), _create_rooms(hass))
         if act and act[0] == "create":
             try:

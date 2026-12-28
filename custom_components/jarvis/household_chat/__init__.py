@@ -34,6 +34,7 @@ page of theirs is open; otherwise the chat shows when they were last seen. Every
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import os
 from datetime import timedelta
@@ -77,6 +78,8 @@ PICTURE_WINDOW = 600   # seconds: a follow-up this soon after the sender's pictu
 RECENT_TURNS = 10      # step 514: messages of the chat JARVIS is given with a follow-up
 RECENT_CHARS = 2000
 AI_TIMEOUT = 90         # step 573: seconds an AI contact's agent has to answer
+CODER_TIMEOUT = 1200    # step 716: the same for an agent with the Coder tool set
+_ANSWERING = contextvars.ContextVar("jarvis_chat_answering", default=None)   # step 716: the AI contact that is answering
 AI_ERROR = {"en": "I could not answer just now. Try again in a moment.",
             "nl": "Ik kon nu niet antwoorden. Probeer het zo nog eens.",
             "fr": "Je n'ai pas pu repondre a l'instant. Reessaie dans un moment."}
@@ -349,6 +352,37 @@ class ChatHub:
             await self.push(conv, JARVIS, reply, members)
             done += 1
         return done
+
+    # ---- jh-coder-716 (step 716): the Coder tool set (coder_api.py) asks for approval and tells the outcome in a person's own chat
+    def answering(self) -> str | None:
+        """The AI contact whose agent is answering in this very request, or None."""
+        return _ANSWERING.get()
+
+    async def say(self, user: str, text: str, contact: str | None = None, kind: str = "text", ref: str | None = None,
+                  reply_to: int | None = None) -> dict | None:
+        """One message to one person: from the assistant's login (contact) in their one-to-one chat, else from JARVIS in their private
+        chat with him. Returns {conv, id, contact}, or None when this person has neither."""
+        if user not in {p["id"] for p in await self.people()}:
+            return None
+        if contact and contact != user and contact in await self.ai_contacts():
+            conv, sender, members = self.direct(user, contact), contact, {user, contact}
+        elif user != self.jarvis_login() and self.jarvis_agent():
+            conv, sender, members, contact = "j:" + user, JARVIS, {user}, None
+        else:
+            return None
+        if reply_to:
+            row = await self._db(self.store.message, reply_to)
+            reply_to = reply_to if row and row["conv"] == conv else None
+        msg = await self._db(self.store.add, conv, sender, kind, text[:MAX_TEXT], None, None, reply_to, None, False, ref)
+        self.emit(members, {"type": "message", "conv": conv, "message": msg})
+        if self.connected(user):
+            await self._mark(conv, members, user, delivered=msg["id"])
+        await self.push(conv, sender, msg, {user})
+        return {"conv": conv, "id": msg["id"], "contact": contact}
+
+    def proposal_changed(self, conv: str, user: str, ref: str) -> None:
+        """This person's open Chat page reads the proposal again (its state changed)."""
+        self.emit({user}, {"type": "proposal", "conv": conv, "id": ref})
 
     def jarvis_agent(self) -> str | None:
         """The conversation entity of the JARVIS integration, when it is installed and enabled."""
@@ -1097,8 +1131,9 @@ class ChatHub:
                     text = msg["text"]
                     if conv == GROUP or self.ai_threads.get(key) is None:
                         text = self._ai_text(text, await self._recent_context(conv, user, msg, True))
+                    _ANSWERING.set(contact)   # step 716: this task only
                     result = await asyncio.wait_for(conversation.async_converse(
-                        self.hass, text, self.ai_threads.get(key), Context(user_id=asker), agent_id=agent), AI_TIMEOUT)
+                        self.hass, text, self.ai_threads.get(key), Context(user_id=asker), agent_id=agent), self._ai_wait(agent))
                     self.ai_threads[key] = result.conversation_id
                     answer = ((result.response.speech or {}).get("plain") or {}).get("speech") or ""
             except Exception as exc:  # noqa: BLE001 - a slow or absent agent must not break the chat (a timeout included)
@@ -1114,6 +1149,14 @@ class ChatHub:
                 if self.connected(other):
                     await self._mark(conv, members, other, delivered=reply["id"])
             await self.push(conv, contact, reply, members - {contact})
+
+    def _ai_wait(self, agent: str) -> int:
+        """How long an agent may take: one that writes and runs programs (step 716) needs minutes."""
+        try:
+            from ..coder_api import has_tools
+            return CODER_TIMEOUT if has_tools(self.hass, agent) else AI_TIMEOUT
+        except Exception:  # noqa: BLE001 - the chat on its own (tests)
+            return AI_TIMEOUT
 
     @staticmethod
     def _ai_text(text: str, context: str) -> str:

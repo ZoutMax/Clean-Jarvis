@@ -65,6 +65,8 @@ def async_register(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_get_knowledge)
         websocket_api.async_register_command(hass, ws_add_knowledge)
         websocket_api.async_register_command(hass, ws_forget_knowledge)
+        from .coder_api import register as _jh_coder716   # jh-coder-716: the Coder tool set and its commands
+        _jh_coder716(hass)
         try:   # jh-outside-694: the chosen app's state, read only
             from . import outside_app as _jh_oa694s
             _jh_oa694s.start(hass)
@@ -139,6 +141,8 @@ def async_register(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_floorplan_sources)
         websocket_api.async_register_command(hass, ws_import_floorplan)
         websocket_api.async_register_command(hass, ws_segment_floorplan_rooms)
+        from .assistant_ready import register as _jh_ready711   # jh-ready-711: is an assistant's model in memory (yes / no only)
+        _jh_ready711(hass)
     except Exception as exc:
         _LOGGER.warning("JARVIS: a panel WebSocket command could not be registered, the commands after it are missing "
                         "(jh-safety-652): %s", exc)
@@ -1758,6 +1762,12 @@ async def ws_get_panel_data(
                 result["suggestions"] = _jh_sug_clean(hass, result["suggestions"])
         except Exception:  # noqa: BLE001
             pass
+        if _is_admin(connection):   # jh-advice-718: JARVIS's advice on the learned routines
+            try:
+                from .suggestion_advice import attach_learned as _jh_adv718
+                result["suggestions"] = await hass.async_add_executor_job(_jh_adv718, hass, result.get("suggestions"))
+            except Exception as _jh_exc:  # noqa: BLE001
+                _LOGGER.debug("suggestion advice not shown: %s", type(_jh_exc).__name__)
         connection.send_result(msg["id"], _jh_panel_end(hass, connection, result))   # jh-panel-speed-231
     except Exception as exc:
         _LOGGER.exception("ws_get_panel_data failed: %s", exc)
@@ -3781,7 +3791,7 @@ def _jh_server_root(url: str) -> str:
     return base[: -len("/v1")].rstrip("/") if base.endswith("/v1") else base
 
 
-async def _jh_model_rows(hass: HomeAssistant, entry, session) -> list:
+async def _jh_model_rows(hass: HomeAssistant, entry, session, only=None) -> list:   # jh-ready-711: only = one role, or one assistant's sub-entry id
     """jh-modelrows-251: [{"role", "model", "state"}] for every role that has a model, read live (see step 251d). Never an
     address. Each server is asked once (/api/ps, 4 s)."""
     import asyncio as _jh_aio
@@ -3801,7 +3811,7 @@ async def _jh_model_rows(hass: HomeAssistant, entry, session) -> list:
                         data = await resp.json(content_type=None)
                         out = {str(m.get("name") or m.get("model") or "") for m in (data or {}).get("models") or []}
                     elif resp.status == 404:   # a server without /api/ps (not Ollama): it answers, nothing known about memory
-                        out = set()
+                        out = set() if only is None else None   # jh-ready-711: not known is not "loading"
         except Exception:  # noqa: BLE001
             out = None
         ps_cache[root] = out
@@ -3816,6 +3826,8 @@ async def _jh_model_rows(hass: HomeAssistant, entry, session) -> list:
     rows = []
     main_provider = str(_runtime_opt(hass, entry, "llm_provider", "") or "")
     for pkey, mkey, role in _JH_MODEL_ROLES:
+        if only not in (None, role):   # jh-ready-711
+            continue
         model = str(_runtime_opt(hass, entry, mkey, "") or "").strip()
         if not model:
             continue
@@ -3830,6 +3842,8 @@ async def _jh_model_rows(hass: HomeAssistant, entry, session) -> list:
             state = "cloud" if provider else "not set"
         rows.append({"role": role, "model": model, "state": state})
     for oa_entry in hass.config_entries.async_entries("ollama"):
+        if only is not None and only not in (getattr(oa_entry, "subentries", None) or {}):   # jh-ready-711
+            continue
         url = (oa_entry.data.get("url") or oa_entry.data.get("base_url") or oa_entry.options.get("url")
                or oa_entry.options.get("base_url") or "")
         if url and not url.startswith("http"):
@@ -3841,6 +3855,8 @@ async def _jh_model_rows(hass: HomeAssistant, entry, session) -> list:
             import types as _jh_types
             subs = [_jh_types.SimpleNamespace(title=oa_entry.title, data={"model": oa_entry.options.get("model") or oa_entry.data.get("model")})]
         for s in subs:
+            if only is not None and s is not oa_entry.subentries.get(only):   # jh-ready-711
+                continue
             rows.append({"role": str(getattr(s, "title", "") or oa_entry.title or "Assistant"), "model": str(s.data["model"]),
                          "state": state_of(names, s.data["model"])})
     return rows
@@ -3925,15 +3941,21 @@ async def _jh_llm_servers_status(hass: HomeAssistant, entry) -> dict:
     total = len(servers)
     down_names = [k for k, v in servers.items() if not v]
     _jh_models = lambda n: f"{n} model" + ("" if n == 1 else "s")   # jh-modeltile-251: "2 models" / "1 model"
+    try:   # jh-modelrows-251: the models in use, one row per role (no addresses)
+        _jh_rows = await _jh_model_rows(hass, entry, session)
+    except Exception:  # noqa: BLE001
+        _jh_rows = []
+    # jh-modeltile-251b (2026-12-25): the number is the distinct models in use (the rows below), not the servers that answer
+    _jh_in_use = len({str(r.get("model") or "") for r in _jh_rows if r.get("model")}) or up_count
     if total == 0 or up_count == 0:
         down_str = " \u00b7 ".join(f"{n} down" for n in down_names)
         result = {"state": _jh_models(0), "level": "error",
                   **({"detail": down_str} if down_str else {})}
     elif up_count == total:
-        result = {"state": _jh_models(up_count), "level": "live"}
+        result = {"state": _jh_models(_jh_in_use), "level": "live"}
     else:
         down_str = " \u00b7 ".join(f"{n} down" for n in down_names)
-        result = {"state": _jh_models(up_count), "level": "warn", "detail": down_str}
+        result = {"state": _jh_models(_jh_in_use), "level": "warn", "detail": down_str}
     try:   # jh-modeltile-251: the tooltip (administrators only, see get_panel_data): each role, its model, up or down
         _jh_m = {"JARVIS": str(_runtime_opt(hass, entry, "model", "") or "") or "model not set"}
         for oa_entry in hass.config_entries.async_entries("ollama"):
@@ -3943,10 +3965,7 @@ async def _jh_llm_servers_status(hass: HomeAssistant, entry) -> dict:
         result["why"] = "\n".join(f"{n}: {_jh_m.get(n, '?')} \u2014 {'up' if up else 'down'}" for n, up in servers.items()) or "No local model server is set up"
     except Exception:  # noqa: BLE001
         pass
-    try:   # jh-modelrows-251: the models in use, one row per role (no addresses)
-        result["models"] = await _jh_model_rows(hass, entry, session)
-    except Exception:  # noqa: BLE001
-        result["models"] = []
+    result["models"] = _jh_rows   # jh-modelrows-251: the models in use, one row per role (no addresses)
     _JH_LLM_STATUS_CACHE[cache_key] = (now, result)
     return result
 

@@ -24,6 +24,15 @@ Camera control pad (jh_opt_campad, step 370; ON by default, the switch turns it 
     picture cards, Rooms live cards, the camera pop-up, the Media page camera player), never on the JARVIS page (it has its own
     controls) and never on a camera without controls. Added with add_extra_js_url while the switch is on (also when it was never
     touched).
+Spoken replies on/off (step 710; always on, no switch):
+  * A speaker button in the header of Home Assistant's own Assist pop-up. Off: the answer is shown but not spoken. The choice is kept
+    per login in Home Assistant's frontend user data. Added with add_extra_js_url while JARVIS is loaded.
+The model is loading (step 711; always on, no switch):
+  * A line in the same pop-up while the assistant's local model is not in memory yet (assistant_ready.py says so).
+The chat remembers (step 712; always on, no switch):
+  * The same pop-up shows this login's earlier messages again until they are cleared (assist_memory.py keeps them).
+A bigger Assist pop-up (step 713; always on, no switch):
+  * On a large window the same pop-up is larger, movable by its header and resizable; place and size are kept per login.
 Every script URL carries the file's content hash, so an update reaches every browser at once.
 """
 from __future__ import annotations
@@ -46,6 +55,10 @@ STATIC = "/jarvis_panel_static/optional/"
 BRAND_JS = "brand/jarvis-brand.js"
 MEDIABAR_JS = "mediabar/media-bar-idle.js"
 ASSIST_JS = "assist/assist-history.js"
+ASSIST_MUTE_JS = "assist/assist-mute.js"   # step 710: always on
+ASSIST_LOADING_JS = "assist/assist-loading.js"   # step 711: always on
+ASSIST_MEMORY_JS = "assist/assist-memory.js"   # step 712: always on
+ASSIST_BOX_JS = "assist/assist-box.js"   # step 713: always on
 NOADS_JS = "noads/hide-cloud-ads.js"
 SIDEBAR_JS = "sidebar/jh-default-sidebar.js"
 CAMPAD_JS = "campad/camera-pad.js"
@@ -145,6 +158,26 @@ async def async_assist(hass, on: bool) -> None:
     await _script(hass, "assist_js", ASSIST_JS, on)
 
 
+async def async_assist_mute(hass, on: bool) -> None:
+    """Step 710: the spoken replies on/off button in Home Assistant's Assist pop-up (every login; each keeps its own choice)."""
+    await _script(hass, "assist_mute_js", ASSIST_MUTE_JS, on)
+
+
+async def async_assist_loading(hass, on: bool) -> None:
+    """Step 711: Home Assistant's Assist pop-up says that the assistant's model is still loading (every login)."""
+    await _script(hass, "assist_loading_js", ASSIST_LOADING_JS, on)
+
+
+async def async_assist_memory(hass, on: bool) -> None:
+    """Step 712: Home Assistant's Assist pop-up shows the login's earlier messages again (every login; each only its own)."""
+    await _script(hass, "assist_memory_js", ASSIST_MEMORY_JS, on)
+
+
+async def async_assist_box(hass, on: bool) -> None:
+    """Step 713: Home Assistant's Assist pop-up is larger on a large window, and can be moved and resized (kept per login)."""
+    await _script(hass, "assist_box_js", ASSIST_BOX_JS, on)
+
+
 async def async_noads(hass, on: bool) -> None:
     """Step 195: Home Assistant Cloud adverts hidden for every login."""
     await _script(hass, "noads_js", NOADS_JS, on)
@@ -191,11 +224,15 @@ async def async_setup(hass, entry) -> None:
         await async_sidebar(hass, True)
     if _on_default_true(hass, CAMPAD_KEY):   # step 370: on unless switched off
         await async_campad(hass, True)
+    await async_assist_mute(hass, True)   # step 710: no setting
+    await async_assist_loading(hass, True)   # step 711: no setting
+    await async_assist_memory(hass, True)   # step 712: no setting
+    await async_assist_box(hass, True)   # step 713: no setting
 
     def unload():   # JARVIS reloaded or removed: Home Assistant's own pages without the scripts
         try:
             st = _st(hass)
-            for k in ("brand_js", "mediabar_js", "assist_js", "noads_js", "sidebar_js", "campad_js"):
+            for k in ("brand_js", "mediabar_js", "assist_js", "noads_js", "sidebar_js", "campad_js", "assist_mute_js", "assist_loading_js", "assist_memory_js", "assist_box_js"):
                 if st.get(k):
                     st[k]()
                     st[k] = None

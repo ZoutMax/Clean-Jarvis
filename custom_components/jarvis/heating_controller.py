@@ -54,7 +54,7 @@ AUTO_ALIAS = "Heating controller (all heater rooms)"
 RETIRED = (hr.AUTO_ID, hr.SW_AUTO_ID)   # the automations this one replaces (switched off once, never deleted)
 GN_LABEL = ("JARVIS good night", "jarvis_good_night")
 GN_SCRIPT = "good_night"
-REV = 690   # step 690: a reconnect is known also when the controller runs before JARVIS noted the return; step 641: the two 255-character helper texts drop rooms that no longer exist and never go over 255; step 639: a hand switch-on in an empty room holds for pause_minutes (120), then as usual; step 638: a thermometer without a number keeps the heater as it is for blind_off_minutes, then off; step 637: a heater back from unavailable (JARVIS records the heater's own drop-outs) is no hand change; step 636: the controller's own start is never a hand switch-on (its start record counts); step 634: label 'Heating ignores this door' (inside doors never stop a heater), status 'On/Auto - door open'; step 633: a hand mark (on or off) ends by an empty room only when the mark itself is N min old (empty counts from the hand change); step 632: people_helper robustness (a user variable); step 630: "Heater on after N min present" (area label) = the per-room stay before an automatic start; step 629: the minimum-run hold reads the controller's own start record (helper "Heating controller starts"); step 627: camera platforms list (tapo_control); step 626: minimum run / rest helpers; step 602: the revision of this automation (kit_automations.upgrade); 625: empty delay 5 min for radar rooms; 624: ONE plan template per run (Good night reuses it); 622: the live rules of 10-20 Dec 2026 (hand OFF holds until a person turns it on, night hand-on hold, 'Auto - ...' status)
+REV = 714   # step 714: a hand change writes the room's status text in the same run; step 690: a reconnect is known also when the controller runs before JARVIS noted the return; step 641: the two 255-character helper texts drop rooms that no longer exist and never go over 255; step 639: a hand switch-on in an empty room holds for pause_minutes (120), then as usual; step 638: a thermometer without a number keeps the heater as it is for blind_off_minutes, then off; step 637: a heater back from unavailable (JARVIS records the heater's own drop-outs) is no hand change; step 636: the controller's own start is never a hand switch-on (its start record counts); step 634: label 'Heating ignores this door' (inside doors never stop a heater), status 'On/Auto - door open'; step 633: a hand mark (on or off) ends by an empty room only when the mark itself is N min old (empty counts from the hand change); step 632: people_helper robustness (a user variable); step 630: "Heater on after N min present" (area label) = the per-room stay before an automatic start; step 629: the minimum-run hold reads the controller's own start record (helper "Heating controller starts"); step 627: camera platforms list (tapo_control); step 626: minimum run / rest helpers; step 602: the revision of this automation (kit_automations.upgrade); 625: empty delay 5 min for radar rooms; 624: ONE plan template per run (Good night reuses it); 622: the live rules of 10-20 Dec 2026 (hand OFF holds until a person turns it on, night hand-on hold, 'Auto - ...' status)
 
 SETTINGS = dict(hr.SETTINGS)
 SETTINGS.update({"hand_on_margin": 0, "empty_off_minutes": 10, "seen_through_trust_seconds": 60, "entry_seconds": 120,
@@ -358,7 +358,10 @@ DECIDE = "".join([
     "{%- set near = temp is not none and temp >= target - hyst -%}",
         # step 634: a heater held off by an open door / window says so (never 'waiting' or 'target reached')
     "{%- set dopen = not_closed | count > 0 and not gated -%}",
-    "{%- set status = ('On - door open' if dopen else 'On - heating' if hon else ('On - target reached' if near else 'On - waiting')) if kw else ('Auto - door open' if (dopen and (present or hand_on or khold)) else 'Auto - heating' if hon else (('Auto - target reached' if near else 'Auto - waiting') if autoh else 'Off')) -%}",
+    # step 714: the words come from heating_rooms.STATUS_WORDS (the Rooms page colours the tile by them)
+    (("{%- set status = ('On - @door' if dopen else 'On - @heating' if hon else ('On - @reached' if near else 'On - @waiting')) if kw else ('Auto - @door' if (dopen and (present or hand_on or khold)) else 'Auto - @heating' if hon else (('Auto - @reached' if near else 'Auto - @waiting') if autoh else '" + hr.STATUS_OFF + "')) -%}")
+     .replace("@door", hr.STATUS_WORDS["door"]).replace("@heating", hr.STATUS_WORDS["heating"]).replace("@reached", hr.STATUS_WORDS["reached"])
+     .replace("@waiting", hr.STATUS_WORDS["waiting"])),
     "{%- set types = (['A'] if ab_ok and rd.sw else []) + (['B'] if ab_ok and rd.c else []) + (['C'] if rd.swc else []) -%}",
     "{%- set out.rooms = out.rooms + [{'a': a, 'name': area_name(a), 'types': types, 'sw': rd.sw if ab_ok else [], 'swc': rd.swc, 'c': rd.c if ab_ok else [], 'm': rd.m if ab_ok else [], 'lv': rd.lv, 'p': rd.p if (ab_ok and rd.c) else [], 'ctrl': ctrl, 'mine': hd.mine, 'temp': temp, 'target': target, 'limit': limit, 'on_below': on_below, 'want': want, 'wantc': wantc, 'why': dv.why, 'need': need, 'hold': hd.hold, 'night': night, 'nstart': nstart, 'present': present, 'present_long': pt.long, 'start_min': pdn.v, 'empty_for': empty_for | int, 'empty_min': em.v, 'empty_long': empty_long, 'khold': khold, 'not_closed': not_closed, 'hand_on': hand_on, 'hand_off': hand_off, 'kw': kw, 'kwl': kwl, 'kwemp': kwemp, 'clr': clr, 'tchc': tchc, 'tcu': tcu, 'gated': gated, 'stuck': sk.l, 'blip': bq.l, 'ghost': gq.l, 'doubt': dbt.l, 'cool': cool.v, 'warm': warm.v, 'run_hold': run_hold, 'stale': rd.stale, 'st': stl[0] if stl else '', 'status': status}] -%}",
     # step 602: a heater room without a presence or temperature sensor gets no decision; a heater on there (by hand) for
@@ -419,7 +422,11 @@ PLAN = CTRL + (
     "{%- set sv = sold if (sold > 0 and son) else (nowts if (r.need and (r.want == 'on' or r.wantc == 'on')) else 0) -%}"
     "{%- set st1 = r.a ~ '=' ~ (sv | int) -%}"
     "{%- if sv > 0 and snp.n + (st1 | length) + (1 if snp.n > 0 else 0) <= " + str(TEXT_MAX) + " %}{% set snp.n = snp.n + (st1 | length) + (1 if snp.n > 0 else 0) %}{% set snp.l = snp.l + [st1] %}{% endif -%}{%- endfor -%}"
-    "{%- set sts = namespace(l=[]) -%}{%- for r in out.rooms if r.st and states(r.st) != r.status %}{% set sts.l = sts.l + [{'e': r.st, 'v': r.status}] %}{% endfor -%}"
+    # step 714: a room this run switches off (switched off by hand, or its keep-warm switch goes off with the empty room) gets the text it has
+    # after that: r.status was worked out before it and would say "On - ..." until the next minute
+    "{%- set sts = namespace(l=[]) -%}{%- for r in out.rooms if r.st -%}"
+    "{%- set sv = r.status if not (hand.d.get(r.a, 0) > 0 or r.kwemp) else ('Auto - " + hr.STATUS_WORDS["door"] + "' if (r.not_closed and not r.gated and (r.present or r.khold)) else '" + hr.STATUS_OFF + "') -%}"
+    "{%- if states(r.st) != sv %}{% set sts.l = sts.l + [{'e': r.st, 'v': sv}] %}{% endif -%}{%- endfor -%}"
     "{{ {'rooms': out.rooms, 'incomplete': out.incomplete, 'stale': out.stale, 'hand': hand.l, 'kwoff': hand.kwoff, 'hoff': hand.hoff | unique | list, "
     "'kwx': hand.kwx | unique | list, 'clear': clear, 'pauses_new': np.l | join(';'), 'pauses_changed': (np.l | join(';')) != states(pauses_helper), 'starts_new': snp.l | join(';'), 'starts_changed': sz_ok and (snp.l | join(';')) != states(starts_helper), "
     "'kwemp': out.rooms | map(attribute='kwemp') | sum(start=[]) | unique | list, 'status': sts.l, "
@@ -503,6 +510,10 @@ GOOD_NIGHT = [
 ]
 
 
+STATUS_WRITE = {"alias": "Status texts (only those that changed)",
+                "repeat": {"for_each": "{{ plan.status }}", "sequence": [_set_text("{{ repeat.item.e }}", "{{ repeat.item.v }}")]}}
+
+
 def config(label_ids=None, nr_label="Not resident") -> dict:
     """The heating controller, as Home Assistant's automation editor stores it."""
     return {
@@ -564,12 +575,11 @@ def config(label_ids=None, nr_label="Not resident") -> dict:
              "then": [_set_text(STARTS, "{{ plan.starts_new }}")]},
             {"alias": "A hand change was just recorded: the next run decides with it",
              "if": [{"condition": "template", "value_template": "{{ plan.hand | count > 0 }}"}],
-             "then": [{"stop": "Hand change recorded"}]},
+             "then": [STATUS_WRITE, {"stop": "Hand change recorded"}]},   # step 714: the status text is not left for the next minute
             {"alias": "Each room whose heater differs from its decision",
              "repeat": {"for_each": "{{ plan.rooms | selectattr('need') | list }}",
                         "sequence": [_sw("sw", "want", "A plug heater"), hr._B_BLOCK, _sw("swc", "wantc", "C self-regulating heater")]}},
-            {"alias": "Status texts (only those that changed)",
-             "repeat": {"for_each": "{{ plan.status }}", "sequence": [_set_text("{{ repeat.item.e }}", "{{ repeat.item.v }}")]}},
+            STATUS_WRITE,
         ],
         "trace": {"stored_traces": 30},
     }

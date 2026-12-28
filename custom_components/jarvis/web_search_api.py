@@ -76,12 +76,15 @@ def register(hass):
         from homeassistant.helpers import llm
 
         class _Tool(llm.Tool):
+            integration = "jarvis"   # step 721: Home Assistant 2027.10 requires it
             name = TOOL_NAME
             description = DESCRIPTION
             parameters = vol.Schema({vol.Required("query"): str})
 
             async def async_call(self, hass, tool_input, llm_context):
-                return await search(hass, (tool_input.tool_args or {}).get("query", ""))
+                data = await search(hass, (tool_input.tool_args or {}).get("query", ""))
+                cls = getattr(llm, "ToolResult", None)   # 2026.12 on; a plain dict is deprecated there
+                return cls(data=data) if cls else data
 
         class _Api(llm.API):
             def __init__(self, hass):
