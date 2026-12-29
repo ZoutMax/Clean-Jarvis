@@ -71,6 +71,18 @@ def satellites(hass) -> dict:
     return out
 
 
+def head_light(hass):
+    """Step 733: the light whose colour the head's lamps follow: the first light (by entity id) of Home Assistant's OpenRGB
+    integration that is not disabled, else None. Read from the entity registry each time, so it follows what is added or removed."""
+    try:
+        from homeassistant.helpers import entity_registry as er
+        ids = sorted(e.entity_id for e in er.async_get(hass).entities.values()
+                     if getattr(e, "platform", None) == "openrgb" and e.entity_id.startswith("light.") and not getattr(e, "disabled_by", None))
+    except Exception:  # noqa: BLE001 - no registry: the head keeps its own light
+        return None
+    return ids[0] if ids else None
+
+
 def read_rows(viewer: str, devices, limit: int) -> list:
     """The newest rows this login may see, oldest first. The rule is in the query itself: nothing else leaves the store."""
     from . import database
@@ -278,7 +290,7 @@ def unrated(entries: list):
 @websocket_api.websocket_command({vol.Required("type"): "jarvis/virtual_ai_subscribe"})
 @websocket_api.async_response
 async def ws_virtual_ai_subscribe(hass, connection, msg) -> None:
-    """The log of the connection's own login, as long as its page is open: {entries, cleared, now}, later {mood: {id, mood}}."""
+    """The log of the connection's own login, as long as its page is open: {entries, cleared, now, head_light}, later {mood: {id, mood}}."""
     from . import optional_extras as oe
     viewer = oe._viewer(connection)
     now = {"closed": False, "busy": True, "again": False}
@@ -312,7 +324,8 @@ async def ws_virtual_ai_subscribe(hass, connection, msg) -> None:
         if got is None:
             send({"error": True})
             return
-        send({"entries": got[0], "cleared": got[1], "now": datetime.now(timezone.utc).isoformat()})   # now: the page's clock may be off
+        send({"entries": got[0], "cleared": got[1], "now": datetime.now(timezone.utc).isoformat(),   # now: the page's clock may be off
+              "head_light": head_light(hass)})   # step 733: only which light; its state the page has from Home Assistant
         e = unrated(got[0])
         if e and _key(e) not in rating:
             rating.add(_key(e))

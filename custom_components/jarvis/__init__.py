@@ -1182,6 +1182,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # completes just falls back to defaults.
     _register_services(hass, entry, _current_client, sentinel)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    try:   # jh-openrgb-734: OpenRGB lights that did not take off or a colour
+        from .openrgb_fallback import register as _jh_orgb734
+        entry.async_on_unload(_jh_orgb734(hass))
+    except Exception as exc:
+        _LOGGER.debug("JARVIS: OpenRGB fallback not started: %s", exc)
     try:   # Jarvis Home patch (2026-11-15): jh-faces-profile - residents from profile pictures
         from .recognition import jh_profile_setup
         for _jh_u in jh_profile_setup(hass, entry):

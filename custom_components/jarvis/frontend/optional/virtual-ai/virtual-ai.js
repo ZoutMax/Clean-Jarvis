@@ -182,7 +182,7 @@
         float d = length(gl_PointCoord - 0.5) * 2.0, core = smoothstep(0.52, 0.2, d);
         v = mix(v * 1.1, vec3(0.70, 0.76, 1.0), core); a *= (core * (0.6 + 0.4 * vH) + 0.22 * pow(max(0.0, 1.0 - d), 2.0)) * (0.75 + 0.5 * eye);
       } else { v = mix(v, vec3(0.50, 0.58, 1.0), 0.3); a *= (0.50 * vH + 0.25 * eye) * (1.0 - 0.6 * vR); }
-      v = mix(v, v * 0.55 + lampL * 0.8, 0.45 * smoothstep(0.1, -0.6, vO.x));
+      v = mix(v, v * 0.55 + lampL * 0.8, 0.45 * smoothstep(0.1, -0.6, vO.x) * max(lampL.r, max(lampL.g, lampL.b)));
       v = mix(v, vec3(1.0, 0.15, 0.13), min(0.7, 0.75 * ember(vO)));
       gl_FragColor = vec4(v * (0.9 + 0.35 * glow), a * (1.0 + exp(-pow((vO.y - scan) * 11.0, 2.0))));
     }`;
@@ -559,10 +559,13 @@
       this.uniforms.room.value.set(w * ratio, h * ratio);
       this.uniforms.unit.value = ratio * k;
     }
-    // two coloured lamps in the room, one to each side of the head: they stand still, their colour goes round the hue circle
-    lamps(t) {
-      const hue = (0.55 + t / 8) % 1;
-      this.uniforms.lampL.value.setHSL(hue, 1, 0.5); this.uniforms.lampR.value.setHSL((hue + 0.3) % 1, 1, 0.5);
+    // two coloured lamps in the room, one to each side of the head: they stand still, their colour goes round the hue circle.
+    // how (step 733, lampsFor): {rgb} holds both in one colour, {level} 0 to 1 is their strength; without it the circle at full strength
+    lamps(t, how) {
+      const hue = (0.55 + t / 8) % 1, { rgb, level = 1 } = how || {}, l = this.uniforms.lampL.value, r = this.uniforms.lampR.value;
+      if (rgb) { l.setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255); r.copy(l); }
+      else { l.setHSL(hue, 1, 0.5); r.setHSL((hue + 0.3) % 1, 1, 0.5); }
+      l.multiplyScalar(level); r.multiplyScalar(level);
     }
     draw(glow, scan, aim, turn, nod, look, red, iris) {   // red: the light of the mechanical eye, 0 to 1; iris: 0 open, 1 small
       const u = this.uniforms;
@@ -810,7 +813,7 @@
     set hass(hass) {
       const first = !this._hass;
       this._hass = hass;
-      if (this._states !== hass.states) { this._states = hass.states; this._follow(); this._speakersSoon(); }
+      if (this._states !== hass.states) { this._states = hass.states; this._follow(); this._lampsRead(); this._speakersSoon(); }
       const run = this._run;
       if (run && !(run.audio && run.playing) && hass.connected === false) { this._stopAudio(run); this._fail(run, "The connection to Home Assistant was lost"); }   // also a voice still loading
       if (first && this.isConnected) this._begin();
@@ -869,6 +872,23 @@
       this._conn.addEventListener("ready", this._readyEv);
       this._watchLog();
       this._follow();
+    }
+
+    // ------------------------------------------------------------------------------------------------ the lamps (step 733)
+    // state: the OpenRGB light the server named (head_light), undefined when Home Assistant has none for it now. The integration tells
+    // a colour only while the running mode can be given one (its effect "off": the steady Direct or Static mode); with an animated
+    // effect the light is just on, without colour or brightness, and the lamps go round the circle
+    static lampsFor(state) {
+      if (!state || state.state !== "on") return { rgb: null, level: 0 };
+      const a = state.attributes || {};
+      return { rgb: a.rgb_color || null, level: a.brightness == null ? 1 : Math.min(1, Math.max(0, a.brightness / 255)) };
+    }
+    _lampsRead() {
+      const id = this._light, state = id && this._hass && this._hass.states[id];
+      if (id === this._lightWas && state === this._lightState) return;
+      this._lightWas = id; this._lightState = state;
+      this._lamps = id ? VirtualAi.lampsFor(state) : null;
+      this._wake();   // with reduce motion nothing else draws it
     }
 
     // ------------------------------------------------------------------------------------------------ the state of the face
@@ -999,7 +1019,7 @@
         this._look[0] = this._gaze.x; this._look[1] = this._gaze.y;
         this._head.pose(this._express(t, past, calm));
         this._head.rewire(past, calm);
-        this._head.lamps(calm ? 0 : t);
+        this._head.lamps(calm ? 0 : t, this._lamps);
         this._head.draw(this._glow, scan, 0.42 + this._aim * (calm ? 0.58 : 0.5 + 0.08 * Math.sin(t * 6)), calm ? 0 : 0.07 * Math.sin(t * 0.45), calm ? 0 : 0.015 * Math.sin(t * 0.31), this._look, this._breath(t, past, calm), this._iris);
       }
       this._drawWave(t, calm);
@@ -1087,6 +1107,7 @@
         return;
       }
       this._logBad = !!r.error;
+      if (!r.error) { this._light = r.head_light || null; this._lampsRead(); }
       if (r.now) this._skew = Date.now() - Date.parse(r.now);   // a time of this device less _skew is one of Home Assistant's
       if (!r.error) {
         this._entries = r.entries || [];
