@@ -794,7 +794,9 @@ def _chat_delete(ids: list) -> int:
             if r is not None and r["role"] == "assistant":
                 ids.add(int(r["id"]))
         cur = conn.execute("DELETE FROM conversations WHERE id IN (%s)" % ",".join("?" * len(ids)), sorted(ids))
-        return cur.rowcount
+        gone = cur.rowcount
+    database.jh_tell()   # step 723: an open VIRTUAL AI tab reads again
+    return gone
 
 
 @websocket_api.require_admin

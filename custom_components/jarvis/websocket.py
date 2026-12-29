@@ -65,6 +65,8 @@ def async_register(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_get_knowledge)
         websocket_api.async_register_command(hass, ws_add_knowledge)
         websocket_api.async_register_command(hass, ws_forget_knowledge)
+        from .virtual_ai import register as _jh_vai723   # jh-virtualai-723: the log of the VIRTUAL AI tab
+        _jh_vai723(hass)
         from .coder_api import register as _jh_coder716   # jh-coder-716: the Coder tool set and its commands
         _jh_coder716(hass)
         try:   # jh-outside-694: the chosen app's state, read only
@@ -5574,8 +5576,14 @@ async def ws_announce(
     ``speakers`` / ``speaker`` target specific media_player(s) instead of
     broadcasting to all (#552/panel). Wraps the same relay backend the
     relay_message agent tool uses."""
-    if _deny_non_admin(connection, msg):
-        return
+    jh_sender = None   # jh-announce-727: a household member who is no administrator, named by their person
+    if not _is_admin(connection):
+        jh_uid = getattr(connection.user, "id", None)
+        person = next((s for s in hass.states.async_all("person") if jh_uid and s.attributes.get("user_id") == jh_uid), None)
+        if person is None:
+            _deny_non_admin(connection, msg)
+            return
+        jh_sender = str(person.attributes.get("friendly_name") or person.entity_id.split(".", 1)[1])
     text = str(msg.get("message", "")).strip()
     if not text:
         connection.send_error(msg["id"], "empty_message", "message is required")
@@ -5593,7 +5601,7 @@ async def ws_announce(
             hass,
             str(msg.get("to", "")).strip(),
             text,
-            str(msg.get("from", "")).strip() or None,
+            jh_sender or str(msg.get("from", "")).strip() or None,   # jh-announce-727: a member's own name only
             speakers=target_speakers or None,
         )
         if res.get("success"):

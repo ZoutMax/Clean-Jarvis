@@ -1,0 +1,405 @@
+"""Clean Jarvis step 723: the server part of the panel's VIRTUAL AI tab: its conversation log, the mood of an answer, and CLEAN.
+
+The head, the command box and the microphone are in the browser (frontend/optional/virtual-ai/virtual-ai.js) and use Home Assistant's own
+Assist pipeline. jarvis/virtual_ai_subscribe sends what JARVIS heard and answered, newest last, at once and again whenever a turn
+is stored or deleted (SIGNAL) or this login's CLEAN moment changes. Nothing is stored here; it reads JARVIS's conversation store
+(database.py) and, while the Chat history page is on, the other assistants' recorded turns (assist_log.py).
+
+Mood: the newest answer, when JARVIS gave it a moment ago, also gets one word (MOODS) for the face. His own model is asked,
+once per answer: the classifier model when one is set, else the model he talks with (the same call as suggestion_advice.py). The log never
+waits for it: the word follows as a small message of its own. A failure or another word: neutral. The words of a private or other assistant
+are never given to a model here, and old entries are never rated.
+
+CLEAN (jarvis/virtual_ai_clear): this login's own conversation with JARVIS outside the household Chat is deleted from the store, from the
+long-term memory and from the conversation that is running. The browser keeps the moment of it with the login (user data jarvis_chat), and
+nothing older is shown again, on no device; what others see of it (a room's satellite, the household Chat) stays.
+
+Who sees what, decided here and never in the browser:
+  * every login, administrators too: its own conversations, and what was said without a login to a room's voice satellite (that is heard
+    in the room). Never a turn of another login, also not one spoken to a satellite; a voice device that is no longer known as a
+    satellite counts as private. An administrator reads other conversations on the Chat history page, not here
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import json
+import logging
+import re
+import time
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.core import callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
+
+_LOGGER = logging.getLogger(__name__)
+_REG = "jarvis_virtual_ai_registered"
+SIGNAL = "jarvis_virtual_ai_log"   # argument: the login whose turns changed, None for anybody's
+LIMIT = 40        # conversations shown at most
+VOICE = "ch:voice:"
+PANEL = "ch:panel"   # JARVIS's own thread with a login: this tab, Home Assistant's Assist, the former Chat tab
+KEPT = "jarvis_chat"   # the user data that the Chat tab kept its messages in; now only {"cleared": when}
+MOODS = ("neutral", "happy", "sorry", "surprised", "thinking", "serious")   # FACES in virtual-ai.js
+MOOD_FRESH = 120     # seconds: an older answer is not rated any more
+MOOD_TEXT = 600      # characters of the answer
+MOOD_KEEP = 100      # words kept
+MOOD_CALL = 8        # seconds the model gets for one word
+MOOD_WAIT = 30       # seconds a question waits for the ones before it
+_MOOD = "jarvis_virtual_ai_mood"
+CLEANED = "jarvis_virtual_ai_cleaned"   # {login: the moment of its last CLEAN}; conversation.py reads it
+MOOD_PROMPT = ("You choose the facial expression for a voice assistant that says the text below. The text can be in any language. "
+               "Reply with exactly one of these words and nothing else: neutral, happy, sorry, surprised, thinking, serious.\n"
+               "happy: good news, a joke, a greeting, a wish. sorry: bad news, an apology, something did not work. surprised: something "
+               "unexpected. thinking: doubt, a guess, a question back. serious: a warning, danger, an alarm. neutral: everything else, "
+               "such as plain facts and a finished task.")
+ASKED = "\n[New message, answer this one]\n"   # household_chat (step 514) puts the chat's last lines before a follow-up: not shown here
+
+
+def satellites(hass) -> dict:
+    """{device id: room, else the device's own name} of every device with an assist_satellite entity, read live."""
+    from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+    areas, devices, entities, out = ar.async_get(hass), dr.async_get(hass), er.async_get(hass), {}
+    for entity_id in hass.states.async_entity_ids("assist_satellite"):
+        entry = entities.async_get(entity_id)
+        if entry is None or not entry.device_id:
+            continue
+        device = devices.async_get(entry.device_id)
+        area_id = entry.area_id or getattr(device, "area_id", None)
+        area = areas.async_get_area(area_id) if area_id else None
+        out[entry.device_id] = (getattr(area, "name", None) or getattr(device, "name_by_user", None) or getattr(device, "name", None) or "Voice")
+    return out
+
+
+def read_rows(viewer: str, devices, limit: int) -> list:
+    """The newest rows this login may see, oldest first. The rule is in the query itself: nothing else leaves the store."""
+    from . import database
+    from .optional_extras import SKIP_SOURCES
+    if not viewer:
+        return []
+    rooms = sorted(devices)
+    shared = " OR (COALESCE(user_id, '') = '' AND device_id IN (%s))" % ",".join("?" * len(rooms)) if rooms else ""
+    where = "COALESCE(device_id, '') NOT IN (%s) AND (user_id = ?%s)" % (",".join("?" * len(SKIP_SOURCES)), shared)
+    args = [*SKIP_SOURCES, viewer, *rooms]
+    with database._connect() as conn:
+        rows = conn.execute("SELECT id, timestamp, device_id, role, content, user_id FROM conversations WHERE " + where
+                            + " ORDER BY id DESC LIMIT ?", (*args, limit * 2 + 2)).fetchall()
+    return [dict(r) for r in reversed(rows)]
+
+
+def place(source: str, rooms: dict) -> str:
+    """Where a turn came from, in words."""
+    if source.startswith("ch:chat:g:"):
+        return "House group chat"
+    if source.startswith("ch:chat:"):
+        return "Household Chat"
+    if source == PANEL:
+        return "Assist"
+    return rooms.get(source[len(VOICE):] if source.startswith(VOICE) else source) or "Voice"
+
+
+def _utc(stamp) -> str:
+    """The store keeps UTC without saying so; the browser needs to know."""
+    s = str(stamp or "")
+    return s if not s or s.endswith("Z") or "+" in s[10:] else s + "+00:00"
+
+
+async def cleared_at(hass, viewer: str) -> str:
+    """When this login pressed CLEAN last, "" for never."""
+    try:
+        from homeassistant.components.frontend.storage import async_user_store
+        kept = (await async_user_store(hass, viewer)).data.get(KEPT)
+        stamp = str((kept or {}).get("cleared") or "")
+        return stamp if stamp and datetime.fromisoformat(stamp) else ""
+    except Exception:  # noqa: BLE001 - never cleaned, or not readable
+        return ""
+
+
+def _when(stamp: str) -> datetime:
+    try:
+        t = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def parse_mood(text) -> str:
+    """The first known word in what the model said."""
+    return next((w for w in re.findall(r"[a-z]+", str(text or "").lower()) if w in MOODS), "neutral")
+
+
+def _model(hass):
+    """The small classifier model when one is set up, else the model JARVIS talks with."""
+    try:
+        from . import observer
+        small = getattr(observer._STATE, "classifier_provider", None)
+        if small is not None:
+            return small
+    except Exception:  # noqa: BLE001
+        pass
+    from .websocket import _resolve_llm_client
+    return _resolve_llm_client(hass)
+
+
+async def async_mood(hass, key: str, answer: str) -> str:
+    """The word for one answer. Asked once: a second reader waits for the same call. One question at a time (JARVIS's own answers go
+    first), the next one waits its turn. A question that got no turn, took too long or was cancelled keeps nothing: a later read asks again."""
+    kept = hass.data.setdefault(_MOOD, {})
+    if key not in kept:
+        client = _model(hass)
+        if client is None:
+            return "neutral"
+        lock = hass.data.setdefault(_MOOD + "_lock", asyncio.Lock())
+
+        async def ask():
+            from .suggestion_advice import _chat
+            try:
+                await asyncio.wait_for(lock.acquire(), MOOD_WAIT)
+            except asyncio.TimeoutError:
+                return None
+            try:   # the limit ends the waiting, not the thread that is in the model
+                return parse_mood(await asyncio.wait_for(hass.async_add_executor_job(_chat, client, [
+                    {"role": "system", "content": MOOD_PROMPT}, {"role": "user", "content": answer[:MOOD_TEXT]}]), MOOD_CALL))
+            except asyncio.TimeoutError:
+                return None
+            except Exception as exc:  # noqa: BLE001 - no word of the conversation in the log
+                _LOGGER.debug("JARVIS: no mood for an answer: %s", type(exc).__name__)
+                return "neutral"
+            finally:
+                lock.release()
+
+        def done(task) -> None:   # also for a task cancelled before it ever ran
+            word = None if task.cancelled() or task.exception() else task.result()
+            if word is None:
+                kept.pop(key, None)
+                return
+            kept[key] = word
+            for old in [k for k, v in kept.items() if isinstance(v, str)][:-MOOD_KEEP]:
+                del kept[old]
+        kept[key] = hass.async_create_background_task(ask(), "jarvis virtual ai mood")
+        kept[key].add_done_callback(done)
+    task = kept[key]
+    if isinstance(task, str):
+        return task
+    await asyncio.wait({task})   # wait(): a page that closes meanwhile does not cancel the question
+    return "neutral" if task.cancelled() or task.exception() else task.result() or "neutral"
+
+
+def _own_rows(viewer: str) -> tuple:
+    """This login's own thread with JARVIS: (its ids, what is in it as (role, text))."""
+    from . import database
+    with database._connect() as conn:
+        rows = conn.execute("SELECT id, role, content FROM conversations WHERE user_id = ? AND device_id = ?", (viewer, PANEL)).fetchall()
+    return [r["id"] for r in rows], [(r["role"], r["content"]) for r in rows]
+
+
+def _drop_rows(ids: list) -> None:
+    from . import optional_extras as oe
+    for i in range(0, len(ids), 500):   # a long thread: not more ids at once than SQLite takes
+        oe._chat_delete(ids[i:i + 500])
+
+
+def _drop_memory(viewer: str, said: list) -> None:
+    """The same words out of the long-term memory (memory.py), whichever of its three stores holds them; only this login's.
+    Matched by role and text: an entry there does not say which chat it is from, so the same words that this login said in another
+    chat go too. A further backend in memory.py needs its own delete here."""
+    from . import memory
+    if not said:
+        return
+    said = set(said)
+    memory._ensure_initialized()
+    if memory._pgvector_available:
+        from . import memory_pgvector as pg
+        conn = pg._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.executemany(f"DELETE FROM {pg._TABLE} WHERE user_id = %s AND role = %s AND content = %s", [(viewer, r, t) for r, t in said])
+            conn.commit()
+        finally:
+            conn.close()
+    if memory._chromadb_available and memory._collection is not None:
+        got = memory._collection.get(where={"user_id": viewer})
+        ids = [i for i, text, meta in zip(got["ids"], got["documents"], got["metadatas"]) if ((meta or {}).get("role"), text) in said]
+        if ids:
+            memory._collection.delete(ids=ids)
+    if memory._fts_available:
+        import sqlite3
+        conn = sqlite3.connect(memory._DB_PATH)
+        try:
+            with conn:
+                ids = []
+                for rowid, text, meta in conn.execute("SELECT rowid, content, metadata FROM memory_fts").fetchall():
+                    try:
+                        meta = json.loads(meta)
+                    except (TypeError, ValueError):
+                        continue
+                    if meta.get("user_id") == viewer and (meta.get("role"), text) in said:
+                        ids.append((rowid,))
+                conn.executemany("DELETE FROM memory_fts WHERE rowid = ?", ids)
+        finally:
+            conn.close()
+
+
+async def async_entries(hass, viewer: str, limit: int = LIMIT) -> tuple:
+    """(the log, when this login pressed CLEAN last)."""
+    from . import optional_extras as oe
+    rooms = satellites(hass)
+    rows = await hass.async_add_executor_job(read_rows, viewer, set(rooms), limit)
+    pairs = oe.chat_pairs(rows)[-limit:]
+    await hass.async_add_executor_job(oe._chat_answers, pairs)   # an answer beyond the page edge; same login and device only
+    out = [{"id": "c:%s" % p["id"], "t": _utc(p["t"]), "where": place(p["source"], rooms), "own": p["user_id"] == viewer,
+            "q": str(p["q"]).rpartition(ASKED)[2], "a": p["a"]} for p in pairs]
+    for t in await oe._assist_rows(hass, viewer):   # a private assistant's turns are already left out
+        if viewer and str(t.get("user") or "") == viewer:
+            out.append({"id": str(t.get("id")), "t": _utc(t.get("t")), "where": t.get("agent_name") or "Assist", "own": True, "q": t.get("q", ""), "a": t.get("a", "")})
+    out.sort(key=lambda e: e["t"])
+    after = await cleared_at(hass, viewer)
+    if after:
+        out = [e for e in out if _when(e["t"]) > _when(after)]
+    kept = hass.data.get(_MOOD) or {}
+    for e in out:
+        word = kept.get(_key(e))
+        e["mood"] = word if isinstance(word, str) else None
+    return out[-limit:], after
+
+
+def _key(entry: dict) -> str:
+    return "%s %s" % (entry["id"], hash(entry["a"]))
+
+
+def unrated(entries: list):
+    """The newest entry when it wants a mood: an answer JARVIS gave a moment ago ("c:": his own; "a:" is another assistant's)."""
+    e = entries[-1] if entries else None
+    if e and e["mood"] is None and e["id"].startswith("c:") and e["a"] and (datetime.now(timezone.utc) - _when(e["t"])).total_seconds() < MOOD_FRESH:
+        return e
+    return None
+
+
+@websocket_api.websocket_command({vol.Required("type"): "jarvis/virtual_ai_subscribe"})
+@websocket_api.async_response
+async def ws_virtual_ai_subscribe(hass, connection, msg) -> None:
+    """The log of the connection's own login, as long as its page is open: {entries, cleared, now}, later {mood: {id, mood}}."""
+    from . import optional_extras as oe
+    viewer = oe._viewer(connection)
+    now = {"closed": False, "busy": True, "again": False}
+    unsubs, tasks, rating = [], set(), set()
+
+    def spawn(coro, name: str) -> None:   # background: a start-up of Home Assistant never waits for the model
+        task = hass.async_create_background_task(coro, name)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    def send(data: dict) -> None:
+        if not now["closed"]:
+            connection.send_message(websocket_api.event_message(msg["id"], data))
+
+    async def read():
+        try:
+            return await async_entries(hass, viewer)
+        except Exception as exc:  # noqa: BLE001 - no text of a conversation in the log
+            _LOGGER.warning("JARVIS: the Virtual AI log could not be read: %s", type(exc).__name__)
+            return None
+
+    async def rate(entry: dict) -> None:
+        try:
+            send({"mood": {"id": entry["id"], "mood": await async_mood(hass, _key(entry), entry["a"])}})
+        finally:   # a question that ended without a word: a later read asks again
+            rating.discard(_key(entry))
+
+    def show(got) -> None:
+        if now["closed"]:
+            return
+        if got is None:
+            send({"error": True})
+            return
+        send({"entries": got[0], "cleared": got[1], "now": datetime.now(timezone.utc).isoformat()})   # now: the page's clock may be off
+        e = unrated(got[0])
+        if e and _key(e) not in rating:
+            rating.add(_key(e))
+            spawn(rate(e), "jarvis virtual ai rate")
+
+    async def follow() -> None:   # one read at a time; what changes meanwhile is read once more
+        while now["again"] and not now["closed"]:
+            now["again"] = False
+            show(await read())
+        now["busy"] = False
+
+    @callback   # without it the dispatcher runs this in a worker thread, where no task can be started
+    def changed(*user) -> None:
+        if user and user[0] not in (None, "", viewer):   # another login's own turn: nothing of it is ever shown here
+            return
+        now["again"] = True
+        if not now["busy"]:
+            now["busy"] = True
+            spawn(follow(), "jarvis virtual ai follow")
+
+    def stop() -> None:
+        now["closed"] = True
+        while unsubs:   # each one once, however often the page's end is told
+            unsubs.pop()()
+        for task in list(tasks):
+            task.cancel()
+
+    # listening before the first read: nothing stored meanwhile is missed
+    unsubs.append(async_dispatcher_connect(hass, SIGNAL, changed))
+    connection.subscriptions[msg["id"]] = stop
+    try:   # CLEAN on another device of this login: its moment is saved after the rows are deleted
+        from homeassistant.components.frontend.storage import async_user_store
+        if viewer:
+            store = await async_user_store(hass, viewer)
+            if not now["closed"]:   # a page gone meanwhile: stop() has run and would never end this one
+                unsubs.append(store.async_subscribe(KEPT, changed))
+    except Exception:  # noqa: BLE001 - a Home Assistant without it: the next turn brings the moment
+        pass
+    if now["closed"]:
+        return
+    got = await read()
+    if now["closed"]:
+        return
+    if got is None:
+        connection.subscriptions.pop(msg["id"], None)
+        stop()
+        connection.send_error(msg["id"], "not_available", "The conversation log is not available right now")
+        return
+    connection.send_result(msg["id"])
+    show(got)
+    await follow()
+
+
+@websocket_api.websocket_command({vol.Required("type"): "jarvis/virtual_ai_clear"})
+@websocket_api.async_response
+async def ws_virtual_ai_clear(hass, connection, msg) -> None:
+    """CLEAN: only ever the login of the connection that asks."""
+    from . import optional_extras as oe
+    viewer = oe._viewer(connection)
+    try:
+        if not viewer:
+            raise ValueError("no login")
+        from .conversation import jh_forget_login
+        hass.data.setdefault(CLEANED, {})[viewer] = time.monotonic()   # first: a reply still being made is not written afterwards
+        cleared = datetime.now(timezone.utc).isoformat()   # before the read: what another device stores from here on is kept and shown
+        ids, said = await hass.async_add_executor_job(_own_rows, viewer)
+        # the memory first: when it fails the rows stay, and the next CLEAN still knows the words
+        await hass.async_add_executor_job(_drop_memory, viewer, said)
+        await hass.async_add_executor_job(_drop_rows, ids)
+        jh_forget_login(viewer)
+    except Exception as exc:  # noqa: BLE001 - no text of a conversation in the log
+        _LOGGER.warning("JARVIS: a conversation could not be deleted: %s", type(exc).__name__)
+        connection.send_error(msg["id"], "not_deleted", "JARVIS could not delete everything; try again")
+        return
+    connection.send_result(msg["id"], {"cleared": cleared})
+
+
+def watch_store(hass) -> None:
+    """SIGNAL for every turn that is stored or deleted: by JARVIS's assistant, the Chat history page or the recording of the other
+    assistants (database.jh_tell, called by each of them). Their rows are written in the loop and in worker threads."""
+    from . import database
+    database.jh_changed = lambda user: hass.loop.call_soon_threadsafe(async_dispatcher_send, hass, SIGNAL, user)
+
+
+def register(hass) -> None:
+    if not hass.data.get(_REG):
+        hass.data[_REG] = True
+        watch_store(hass)
+        websocket_api.async_register_command(hass, ws_virtual_ai_subscribe)
+        websocket_api.async_register_command(hass, ws_virtual_ai_clear)

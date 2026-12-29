@@ -7636,6 +7636,7 @@ async def run_agent(
         return jh_offline_line("trouble", getattr(user_input, "text", "") or "") + f" {exc}"   # jh-r23-offline
 
     working = list(full_messages)
+    _jh_sent726 = list(working)   # jh-guard-726: what the model was given this turn
 
     # The user's own question (last user turn) — used by the #515 web_research
     # rescue to run the lookup a model may have refused with a cutoff excuse.
@@ -7938,6 +7939,7 @@ async def run_agent(
                 working.append({"role": "assistant", "content": text})
                 working.append({"role": "user", "content": _JH_LIVE_NUDGE})
                 continue
+            _jh_raw726 = str(text or "")   # jh-guard-726: the model's own words, before the kit's lines
             if _strict and text:
                 text = _jh_final(text, _jh_st, _cmd, _jh_hon, _asked)
             _has_text = bool(text and text.strip())
@@ -7978,9 +7980,18 @@ async def run_agent(
             _final = _jh_trim_offer(text, _jh_st["waiting"]) if _has_text else _empty_reply_fallback(config)
             # #515: rescue a knowledge-cutoff refusal (no tool call) by actually
             # searching the web and re-answering. No-op for a normal reply.
-            return await _maybe_web_rescue(
+            _jh_out = await _maybe_web_rescue(
                 hass, _final, user_text=_user_text, client=client,
                 hass_api=hass_api, user_input=user_input, config=config)
+            # jh-guard-726: only the model's own words are checked, never a fixed line of the kit or a searched answer
+            if (depth == 0 and user_input is not None and _has_text and _jh_out == _final
+                    and set(_re.findall(r"\w+", _final)) <= set(_re.findall(r"\w+", _jh_raw726))):
+                try:
+                    from .answer_guard import check as _jh_guard726
+                    _jh_out = await _jh_guard726(hass, _jh_out, user_input, _jh_sent726, _acted, _jh_hon)
+                except ImportError:
+                    pass
+            return _jh_out
 
         _LOGGER.info(
             "Agent iteration %d: %d tool call(s): %s",

@@ -6192,6 +6192,47 @@ async def try_local(hass, text, honorific="sir", force=False, lang=None, pending
     return res
 
 
+# jh-smalltalk-724 (step 724): small talk is answered here, never with the state of the home. Whole messages only.
+_JH_HELLO724 = (r"(?:(?:hello|hi|hey(?: there)?|good (?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|hallo"
+                r"|guten (?:morgen|tag|abend)|hoi|goedemorgen|goedemiddag|goedenavond|hola|buen(?:os días|os dias|as tardes|as noches|as)"
+                r"|สวัสดี(?:ครับ|ค่ะ|คะ)?)(?: jarvis)? ?)?")
+_JH_HOWARE724 = tuple((code, re.compile(r"(?:jarvis )?" + _JH_HELLO724 + r"(?:jarvis )?(?:" + rx + r")(?: jarvis)?")) for code, rx in (
+    ("en", r"how are (?:you|u)(?: doing)?(?: today| tonight| this (?:morning|afternoon|evening))?|how(?:'?s| is) it going(?: today)?"
+           r"|how do you do|how are things(?: with you)?"),
+    ("fr", r"(?:comment )?[çc]a va(?: bien)?|comment (?:vas[ -]tu|tu vas|allez[ -]vous|vous allez)"),
+    ("th", r"(?:คุณ)?สบายดี(?:ไหม|มั้ย|หรือเปล่า|หรือ)(?: ?(?:ครับ|ค่ะ|คะ))?"),
+    ("de", r"wie geht(?:'?s| es)(?: dir| ihnen)?(?: heute)?"),
+    ("nl", r"hoe gaat het(?: met (?:je|jou|u))?(?: vandaag)?"),
+    ("es", r"(?:cómo|como) (?:estás|estas|está|esta)(?: usted)?|qué tal(?: estás| estas)?|que tal(?: estás| estas)?"),
+))
+_JH_FINE724 = tuple((code, re.compile(r"(?:(?:%s) (?:jarvis )?(?:%s)|(?:%s) (?:%s))(?: jarvis)?" % (thanks, fine, fine, thanks)))
+                    for code, thanks, fine in (
+    ("en", r"(?:thanks|thank you)(?: so much| very much)?",
+           r"(?:(?:i am|i'm|im|we are|we're) (?:also |doing )?(?:fine|good|well|very well|great|all right|alright|ok|okay)"
+           r"|(?:also |doing )?(?:fine|good|very well|all good)|doing well|all good)(?: too| as well| also)?"),
+    ("fr", r"merci(?: beaucoup| bien)?",
+           r"(?:[çc]a va(?: bien| très bien)?|je vais (?:très )?bien|très bien|tout va bien|bien)(?: aussi)?"),
+    ("th", r"ขอบคุณ(?: ?(?:ครับ|ค่ะ|คะ))?", r"(?:(?:ผม|ฉัน|เรา) ?)?(?:ก็ )?สบายดี(?: ?(?:ครับ|ค่ะ|คะ))?"),
+    ("de", r"danke(?: schön| sehr)?", r"(?:(?:mir geht(?:'?s| es) )?(?:auch )?(?:sehr )?gut|alles gut)"),
+    ("nl", r"(?:dank(?: je| u)?(?: ?wel)?|bedankt)", r"(?:(?:het gaat|met mij gaat het|ik maak het) )?(?:ook )?(?:heel )?(?:goed|prima)"),
+    ("es", r"(?:muchas )?gracias", r"(?:(?:yo )?(?:también )?estoy )?(?:muy )?bien(?: también)?"),
+))
+
+
+def _jh_small_talk(text, honorific):
+    """The reply to "how are you" or "thanks, I am fine" in the language it was said in, else None."""
+    from . import local_i18n
+    said = str(text or "").lower().replace("’", "'")
+    said = " ".join(re.sub(r"[¿¡?!.,;:~…]+", " ", said).split())
+    for code, rx in _JH_HOWARE724:
+        if rx.fullmatch(said):
+            return _pick([local_i18n.t("howare_%d" % n, code, h=honorific) for n in (1, 2, 3)])
+    for code, rx in _JH_FINE724:
+        if rx.fullmatch(said):
+            return local_i18n.t("glad", code, h=honorific)
+    return None
+
+
 async def _jh_try_local_body(hass, text, honorific="sir", force=False, lang=None, pending_key=""):
     """Jarvis Home patch (2026-11-15): jh-no-act-on-questions. The instant path, with the guard: a hypothetical goes to the AI,
     a question may be answered but switches nothing (the AI gets it when the instant answer would act), a long question with
@@ -6216,6 +6257,14 @@ async def _jh_try_local_body(hass, text, honorific="sir", force=False, lang=None
         finally:
             _JH_QUERY_ONLY.reset(_jh_t1)
             _JH_MULTI.reset(_jh_t2)
+    if _jh_utterance_kind(text) == "command":   # jh-stopstart-728: stop/start <name>, before the language check
+        from .stop_start import try_stop_start
+        _jh_ss = await try_stop_start(hass, text, honorific, lang, pending_key, force)
+        if _jh_ss is not None:
+            return _jh_ss
+    _jh_st = _jh_small_talk(text, honorific)   # jh-smalltalk-724: before the language check, it has its own
+    if _jh_st:
+        return LocalResult(text=_jh_st, success=True)
     lang = jh_text_lang_sure(text) or lang   # review 2026-11-15: reply in the language of the request (en, de)
     if jh_answer_elsewhere(text):   # jh-reply-lang: the AI answers in the language the user wrote in
         _LOGGER.info("Local: written in another language - to the AI: %s", (text or "")[:80])

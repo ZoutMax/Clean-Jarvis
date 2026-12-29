@@ -527,6 +527,65 @@ _TEMPLATES = {
 }
 
 
+
+# jh-smalltalk-724 (step 724): small talk. A form of address in en and de only, like the other offline lines.
+_JH_SMALLTALK = {
+    "en": {"howare_1": "All systems are running smoothly, {h}. How may I help?",
+           "howare_2": "Operating at full capacity, {h}. What can I do for you?",
+           "howare_3": "Very well, {h}, thank you. And what may I do for you?",
+           "glad": "Glad to hear it, {h}."},
+    "de": {"howare_1": "Alle Systeme laufen einwandfrei, {h}. Wie kann ich helfen?",
+           "howare_2": "Volle Leistung, {h}. Was kann ich für Sie tun?",
+           "howare_3": "Sehr gut, {h}, danke. Und was darf ich für Sie tun?",
+           "glad": "Freut mich zu hören, {h}."},
+    "fr": {"howare_1": "Tout roule, merci. Que puis-je faire pour vous ?",
+           "howare_2": "En pleine forme. En quoi puis-je vous aider ?",
+           "howare_3": "Très bien, merci de le demander. Et vous, qu'est-ce qu'il vous faut ?",
+           "glad": "Ravi de l'entendre."},
+    "th": {"howare_1": "ทุกอย่างเรียบร้อยดีครับ มีอะไรให้ช่วยไหมครับ",
+           "howare_2": "พร้อมเต็มที่ครับ วันนี้ให้ช่วยอะไรดีครับ",
+           "howare_3": "สบายดีครับ ขอบคุณที่ถามนะครับ มีอะไรให้รับใช้ไหมครับ",
+           "glad": "ดีใจที่ได้ยินแบบนั้นครับ"},
+    "nl": {"howare_1": "Alles draait prima. Waarmee kan ik helpen?",
+           "howare_2": "Ik ben helemaal in vorm. Wat kan ik voor u doen?",
+           "howare_3": "Heel goed, dank u. En wat kan ik voor u doen?",
+           "glad": "Fijn om te horen."},
+    "es": {"howare_1": "Todo funciona a la perfección. ¿En qué puedo ayudar?",
+           "howare_2": "A pleno rendimiento. ¿Qué puedo hacer por usted?",
+           "howare_3": "Muy bien, gracias. ¿Y qué puedo hacer por usted?",
+           "glad": "Me alegra oírlo."},
+}
+for _jh_code, _jh_lines in _JH_SMALLTALK.items():
+    _TEMPLATES.setdefault(_jh_code, {}).update(_jh_lines)
+
+# jh-guard-726 (step 726): the reply when nothing can give the answer. A form of address in en and de only, like the others.
+for _jh_code, _jh_line in (("en", "I cannot check that from here, {h}."), ("de", "Das kann ich von hier aus nicht prüfen, {h}."),
+                           ("fr", "Je ne peux pas vérifier cela d'ici."), ("th", "ตรวจสอบเรื่องนี้จากตรงนี้ไม่ได้ครับ"),
+                           ("nl", "Dat kan ik hiervandaan niet controleren."), ("es", "No puedo comprobarlo desde aquí.")):
+    _TEMPLATES.setdefault(_jh_code, {})["cannot_check"] = _jh_line
+for _jh_code, _jh_line in (("en", "I did not catch that, {h}. Could you say it again?"),
+                           ("de", "Das habe ich nicht verstanden, {h}. Können Sie es wiederholen?"),
+                           ("fr", "Je n'ai pas compris. Pouvez-vous répéter ?"), ("th", "ฟังไม่ทันครับ ช่วยพูดอีกครั้งได้ไหมครับ"),
+                           ("nl", "Dat heb ik niet verstaan. Kunt u het herhalen?"), ("es", "No le he entendido. ¿Puede repetirlo?")):
+    _TEMPLATES.setdefault(_jh_code, {})["didnt_catch"] = _jh_line
+
+
+# jh-stopstart-728 (step 728): stop / start lines.
+for _jh_code, _jh_lines in (
+    ("en", ("{name} is stopped, {h}.", "{name} is started, {h}.", "I could not do that with {name}, {h}.",
+            "{name} is off.", "{name} is on.")),
+    ("de", ("{name} ist angehalten, {h}.", "{name} ist gestartet, {h}.", "Das ging mit {name} nicht, {h}.",
+            "{name} ist aus.", "{name} ist an.")),
+    ("fr", ("{name} : arrêté.", "{name} : démarré.", "Je n'ai pas pu le faire avec {name}.", "{name} est éteint.",
+            "{name} est allumé.")),
+    ("th", ("หยุด {name} แล้วครับ", "เริ่ม {name} แล้วครับ", "สั่ง {name} ไม่สำเร็จครับ", "ปิด {name} แล้วครับ",
+            "เปิด {name} แล้วครับ")),
+    ("nl", ("{name} is gestopt.", "{name} is gestart.", "Dat lukte niet met {name}.", "{name} is uit.", "{name} is aan.")),
+    ("es", ("{name}: detenido.", "{name}: en marcha.", "No pude hacerlo con {name}.", "{name} está apagado.",
+            "{name} está encendido."))):
+    _TEMPLATES.setdefault(_jh_code, {}).update(zip(("ss_stopped", "ss_started", "ss_failed", "ss_off", "ss_on"), _jh_lines))
+
+
 def _norm(lang: Optional[str]) -> str:
     """Primary subtag, lowercased; '' / None → 'en'."""
     if not lang:

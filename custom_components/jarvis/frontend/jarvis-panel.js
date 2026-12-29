@@ -1535,7 +1535,6 @@ function JarvisPanelCamOrder(cams, nameOf) {
   return (cams || []).slice().sort((a, b) => ((a.controls === true) - (b.controls === true)) || nm(a).localeCompare(nm(b)));
 }
 
-const _JH_CHAT_LATE = Symbol("jh-chat-late");   // jh-chat-timeout-259: what _jhChatCall gives when the answer is late
 class JarvisPanel extends HTMLElement {
   constructor() {
     super();
@@ -1553,16 +1552,6 @@ class JarvisPanel extends HTMLElement {
     this._currentTab = "dashboard"; // "dashboard" or "settings"
     this._settingsSection = "general"; // active sub-section within Settings
     this._settingsFilterQuery = ""; // live "filter settings cards" search box
-    // Chat tab (issue #322) — type-to-JARVIS, session-local history. Messages
-    // are {role:'user'|'jarvis'|'error', text}. Not persisted across reloads.
-    this._chatMessages = [];
-    this._chatBusy = false;         // a request is in flight (disables send)
-    this._chatConvId = null;        // HA conversation_id, for multi-turn context
-    this._chatLoaded = false;       // saved history fetched once per page
-    this._chatRemoved = new Set();  // ids deleted on this device
-    this._chatDraft = "";           // the message box survives a full render
-    this._chatSpeak = false;
-    try { this._chatSpeak = localStorage.getItem("jarvis_chat_speak") === "1"; } catch (e) {}
     this._wakeOn = false;           // Hey JARVIS: off until this browser turned it on
     try { this._wakeOn = localStorage.getItem("jarvis_chat_wake") === "1"; } catch (e) {}
     this._knowledge = { facts: [], stats: {} }; // curated memory tab state
@@ -1617,7 +1606,7 @@ class JarvisPanel extends HTMLElement {
 
   // Jarvis Home patch (2026-11-15): jh-user-prefs. Choices that follow the Home Assistant login, not the browser.
   _jhPrefKeys() { return ["jarvis_active_cam", "jarvis_faces_snap_cam", "jarvis_chat_speak", "jarvis_chat_wake", "jarvis_ptz_step", "jarvis_faces_snap_cams",
-    "jarvis_residence_style", "jarvis_cam_pin", "jarvis_cam_on", "jarvis_tab"]; }   // jh-doctor-538: + the tab this login was on   // jh-cam-onoff-499: + Camera Watch on/off   // jh-pref-keys-498: + Residence style (494) and Camera Watch stream (497)   // jh-r9-ptz-step: + the pan/tilt step; jh-r13-snapcam: + the camera per resident
+    "jarvis_residence_style", "jarvis_cam_pin", "jarvis_cam_sound", "jarvis_cam_on", "jarvis_tab"]; }   // jh-doctor-538: + the tab this login was on   // jh-cam-onoff-499: + Camera Watch on/off   // jh-pref-keys-498: + Residence style (494) and Camera Watch stream (497)   // jh-r9-ptz-step: + the pan/tilt step; jh-r13-snapcam: + the camera per resident
 
   _jhPrefsBoot() {
     if (this._jhPrefsUid !== undefined) return;
@@ -1646,12 +1635,11 @@ class JarvisPanel extends HTMLElement {
     const p = this._jhPrefs;
     if (keys.includes("jarvis_tab") && !this._jhTabTouched && typeof p.jarvis_tab === "string") {   // jh-doctor-538: back on the tab this login was on
       const t = p.jarvis_tab;
-      if (["dashboard", "chat", "residence", "intrusion", "faces", "suggestions", "settings", "logs", "memory", "system", "doctor"].includes(t) && t !== this._currentTab
+      if (["dashboard", "chat", "residence", "intrusion", "faces", "suggestions", "settings", "logs", "memory", "system", "doctor", "virtualai"].includes(t) && t !== this._currentTab
           && !((t === "system" || t === "doctor") && this._jhNonAdmin())) {
         if (this._renderedOnce) this._navigateTo(t); else this._currentTab = t;
       }
     }
-    if (keys.includes("jarvis_chat_speak")) this._chatSpeak = p.jarvis_chat_speak === true;
     if (keys.includes("jarvis_chat_wake")) this._wakeOn = p.jarvis_chat_wake === true;
     if (keys.includes("jarvis_ptz_step")) {   // jh-r9-ptz-step (review round 9): a pad drawn before the saved step arrived follows it
       const box = this.shadowRoot && this.shadowRoot.getElementById("jh-ptz");
@@ -1695,8 +1683,7 @@ class JarvisPanel extends HTMLElement {
     const wake = this._wakeOn;
     this._jhPrefsApply(changed);
     if (changed.includes("jarvis_chat_speak")) {
-      const b = this.shadowRoot?.getElementById("chat-speak");
-      if (b) { b.classList.toggle("on", this._chatSpeak); b.innerHTML = this._ttsIcon(); }
+      if (this._jhVai) this._jhVai._voice();
     }
     if (changed.includes("jarvis_chat_wake") && wake !== this._wakeOn) {
       try { this._wakeSync(); this._wakeShow(); } catch (e) {}
@@ -1709,6 +1696,7 @@ class JarvisPanel extends HTMLElement {
       this._lastCamKey = "";
       try { this._renderCameraFeed(); } catch (e) {}
     }
+    if (changed.includes("jarvis_cam_sound")) this._jhSoundSoon();   // jh-cam-sound-729: the saved choice arrived
     if (changed.includes("jarvis_residence_style")) {   // jh-pref-keys-498: the saved Residence style arrived
       this._zoomAuto = true;
       try { if (this._currentTab === "residence") this._build3DHouse(); } catch (e) {}
@@ -1729,6 +1717,11 @@ class JarvisPanel extends HTMLElement {
         for (const r of (this._jhSnapTouched || [])) if (r in (this._jhPrefs[k] || {})) mine[r] = this._jhPrefs[k][r];
         value[k] = Object.assign({}, server[k], mine);
       }
+      if (k === "jarvis_cam_sound" && server && server[k] && typeof server[k] === "object" && this._jhPrefsTouched.has(k)) {
+        const mine = {};   // jh-cam-sound-729: only the cameras switched on this device; another device keeps its own
+        for (const c of (this._jhSoundTouched || [])) if (c in (this._jhPrefs[k] || {})) mine[c] = this._jhPrefs[k][c];
+        value[k] = Object.assign({}, server[k], mine);
+      }
     }
     try { await this._hass.callWS({ type: "frontend/set_user_data", key: "jarvis_prefs", value }); } catch (e) {}
   }
@@ -1744,6 +1737,7 @@ class JarvisPanel extends HTMLElement {
       this._startIntervals();
     } else {
       this._updateLiveValues();
+      if (this._jhVai) this._jhVai.hass = hass;   // jh-virtualai-723
       try { this._jhDoorStateSync(); } catch (e) {}   // jh-doors (step 155)
       try { this._jhSysBadgeTick(); } catch (e) {}   // jh-sysbadge-541
       try { this._jhOaTick(); } catch (e) {}   // jh-outside-543
@@ -1774,7 +1768,6 @@ class JarvisPanel extends HTMLElement {
       this._wakeSync();
       // jh-leave-675: back on the page after leaving it: the camera picture and the thinking clock start again
       if (this._camMode === "off" && this._currentTab === "dashboard") { try { this._jhCamResume(); } catch (e) {} }
-      if (this._chatBusy && !this._thinkTimer) this._jhThinkClock();
     }
   }
 
@@ -1788,16 +1781,10 @@ class JarvisPanel extends HTMLElement {
     if (this._jhCamVisEv) { document.removeEventListener("visibilitychange", this._jhCamVisEv); this._jhCamVisEv = null; }   // jh-r34-cam-vis (step 178)
     if (this._jhPinEv) window.removeEventListener("jh-pin-room", this._jhPinEv);   // jh-room-pin
     clearTimeout(this._jhPinTimer); clearInterval(this._jhPinTick);
-    if (this._chatResize) { window.removeEventListener("resize", this._chatResize); this._chatResize = null; }
-    if (this._micRelease) {
-      ["pointerup", "pointercancel"].forEach((n) => window.removeEventListener(n, this._micRelease));
-      this._micRelease = null;
-    }
-    this._micHeld = false;
-    if (this._micStop) this._micStop();
-    this._stopChatAudio();
+    if (this._jhVai) this._jhVai.interrupt();   // jh-chattab-723: also an answer to Hey JARVIS on another tab
     this._wakeHalt();
     this._wakeUnhook();
+    this._jhUpCancel();   // jh-ha-up-731
   }
 
   // ─── Lifecycle ───────────────────────────────────────────────────────────
@@ -1901,7 +1888,10 @@ class JarvisPanel extends HTMLElement {
     }
     const run = this._jhFetchLiveDataRun(poll);
     this._jhFetchBusy = run;
-    try { return await run; } finally { if (this._jhFetchBusy === run) this._jhFetchBusy = null; }
+    try { return await run; } finally {
+      if (this._jhFetchBusy === run) this._jhFetchBusy = null;
+      if (this._jhLiveEnded) this._jhLiveEnded();   // jh-virtualai-723: who waits for the first answer
+    }
   }
 
   // jh-panel-poll-230: the note shown while live data is late or missing. The last good data stays on screen.
@@ -2009,7 +1999,7 @@ class JarvisPanel extends HTMLElement {
       const structuralChange = !prev ||
         prev.areas?.length !== result.areas?.length;
       const interacting = this._currentTab === "settings" || this._currentTab === "logs"
-        || this._currentTab === "memory" || this._currentTab === "suggestions" || this._currentTab === "chat" || this._currentTab === "system" || this._currentTab === "doctor";   // jh-doctor-538
+        || this._currentTab === "memory" || this._currentTab === "suggestions" || this._currentTab === "system" || this._currentTab === "doctor" || this._currentTab === "virtualai";   // jh-doctor-538, jh-virtualai-723
       if (structuralChange && !interacting) {
         this._render();
       } else {
@@ -2446,7 +2436,7 @@ class JarvisPanel extends HTMLElement {
     const _jhNa = this._jhNonAdmin();   // jh-nonadmin-522: no administrator places in the search of another login
     return [
       { label: "Command Center", tab: "dashboard", kw: "dashboard home status overview" },
-      { label: "Chat", tab: "chat", kw: "chat message talk type text assistant ask conversation" },
+      { label: "Virtual AI", tab: "virtualai", kw: "chat message talk type text assistant ask conversation face head speak voice microphone log interrupt picture announce say something clean" },   // jh-virtualai-723
       { label: "Residence", tab: "residence", kw: "rooms areas floor plan" },
       { label: "Intrusion", tab: "intrusion", kw: "security alarm breach lockdown" },
       { label: "Faces", tab: "faces", kw: "face recognition household residents guests visitors" },
@@ -2854,12 +2844,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     } catch (_) {}
   }
 
-  // ── Chat tab (issue #322) ─────────────────────────────────────────────────
-  // A type-to-JARVIS window so users who'd rather write than talk (or who are
-  // up late with others asleep) don't have to leave the panel for HA's Assist
-  // box. It routes through JARVIS's own HA conversation entity, so it's the
-  // exact same brain as voice — questions and home control both work. Purely
-  // additive and frontend-only: no new backend command, no kernel surface.
+  // ── talking to JARVIS: what the VIRTUAL AI tab uses ──
 
   /** The JARVIS conversation entity_id, or null to let HA pick its default
    *  agent. State-scan only (the panel is not admin-gated, so the entity
@@ -2873,10 +2858,6 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       if (id.includes("jarvis") || fn.includes("jarvis")) return id;
     }
     return null;  // fall back to HA's default conversation agent
-  }
-
-  _chatAgentLabel() {
-    return this._jarvisAgentId() ? "JARVIS AGENT" : "HA DEFAULT AGENT";
   }
 
   // jh-homewords-247 (step 247): three example questions from this home (its rooms with lights, its doors, its calendar or
@@ -2896,289 +2877,10 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     return out;
   }
 
-  _renderChatMessages() {
-    if (!this._chatMessages.length) {
-      return `<div class="chat-empty">Ask JARVIS anything — ${this._jhChatExamples().map(x => "\u201c" + this._esc(x) + "\u201d").join(", ")}</div>`;   // jh-homewords-247
-    }
-    const rows = this._chatMessages.map((m, i) => {
-      const cls = m.role === "user" ? "chat-msg chat-user"
-                : m.role === "error" ? "chat-msg chat-error"
-                : "chat-msg chat-jarvis";
-      const who = m.role === "user" ? "YOU" : m.role === "error" ? "ERROR" : "JARVIS";
-      const retry = m.role === "error" && m.retry   // jh-chat-timeout-259
-        ? ` <button class="chat-retry" data-i="${i}" title="Send the same message again" ${this._chatBusy ? "disabled" : ""}>RETRY</button>` : "";
-      return `<div class="${cls}"><button class="chat-del" data-i="${i}" title="Delete">✕</button><span class="chat-who">${who}</span>${this._chatPicUrl && this._chatPicUrl.get(m.id) ? `<img class="chat-sent" alt="Picture" src="${this._esc(this._chatPicUrl.get(m.id))}">` : ""}<span class="chat-text">${this._esc(m.text)}</span>${retry}</div>`;
-    }).join("");
-    const typing = this._chatBusy
-      ? `<div class="chat-msg chat-jarvis chat-typing"><span class="chat-who">JARVIS</span><span class="chat-think"><svg class="chat-spark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1l2.6 8.4L23 12l-8.4 2.6L12 23l-2.6-8.4L1 12l8.4-2.6z"/></svg><span class="chat-think-t">Thinking</span><span class="chat-think-s">${Math.floor((Date.now() - (this._chatStart || Date.now())) / 1000)}s</span></span></div>`
-      : "";
-    return rows + typing;
-  }
-
-  /** Repaint only the chat log + compose controls — never a full _render(), so
-   *  the input keeps focus and the message history isn't torn down mid-type. */
-  _refreshChat() {
-    this._chatTag();
-    const log = this.shadowRoot?.getElementById("chat-log");
-    if (log) {
-      log.innerHTML = this._renderChatMessages();
-      log.scrollTop = log.scrollHeight;
-    }
-    const input = this.shadowRoot?.getElementById("chat-input");
-    const send  = this.shadowRoot?.getElementById("chat-send");
-    if (input) input.disabled = this._chatBusy;
-    if (send)  { send.disabled = this._chatBusy; send.textContent = this._chatBusy ? "…" : "SEND"; }
-  }
-
-  // Jarvis Home patch (2026-11-06): history follows the login on every device. A save reads what is stored first and merges
-  // by message id, so a phone and a PC cannot erase each other. Deleted ids travel in "removed". Nothing is written unless
-  // that read worked, so a failed load cannot wipe the history.
-  _chatTag() {
-    this._chatMessages.forEach((m) => {
-      m.t = m.t || Date.now();
-      m.id = m.id || m.t.toString(36) + Math.random().toString(36).slice(2, 8);
-    });
-  }
-
-  _chatMerge(stored) {
-    this._chatTag();
-    const gone = new Set(Array.isArray(stored?.removed) ? stored.removed : []);
-    this._chatRemoved.forEach((id) => gone.add(id));
-    const byId = new Map();
-    let last = 0;
-    (Array.isArray(stored?.messages) ? stored.messages : []).forEach((m, i) => {
-      if (!m || typeof m.text !== "string") return;
-      const id = m.id || "old" + i + "-" + m.role + "-" + m.text.length;   // saved before ids existed: the same on every device
-      last = m.t || last + 1;   // no time of its own: it stays right after the message before it
-      byId.set(id, { ...m, id, t: last });
-    });
-    if (this._chatWipe) byId.forEach((m, id) => gone.add(id));
-    this._chatMessages.forEach((m) => byId.set(m.id, m));
-    return {
-      messages: [...byId.values()].filter((m) => !gone.has(m.id)).sort((a, b) => a.t - b.t).slice(-200),
-      removed: [...gone].slice(-1000),
-    };
-  }
-
-  _chatApply(list) {
-    const same = list.length === this._chatMessages.length && list.every((m, i) => m === this._chatMessages[i]);
-    this._chatMessages = list;
-    if (!same) this._refreshChat();
-  }
-
-  async _loadChat() {
-    if (this._chatLoaded || this._chatLoading || !this._hass) return;
-    this._chatLoading = true;
-    try {
-      const res = await this._hass.callWS({ type: "frontend/get_user_data", key: "jarvis_chat" });
-      this._chatApply(this._chatMerge(res?.value).messages);
-      this._chatLoaded = true;
-    } catch (err) { console.warn("JARVIS chat: history not loaded", err); }
-    this._chatLoading = false;
-  }
-
-  // Home Assistant has no compare-and-set, so two devices saving at the same moment can overwrite each other. A moment after a
-  // write, read it back and put back what went missing. This narrows the window; it cannot close it.
-  async _chatRecheck(value) {
-    try {
-      await new Promise((r) => setTimeout(r, 500));
-      const res = await this._hass.callWS({ type: "frontend/get_user_data", key: "jarvis_chat" });
-      const have = new Set((res?.value?.messages || []).map((m) => m?.id));
-      if (value.messages.every((m) => have.has(m.id))) return;
-      const again = this._chatMerge(res?.value);
-      this._chatApply(again.messages);
-      await this._hass.callWS({ type: "frontend/set_user_data", key: "jarvis_chat", value: again });
-    } catch (err) { console.warn("JARVIS chat: history not checked", err); }
-  }
-
-  _saveChat() {
-    if (!this._hass) return Promise.resolve();
-    const run = async () => {
-      let wipe = false;
-      try {
-        const res = await this._hass.callWS({ type: "frontend/get_user_data", key: "jarvis_chat" });
-        const value = this._chatMerge(res?.value);
-        wipe = this._chatWipe;
-        this._chatWipe = false;
-        this._chatApply(value.messages);
-        this._chatLoaded = true;
-        await this._hass.callWS({ type: "frontend/set_user_data", key: "jarvis_chat", value });
-        await this._chatRecheck(value);
-      } catch (err) {
-        this._chatWipe = this._chatWipe || wipe;   // the next save tries again with everything still in memory
-        console.warn("JARVIS chat: history not saved", err);
-      }
-    };
-    this._chatSaving = (this._chatSaving || Promise.resolve()).then(run);
-    return this._chatSaving;
-  }
-
-  // Jarvis Home patch (2026-11-05): the chat box fills the window on any screen; messages scroll inside it.
-  _sizeChat() {
-    const pn = this.shadowRoot?.querySelector(".chat-panel");
-    if (!pn) return;
-    const ft = this.shadowRoot.querySelector(".footer");
-    const h = window.innerHeight - pn.getBoundingClientRect().top - (ft ? ft.offsetHeight : 0) - 28;
-    pn.style.height = Math.max(320, Math.round(h)) + "px";
-    const log = this.shadowRoot.getElementById("chat-log");
-    if (log) log.scrollTop = log.scrollHeight;
-  }
-
-  // Jarvis Home patch (2026-11-05): the indicator lives only while a request is really pending.
-  _startThink() {
-    this._chatStart = Date.now();
-    this._jhThinkClock();
-  }
-  _jhThinkClock() {   // jh-leave-675: the clock alone, so a page that comes back keeps counting from the same start
-    clearInterval(this._thinkTimer);
-    this._thinkTimer = setInterval(() => {
-      if (!this._chatBusy) { clearInterval(this._thinkTimer); return; }
-      const el = this.shadowRoot?.querySelector(".chat-think-s");
-      if (el) el.textContent = Math.floor((Date.now() - this._chatStart) / 1000) + "s";
-    }, 1000);
-  }
-
-  // jh-chat-timeout-259 (stage 2, 2026-11-22): conversation/process with a time limit. On time-out it resolves with
-  // _JH_CHAT_LATE; the call itself goes on, and its late answer is added when nothing was sent or cleared since.
-  _jhChatCall(payload, reqId) {
-    const ms = this._jhChatWait ?? 90000;
-    const call = Promise.resolve().then(() => this._hass.callWS(payload));
-    return new Promise((resolve, reject) => {
-      const to = setTimeout(() => {
-        resolve(_JH_CHAT_LATE);
-        call.then((res) => this._jhChatLate(res, reqId), () => {});
-      }, ms);
-      call.then((v) => { clearTimeout(to); resolve(v); }, (e) => { clearTimeout(to); reject(e); });
-    });
-  }
-
-  _jhChatLate(res, reqId) {   // jh-chat-timeout-259: the late answer replaces the time-out note
-    if (reqId !== this._chatReq || this._chatBusy) return;
-    const reply = res?.response?.speech?.plain?.speech;
-    if (!reply) return;
-    this._chatConvId = res?.conversation_id || this._chatConvId;
-    const i = this._chatMessages.findIndex((m) => m.jhLate === reqId);
-    if (i >= 0) { this._chatTag(); this._chatRemoved.add(this._chatMessages[i].id); this._chatMessages.splice(i, 1); }
-    this._chatMessages.push({ role: "jarvis", text: reply });
-    this._speakChat(reply);
-    this._saveChat();
-    this._refreshChat();
-  }
-
-  _jhChatRetry(i) {   // jh-chat-timeout-259: the note (and the question just before it) go, the same text is sent again
-    const m = this._chatMessages[i];
-    if (!m || !m.retry || this._chatBusy) return;
-    const text = m.retry;
-    this._chatTag();
-    const prev = this._chatMessages[i - 1];
-    const drop = (prev && prev.role === "user" && prev.text === text) ? [i - 1, i] : [i];
-    drop.reverse().forEach((k) => { this._chatRemoved.add(this._chatMessages[k].id); this._chatMessages.splice(k, 1); });
-    const input = this.shadowRoot?.getElementById("chat-input");
-    const draft = input ? input.value : "";
-    if (input) input.value = "";
-    const run = this._sendChat(text, true);   // jh-chat-pics-491: a retry never takes the waiting pictures
-    if (input && draft) { input.value = draft; this._chatDraft = draft; }
-    return run;
-  }
-
-  _deleteChatMessage(i) {
-    if (this._chatBusy && i === this._chatMessages.length - 1 && this._chatMessages[i]?.role === "user") {
-      this._chatReq = (this._chatReq || 0) + 1;
-      this._chatBusy = false;
-      this._spokenCut();   // spoken words still waiting to be sent go too
-    }
-    this._chatTag();
-    if (this._chatMessages[i]) this._chatRemoved.add(this._chatMessages[i].id);
-    this._chatMessages.splice(i, 1);
-    this._saveChat();
-    this._refreshChat();
-  }
-
-  // Jarvis Home patch (2026-11-06): voice in the Chat tab, through Home Assistant's own Assist pipeline. One recording at a
-  // time, and the microphone is released on every path. Audio is kept from the first moment and sent when HA is ready, so the
-  // first word is not lost. While the button is held a pause does not end the recording: the release does.
-  async _toggleMic() {
-    if (this._micStop) { this._micStop(); return; }
-    if (this._micStarting) return;
-    const conn = this._hass?.connection;
-    const fail = (t) => { this._chatMessages.push({ role: "error", text: t }); this._refreshChat(); };
-    if (!conn) return;
-    if (!navigator.mediaDevices?.getUserMedia) { fail("The microphone needs the https address of this page."); return; }
-    this._micStarting = true;
-    this._wakeSync();
-    let stream, ctx, src, proc, hid = null, done = false, unsub = null, ended = false, quiet = false;
-    const early = [];
-    const box = () => this.shadowRoot?.getElementById("chat-input");
-    const btn = () => this.shadowRoot?.getElementById("chat-mic");
-    const hint0 = box()?.placeholder;
-    const endByte = () => { try { conn.socket.send(new Uint8Array([hid])); } catch (e) {} };
-    const stop = () => {
-      if (done) return;
-      done = true;
-      this._micStarting = false;
-      this._micStop = null;
-      this._micUntil = Date.now() + 2500;   // the words are still on their way from Home Assistant
-      if (box()) box().placeholder = hint0;
-      try { proc?.disconnect(); src?.disconnect(); } catch (e) {}
-      stream?.getTracks().forEach((t) => t.stop());
-      ctx?.close()?.catch?.(() => {});
-      if (hid !== null) endByte();
-      btn()?.classList.remove("on");
-    };
-    const finish = () => {
-      ended = true;
-      this._micUntil = 0;
-      if (!unsub) return;
-      const u = unsub;
-      unsub = null;
-      Promise.resolve().then(u).catch(() => {});
-    };
-    const send = (pcm) => this._micSend(conn, hid, pcm);
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-    catch (err) { this._micStarting = false; fail("Microphone not available: " + (err?.message || err)); return; }
-    if (!this._micHeld) { stop(); return; }   // released during the permission prompt: no run, no message
-    try {
-      ({ ctx, src, proc } = this._micPipe(stream, (pcm) => {
-        if (done) return;
-        if (hid !== null) send(pcm);
-        else if (early.length < 400) early.push(pcm);
-      }));
-    } catch (err) { stop(); fail("Microphone not available: " + (err?.message || err)); return; }
-    this._micStop = stop;
-    this._micStarting = false;
-    btn()?.classList.add("on");
-    const onEvent = (ev) => {
-      if (ev.type === "run-start") {
-        hid = ev.data?.runner_data?.stt_binary_handler_id ?? null;
-        if (hid === null) return;
-        early.splice(0).forEach(send);
-        if (done) { quiet = true; endByte(); }   // released before HA was ready: a tap, so no complaint if nothing was said
-        else if (box()) box().placeholder = "Listening...";   // show that the mic is listening
-      } else if (ev.type === "stt-vad-end") stop();
-      else if (ev.type === "stt-end") {
-        stop();
-        finish();
-        const text = (ev.data?.stt_output?.text || "").trim();
-        if (text) this._chatSpoken(text);
-      } else if (ev.type === "error") {
-        stop();
-        finish();
-        if (!quiet) fail("Voice: " + (ev.data?.message || ev.data?.code || "not understood"));
-      } else if (ev.type === "run-end") { stop(); finish(); }
-    };
-    try {
-      const pipeId = await this._chatPipeline();
-      if (done) return;   // released before anything was asked of Home Assistant
-      const ask = (extra) => conn.subscribeMessage(onEvent, { type: "assist_pipeline/run", pipeline: pipeId, start_stage: "stt", end_stage: "stt",
-        input: { sample_rate: Math.round(ctx.sampleRate), ...extra }, timeout: 30 });
-      try { unsub = await ask({ no_vad: true }); }
-      catch (err) {
-        if (err?.code !== "invalid_format") throw err;
-        unsub = await ask({});   // a Home Assistant without no_vad here: a pause then ends the recording
-      }
-      if (ended) finish();
-    } catch (err) { stop(); fail("Voice: " + (err?.message || err)); }
-  }
+  // jh-chattab-723: the page and the functions of the former Chat tab are gone (step 723). Its steps, so that a second run of the kit knows
+  // they were done: _deleteChatMessage _sizeChat _toggleMic chat-voice chat-compose-even chat-compose-oneline chat-hint-removed _micHeld
+  // _chatReq _startThink _chatMerge _spokenCut; show that the mic is listening; jh-r21-motion (step 163
+  // jh-chat-timeout-259
 
   // Jarvis Home patch (2026-11-06): the audio path of hold to talk and Hey JARVIS alike: microphone to 16 bit PCM at 16 kHz.
   _micPipe(stream, onPcm) {
@@ -3213,44 +2915,10 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     try { conn.socket.send(msg); } catch (err) {}
   }
 
-  // Words that came from the microphone: shown in the box, then sent unless they were changed. A typed draft is never replaced
-  // and never sent by itself (audit 2026-11-07): the words are added after it and wait for Send. While JARVIS is still answering
-  // the words wait in the box and go as soon as the reply is in. Words that still wait to be sent are no typed draft (round 2):
-  // the next utterance joins them and both go as one message. CLEAN and the red-cross cancel drop them (_spokenCut).
+  // What Hey JARVIS heard is asked at once, whatever tab is open; a typed draft stays in its box
   _chatSpoken(text) {
-    const box = this.shadowRoot?.getElementById("chat-input");
-    const draft = (box ? box.value : this._chatDraft || "").trim();
-    if (draft && draft === this._spokenText) text = draft + " " + text;
-    else if (draft) {
-      this._chatDraft = draft + " " + text;
-      if (box) box.value = this._chatDraft;
-      this._wakeSync();   // the run that heard these words has ended: Hey JARVIS listens again unless a message is typed
-      return;
-    }
-    this._chatDraft = this._spokenText = text;
-    if (box) box.value = text;
-    this._spokenWait = (this._spokenWait || 0) + 1;
-    this._wakeSync();
-    const cut = this._chatCut || 0;
-    const send = () => {
-      const live = this._chatDraft === text && cut === (this._chatCut || 0);
-      if (live && this._chatBusy && this.isConnected) { setTimeout(send, 300); return; }
-      this._spokenWait--;
-      if (this._spokenText === text) this._spokenText = null;
-      if (live) this._sendChat(text);
-    };
-    setTimeout(send, 1200);
-  }
-
-  // CLEAN and the red-cross cancel: spoken words that still wait to be sent are dropped, from the box too. A typed draft stays.
-  _spokenCut() {
-    this._chatCut = (this._chatCut || 0) + 1;
-    const text = this._spokenText;
-    this._spokenText = null;
-    if (!text || this._chatDraft !== text) return;
-    this._chatDraft = "";
-    const box = this.shadowRoot?.getElementById("chat-input");
-    if (box) box.value = "";
+    // the run that heard these words has ended: the page's own question looks again for Hey JARVIS; without the page it is done here
+    this._jhVaiGet().then((v) => v.ask(text), (e) => { this._jhSay(e.message); this._wakeSync(); });
   }
 
   // Jarvis Home patch (2026-11-06): Hey JARVIS. While the switch is on and the panel is open the microphone feeds Home Assistant's
@@ -3260,19 +2928,15 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   // text) it rests too, and its button says so; leaving or emptying the box ends that at once (audit 2026-11-07, round 2). A
   // focused empty box does not count, nor does text in a box that is not in use: the box keeps the focus after every reply.
   _wakeBusy() {
-    const a = this._chatAudio;
-    return !!(this._micHeld || this._micStop || this._micStarting || Date.now() < (this._micUntil || 0) || this._spokenWait
-      || this._chatBusy || this._speakBusy || (a && !a.paused && !a.ended && !a.error));
+    return !!(this._jhVai && this._jhVai.busy);
   }
 
-  // Round 3: Hey JARVIS's own words that wait to be sent are no typing. A click on Send or another control of the bar takes the
-  // focus from the box a moment before the click itself, so a rest gets a second of grace (_wakeGrace) instead of starting a
-  // new run that the send would stop again at once.
+  // A click on Send or another button of the box takes the focus from it a moment before the click itself, so a rest gets a second of
+  // grace (_wakeGrace) instead of starting a new run that the send would stop again at once.
   _wakeTyping() {
-    const box = this.shadowRoot?.getElementById("chat-input");
-    const text = box ? box.value.trim() : "";
-    if (!text || text === this._spokenText) return false;
-    return this.shadowRoot.activeElement === box || Date.now() < (this._wakeGrace || 0);
+    const box = this._jhTalk("chat-input");
+    if (!box || !box.value.trim()) return false;
+    return this._jhVai.shadowRoot.activeElement === box || Date.now() < (this._wakeGrace || 0);
   }
 
   _wakeSync() {
@@ -3335,7 +2999,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   }
 
   _wakeShow() {
-    const btn = this.shadowRoot?.getElementById("chat-wake");
+    const btn = this._jhTalk("chat-wake");
+    if (this._jhVai) this._jhVai._show();   // the face listens too
     if (btn) {
       btn.classList.toggle("on", !!this._wakeOn);
       btn.classList.toggle("hot", !!this._wakeHot);
@@ -3346,7 +3011,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         : this._wakeOn ? "Hey JARVIS is on: listening for the wake word. Click to turn it off"
         : "Hey JARVIS is off. Click to listen for the wake word";
     }
-    const box = this.shadowRoot?.getElementById("chat-input");
+    const box = this._jhTalk("chat-input");
     if (!box) return;
     if (this._wakeHot && box.dataset.hint === undefined) {
       box.dataset.hint = box.placeholder;
@@ -3364,7 +3029,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     this._wakeWarned = false;
     this._wakeSync();
     this._wakeShow();
-    if (why) { this._chatMessages.push({ role: "error", text: why }); this._refreshChat(); }
+    if (why) this._jhSay(why);
   }
 
   _wakeNone() {
@@ -3402,6 +3067,56 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     return true;
   }
 
+  // jh-ha-up-731: false while Home Assistant starts (or cannot be asked): no voice run then, or its start-up waits for the run
+  async _jhHaUp() {
+    const up = (state) => state === undefined || state === "RUNNING";
+    const conn = this._hass?.connection;
+    if (!up(this._hass?.config?.state) || conn?.connected === false) return false;
+    this._jhUpHook(conn);
+    if (this._jhUpSeen) return true;   // RUNNING was answered on this connection
+    const at = this._jhUpDrops || 0;
+    try {   // after a reconnect hass.config can be the old one
+      const ok = up((await this._hass.callWS({ type: "get_config" }))?.state);
+      if (at !== (this._jhUpDrops || 0)) return false;   // the connection dropped meanwhile: the answer is stale
+      if (ok && this._jhUpConn) this._jhUpSeen = true;
+      return ok;
+    } catch (e) { return false; }
+  }
+  _jhUpForget() { this._jhUpSeen = false; this._jhUpDrops = (this._jhUpDrops || 0) + 1; }
+  _jhUpHook(conn) {   // the kept answer ends with the connection; without its events nothing is kept
+    if (this._jhUpConn === conn) return;
+    this._jhUpUnhook();
+    if (!conn?.addEventListener) return;
+    this._jhUpConn = conn;
+    this._jhUpDrop = () => this._jhUpForget();
+    conn.addEventListener("disconnected", this._jhUpDrop);   // a reconnect ("ready") always follows one
+  }
+  _jhUpUnhook() {
+    this._jhUpForget();
+    if (!this._jhUpConn) return;
+    this._jhUpConn.removeEventListener?.("disconnected", this._jhUpDrop);
+    this._jhUpConn = null;
+  }
+  // One wait for every caller: true once Home Assistant is RUNNING (looked at every 3 s), false when the page is left.
+  _jhWhenHaUp() {
+    if (this._jhUpWait) return this._jhUpWait;
+    let stopped = false, timer = null, woke = null;
+    this._jhUpStop = () => { stopped = true; clearTimeout(timer); if (woke) woke(); };
+    const wait = (async () => {
+      while (!stopped) {
+        if (await this._jhHaUp()) return !stopped;
+        if (!stopped) await new Promise((ok) => { woke = ok; timer = setTimeout(ok, this._jhUpPoll ?? 3000); });
+      }
+      return false;
+    })().finally(() => { if (this._jhUpWait === wait) this._jhUpWait = null; });
+    return (this._jhUpWait = wait);
+  }
+  _jhUpCancel() {
+    if (this._jhUpStop) this._jhUpStop();
+    this._jhUpStop = this._jhUpWait = null;
+    this._jhUpUnhook();
+  }
+
   async _wakeStart(conn) {
     const run = { t0: Date.now(), hid: null, unsub: null, over: false, hot: false };
     this._wakeRun = run;
@@ -3415,8 +3130,14 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       run.hid = null;
       if (run.unsub) { const u = run.unsub; run.unsub = null; Promise.resolve().then(u).catch(() => {}); }
     };
-    const row = await this._chatPipelineRow();
+    let [up, row] = await Promise.all([this._jhHaUp(), this._chatPipelineRow()]);   // jh-ha-up-731
     if (gone()) return;
+    if (!up) {   // the ear stays on and starts when Home Assistant is ready
+      if (!(await this._jhWhenHaUp()) || gone()) return;
+      run.t0 = Date.now();
+      row = await this._chatPipelineRow();
+      if (gone()) return;
+    }
     if (row && !row.wake_word_entity) { this._wakeSet(false, this._wakeNone(), true); return; }   // jh-r33-wake-persist (step 177): persist off when no entity, same as missing engine
     if (!(await this._wakeOpen(conn, gone)) || gone()) return;
     const onEvent = (ev) => {
@@ -3511,8 +3232,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     const soft = ["wake-word-timeout", "timeout", "duplicate_wake_up_detected", "wake_word_detection_aborted", "stt-no-text-recognized"].includes(code);
     if (!soft && !this._wakeWarned) {
       this._wakeWarned = true;
-      this._chatMessages.push({ role: "error", text: `Hey JARVIS could not listen: ${message || code}. I will keep trying, ${this._honorific()}.` });
-      this._refreshChat();
+      this._jhSay(`Hey JARVIS could not listen: ${message || code}. I will keep trying, ${this._honorific()}.`);
     }
     this._wakeAgain(run, !soft);
   }
@@ -3528,47 +3248,16 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     this._wakeLater(Math.min(hard ? 30000 : 4000, (this._wakeBase ?? 500) * 2 ** fails));
   }
 
-  async _speakChat(text) {
-    if (!this._chatSpeak || !text || !this.isConnected) return;   // a reply that lands after leaving the panel stays silent
-    const gen = this._speakGen;
-    let preparing = true;
-    const ready = () => { if (preparing) { preparing = false; this._speakBusy--; } };
-    this._speakBusy = (this._speakBusy || 0) + 1;   // Hey JARVIS rests from here until the voice has finished
-    this._wakeSync();
-    try {
-      const pipeId = await this._chatPipeline();
-      let unsub = null, finished = false;
-      const drop = () => { const u = unsub; unsub = null; if (u) Promise.resolve().then(u).catch(() => {}); };
-      unsub = await this._hass.connection.subscribeMessage((ev) => {
-        if (ev.type === "tts-end") {
-          const url = ev.data?.tts_output?.url;
-          this._chatLastAudio = url;
-          if (url && this._chatSpeak && gen === this._speakGen) {
-            this._chatAudio?.pause();
-            this._chatAudio = new Audio(url);
-            this._chatAudio.play().catch((e) => console.warn("JARVIS chat: audio blocked", e));
-          }
-        }
-        if (ev.type === "run-end" || ev.type === "error") { finished = true; ready(); drop(); }
-      }, { type: "assist_pipeline/run", pipeline: pipeId, start_stage: "tts", end_stage: "tts", input: { text } });
-      if (finished) drop();
-    } catch (err) { ready(); console.warn("JARVIS chat: speech failed", err); }
-  }
-
   _chatIcon(path) { return `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="${this._esc(path)}"/></svg>`; }
 
-  _ttsIcon() {
-    return this._chatIcon(this._chatSpeak
+  _ttsIcon(on) {
+    return this._chatIcon(on
       ? "M14,3.23V5.29C16.89,6.15 19,8.83 19,12C19,15.17 16.89,17.84 14,18.7V20.77C18,19.86 21,16.28 21,12C21,7.72 18,4.14 14,3.23M16.5,12C16.5,10.23 15.5,8.71 14,7.97V16C15.5,15.29 16.5,13.76 16.5,12M3,9V15H7L12,20V4L7,9H3Z"
       : "M12,4L9.91,6.09L12,8.18M4.27,3L3,4.27L7.73,9H3V15H7L12,20V13.27L16.25,17.53C15.58,18.04 14.83,18.46 14,18.7V20.77C15.38,20.45 16.63,19.82 17.68,18.96L19.73,21L21,19.73L12,10.73M19,12C19,12.94 18.8,13.82 18.46,14.64L19.97,16.15C20.62,14.91 21,13.5 21,12C21,7.72 18,4.14 14,3.23V5.29C16.89,6.15 19,8.83 19,12M16.5,12C16.5,10.23 15.5,8.71 14,7.97V10.18L16.45,12.63C16.5,12.43 16.5,12.21 16.5,12Z");
   }
 
   _wakeIcon() {
     return this._chatIcon("M17,20C16.71,20 16.44,19.94 16.24,19.85C15.53,19.5 15.03,18.97 14.53,17.47C14,15.91 13.06,15.18 12.14,14.47C11.35,13.86 10.53,13.23 9.82,11.94C9.29,11 9,9.93 9,9C9,6.2 11.2,4 14,4C16.8,4 19,6.2 19,9H21C21,5.07 17.93,2 14,2C10.07,2 7,5.07 7,9C7,10.26 7.38,11.65 8.07,12.9C9,14.55 10.05,15.38 10.92,16.05C11.73,16.67 12.31,17.12 12.63,18.1C13.23,19.92 14,20.94 15.36,21.65C15.86,21.88 16.43,22 17,22C19.21,22 21,20.21 21,18H19C19,19.1 18.1,20 17,20M7.64,2.64L6.22,1.22C4.23,3.21 3,5.96 3,9C3,12.04 4.23,14.79 6.22,16.78L7.63,15.37C6,13.74 5,11.5 5,9C5,6.5 6,4.26 7.64,2.64M11.5,9C11.5,10.38 12.62,11.5 14,11.5C15.38,11.5 16.5,10.38 16.5,9C16.5,7.62 15.38,6.5 14,6.5C12.62,6.5 11.5,7.62 11.5,9Z");
-  }
-
-  _micIcon() {
-    return this._chatIcon("M12,2A3,3 0 0,1 15,5V11A3,3 0 0,1 12,14A3,3 0 0,1 9,11V5A3,3 0 0,1 12,2M19,11C19,14.53 16.39,17.44 13,17.93V21H11V17.93C7.61,17.44 5,14.53 5,11H7A5,5 0 0,0 12,16A5,5 0 0,0 17,11H19Z");
   }
 
   // Jarvis Home patch (2026-11-05): use the speech settings of the assistant that runs JARVIS.
@@ -3580,50 +3269,6 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       const all = rows.filter((x) => x.conversation_engine === agent);
       return all.find((x) => x.id === res?.preferred_pipeline) || all[0] || rows.find((x) => x.id === res?.preferred_pipeline) || null;
     } catch (err) { return null; }
-  }
-
-  async _chatPipeline() {
-    return (await this._chatPipelineRow())?.id;
-  }
-
-  _toggleSpeak() {
-    this._chatSpeak = !this._chatSpeak;
-    this._jhPrefSet("jarvis_chat_speak", !!this._chatSpeak);   // jh-user-prefs: follows the login
-    const b = this.shadowRoot?.getElementById("chat-speak");
-    if (b) { b.classList.toggle("on", this._chatSpeak); b.innerHTML = this._ttsIcon(); }
-    if (!this._chatSpeak && this._chatAudio) { this._chatAudio.pause(); this._chatAudio = null; }
-  }
-
-  _stopChatAudio() {
-    this._speakGen = (this._speakGen || 0) + 1;   // speech still being prepared must not start either
-    if (this._chatAudio) { this._chatAudio.pause(); this._chatAudio = null; }
-  }
-
-  _clearChat() {
-    this._chatTag();
-    this._chatMessages.forEach((m) => this._chatRemoved.add(m.id));
-    this._chatMessages = [];
-    this._chatConvId = null;
-    this._chatReq = (this._chatReq || 0) + 1;   // a reply still on its way stays out of the cleared chat
-    this._chatBusy = false;
-    this._spokenCut();   // spoken words still waiting to be sent go too
-    this._stopChatAudio();
-    this._chatWipe = true;
-    this._saveChat();
-    this._refreshChat();
-  }
-
-  // Jarvis Home patch (2026-11-07): CLEAN deletes the history on every device of this login, so it asks first, on the page
-  // itself. The question text starts where CLEAN was, with CANCEL and YES after it, so a second tap on that spot hits no button
-  // and cannot confirm. The question closes by itself; a render keeps it.
-  _chatAskSet(on) {
-    this._chatAsk = on;
-    clearTimeout(this._chatAskT);
-    this._chatAskT = on ? setTimeout(() => this._chatAskSet(false), this._chatAskWait ?? 10000) : null;
-    const root = this.shadowRoot;
-    root?.getElementById("chat-clear")?.toggleAttribute("hidden", on);
-    root?.getElementById("chat-ask")?.toggleAttribute("hidden", !on);
-    if (on) root?.getElementById("chat-ask-no")?.focus();
   }
 
   // jh-chat-pics-491: pictures (button, paste, drag and drop) wait above the message box until SEND, one by one removable.
@@ -3639,11 +3284,11 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     if (this._chatTray.length + pics.length > 4) this._toast("At most 4 pictures at a time", "err");
     for (const f of pics) if (this._chatTray.length < 4) this._chatTray.push({ file: f, url: URL.createObjectURL(f) });
     this._chatTrayDraw();
-    this.shadowRoot?.getElementById("chat-input")?.focus();
+    this._jhTalk("chat-input")?.focus();
   }
 
   _chatTrayDraw() {
-    const tray = this.shadowRoot?.getElementById("chat-tray");
+    const tray = this._jhTalk("chat-tray");
     if (!tray) return;
     const list = this._chatTray || [];
     tray.textContent = "";
@@ -3670,7 +3315,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   }
 
   _chatPicsWire() {
-    const root = this.shadowRoot, file = root?.getElementById("chat-file"), panel = root?.querySelector(".chat-panel");
+    const root = this._jhVai?.shadowRoot, file = root?.getElementById("chat-file"), panel = root?.querySelector(".say");
     if (!file || !panel) return;
     file.multiple = !/; wv\)|Home ?Assistant\//i.test(navigator.userAgent);   // jh-chat-pics-app: one at a time in an Android app
     root.getElementById("chat-pic")?.addEventListener("click", () => file.click());
@@ -3701,55 +3346,6 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     g.drawImage(bmp, 0, 0, c.width, c.height);
     if (bmp.close) bmp.close();
     return c.toDataURL("image/jpeg", 0.85).split(",")[1];
-  }
-
-  async _sendChatPics(text) {   // the question is asked about each picture; what could not be sent goes back above the box
-    const list = this._chatTray;
-    this._chatTray = [];
-    this._chatTrayDraw();
-    const reqId = (this._chatReq = (this._chatReq || 0) + 1);
-    this._chatBusy = true;
-    this._wakeSync();
-    this._startThink();
-    try {
-      for (let i = 0; i < list.length; i++) {
-        const mine = { role: "user", text: ((list.length > 1 ? `[picture ${i + 1}/${list.length}] ` : "[picture] ") + text).trim() };
-        this._chatMessages.push(mine);
-        this._chatTag();
-        this._chatPicUrl = this._chatPicUrl || new Map();   // shown on this page only, never in the saved history
-        this._chatPicUrl.set(mine.id, list[i].url);
-        this._refreshChat();
-        let image;
-        try { image = await this._chatPicData(list[i].file); }
-        catch (err) { list[i].sent = true; throw new Error("this browser cannot read that kind of picture"); }
-        if (reqId !== this._chatReq) return;   // cancelled with the red cross, or CLEAN
-        const res = await this._jhChatCall({ type: "jarvis/chat_picture", image, text }, reqId);
-        if (reqId !== this._chatReq) return;
-        list[i].sent = true;
-        if (res === _JH_CHAT_LATE) {
-          this._chatMessages.push({ role: "error", jhLate: reqId, text: "JARVIS is taking long to look at the picture. The answer still appears here if it comes." });
-          this._chatTray = list.filter((p) => !p.sent).concat(this._chatTray);
-          return;
-        }
-        const reply = res?.response?.speech?.plain?.speech || "(JARVIS returned no text.)";
-        this._chatMessages.push({ role: "jarvis", text: reply });
-        this._speakChat(reply);
-      }
-    } catch (err) {
-      if (reqId !== this._chatReq) return;
-      this._chatMessages.push({ role: "error", text: "Picture not answered \u2014 " + (err?.message || String(err)) });
-      this._chatTray = list.filter((p) => !p.sent).concat(this._chatTray);
-      const box = this.shadowRoot?.getElementById("chat-input");
-      if (this._chatTray.length && box && !box.value) { box.value = text; this._chatDraft = text; }
-    } finally {
-      if (reqId === this._chatReq) {
-        this._chatBusy = false;
-        this._saveChat();
-        this._refreshChat();
-        this._chatTrayDraw();
-        this.shadowRoot?.getElementById("chat-input")?.focus();
-      }
-    }
   }
 
   // jh-system-493: the SYSTEM tab. Rows = entities with the attribute jarvis_system or the label "JARVIS system".
@@ -4238,65 +3834,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       <div class="jh-sys-grid">${g.rows.map(tile).join("")}</div></div>`).join("");
   }
 
-  async _sendChat(spoken, noPics) {
-    if (this._chatBusy) return;
-    if (!noPics && this._chatTray && this._chatTray.length) {   // jh-chat-pics-491
-      const box = this.shadowRoot?.getElementById("chat-input");
-      const q = (box?.value || spoken || "").trim();
-      if (box) box.value = "";
-      this._chatDraft = "";
-      return this._sendChatPics(q.slice(0, 2000));
-    }
-    const input = this.shadowRoot?.getElementById("chat-input");
-    const text = (input?.value || spoken || "").trim();
-    if (!text) return;
-    if (input) input.value = "";
-    this._chatDraft = "";
-    this._chatMessages.push({ role: "user", text });
-    const reqId = (this._chatReq = (this._chatReq || 0) + 1);
-    this._chatBusy = true;
-    this._wakeSync();
-    this._startThink();
-    this._refreshChat();
-    try {
-      const payload = {
-        type: "conversation/process",
-        text,
-        language: this._hass?.language || undefined,
-      };
-      const agent = this._jarvisAgentId();
-      if (agent) payload.agent_id = agent;
-      if (this._chatConvId) payload.conversation_id = this._chatConvId;
-      const res = await this._jhChatCall(payload, reqId);   // jh-chat-timeout-259: at most _jhChatWait ms
-      if (reqId !== this._chatReq) return;  // cancelled with the red cross
-      if (res === _JH_CHAT_LATE) {   // jh-chat-timeout-259: no answer in time; the input works again, RETRY offered
-        this._chatMessages.push({ role: "error", retry: text, jhLate: reqId,
-          text: `JARVIS didn't answer within ${Math.round((this._jhChatWait ?? 90000) / 1000)} s \u2014 Home Assistant or the AI model may be busy. `
-            + "The answer still appears here if it comes, or press RETRY." });
-        return;
-      }
-      this._chatConvId = res?.conversation_id || this._chatConvId;
-      const reply = res?.response?.speech?.plain?.speech
-        || "(JARVIS returned no text.)";
-      this._chatMessages.push({ role: "jarvis", text: reply });
-      this._speakChat(reply);
-    } catch (err) {
-      if (reqId !== this._chatReq) return;
-      this._chatMessages.push({
-        role: "error",
-        text: "Couldn't reach JARVIS — " + (err?.message || String(err)),
-        retry: text,   // jh-chat-timeout-259: RETRY sends it again
-      });
-    } finally {
-      if (reqId !== this._chatReq) return;
-      this._chatBusy = false;
-      this._saveChat();
-      this._refreshChat();
-      this.shadowRoot?.getElementById("chat-input")?.focus();
-    }
-  }
-
   _render() {
+    if (this._currentTab === "chat") this._currentTab = "virtualai";   // jh-virtualai-723: a remembered or linked Chat tab
     if ((this._currentTab === "system" || this._currentTab === "doctor") && this._jhNonAdmin()) this._currentTab = "dashboard";   // jh-nonadmin-522, jh-doctor-538
     let body;
     try {
@@ -4991,6 +4530,56 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       await h.callWS({ type: "frontend/set_user_data", key: "core", value: merge(cur) });
       return "for your login";
     }
+  }
+
+  // jh-virtualai-723 (step 723): the VIRTUAL AI tab. Its page is a file of its own, loaded when it is needed first; the one element is
+  // put back after every redraw, so a recording, an answer and the head go on
+  _jhTalk(id) { return this._jhVai ? this._jhVai.shadowRoot.getElementById(id) : null; }
+
+  _jhLiveFirst() {   // resolves when the first panel-data call has ended, with data or with an error
+    if (this._liveData || this._liveDataErr) return Promise.resolve();
+    return this._jhLiveWait || (this._jhLiveWait = new Promise((ok) => { this._jhLiveEnded = ok; }));
+  }
+
+  _jhVaiGet() {
+    const make = () => {
+      if (!this._jhVai) {
+        const v = this._jhVai = document.createElement("jh-virtual-ai");
+        v.panel = this;
+        v.hass = this._hass;
+        this._chatPicsWire();
+      }
+      return this._jhVai;
+    };
+    if (customElements.get("jh-virtual-ai")) return Promise.resolve(make());
+    return this._jhVaiLoad || (this._jhVaiLoad = new Promise(async (ok, no) => {
+      // each file's address carries the hash of its content, so an app that keeps old files loads a changed one. The hashes come with the
+      // live data (a remembered tab opens before it, so its first answer is waited for); without one the file is simply loaded anew
+      await this._jhLiveFirst();
+      const known = (this._liveData && this._liveData.config && this._liveData.config.jh_opt_assets) || {}, now = String(Date.now());
+      window.jhVaiUrl = (file) => {   // also for the page's own files
+        const path = "virtual-ai/" + file;
+        return this._jhOptUrl(path, { jh_opt_assets: { [path]: known[path] || now } });
+      };
+      const s = document.createElement("script");
+      s.src = window.jhVaiUrl("virtual-ai.js");
+      s.onload = () => ok(make());
+      s.onerror = () => { this._jhVaiLoad = null; s.remove(); no(new Error("the Virtual AI page could not be loaded")); };
+      document.head.append(s);
+    }));
+  }
+
+  _jhVaiWire() {
+    const box = () => this.shadowRoot && this.shadowRoot.getElementById("jh-vai");
+    if (!box()) return;
+    const put = () => { const b = box(); if (b && this._jhVai) { this._jhVai.hass = this._hass; b.replaceChildren(this._jhVai); } };
+    if (this._jhVai) { put(); return; }   // at once: a redraw stops nothing
+    this._jhVaiGet().then(put, () => { const b = box(); if (b) b.innerHTML = '<div class="panel"><div class="meta">This page could not be loaded. Open the tab again.</div></div>'; });
+  }
+
+  // a word from Hey JARVIS himself: on his page, else as a message at the bottom of the tab that is open
+  _jhSay(text) {
+    if (this._currentTab === "virtualai" && this._jhVai) this._jhVai._note(text); else this._toast(text, "err");
   }
 
   // jh-coder-716 (step 716): the Coder card in Settings > Home & Extras (administrators only)
@@ -8305,30 +7894,25 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     return '<option value="">\u2014 none \u2014</option>' + opts;
   }
   _announceSpeakerOptions(selected) {
-    // Options for the Chat-tab "Say Something" speaker picker (#552/panel):
-    // every media_player, configured announcement speakers (★) first, then
-    // A→Z by friendly name. Blank value = broadcast to all.
-    const states = this._hass?.states || {};
-    const configured = Array.isArray(this._data()?.config?.announcement_speakers)
-      ? this._data().config.announcement_speakers
-      : [];
-    const eids = Object.keys(states).filter(e => e.startsWith('media_player.')).sort((a, b) => {
-      const ac = configured.includes(a) ? 0 : 1;
-      const bc = configured.includes(b) ? 0 : 1;
-      if (ac !== bc) return ac - bc;
-      const an = (states[a]?.attributes?.friendly_name || a).toLowerCase();
-      const bn = (states[b]?.attributes?.friendly_name || b).toLowerCase();
-      return an.localeCompare(bn);
-    });
-    if (selected && !eids.includes(selected)) eids.unshift(selected);
-    const opts = eids.map(e => {
-      const st = states[e];
-      const fn = (st && st.attributes && st.attributes.friendly_name) || e;
-      const tag = configured.includes(e) ? ' ★' : '';
-      return '<option value="' + this._esc(e) + '"' + (e === selected ? ' selected' : '') + '>' + this._esc(fn + tag) + '</option>';
-    }).join('');
-    return '<option value="">All announcement speakers (broadcast)</option>' + opts;
+    // The speakers of "Say something" on the VIRTUAL AI tab: every media_player that is not hidden, one per friendly name (not the
+    // mirror by Music Assistant when there is another, else the first entity id), announcement speakers (with a star) first, then A to Z.
+    // Blank value = all announcement speakers.
+    const states = this._hass?.states || {}, known = this._hass?.entities || {}, set = this._liveData?.config?.announcement_speakers;
+    const configured = Array.isArray(set) ? set : [];
+    const name = (e) => (states[e]?.attributes?.friendly_name || e).trim(), key = (e) => name(e).toLowerCase();
+    const mirror = (e) => known[e]?.platform === "music_assistant", kept = new Map(), all = Object.keys(states).filter((e) => e.startsWith("media_player.")).sort();
+    for (const e of all) {
+      if (known[e]?.hidden || known[e]?.hidden_by || known[e]?.disabled_by) continue;
+      const was = kept.get(key(e));
+      if (!was || (mirror(was) && !mirror(e))) kept.set(key(e), e);
+    }
+    const starred = new Set(all.filter((e) => configured.includes(e)).map(key)), star = (e) => starred.has(key(e));   // of whichever of the same name is configured
+    const list = [...kept.values()].sort((a, b) => star(b) - star(a) || key(a).localeCompare(key(b)));
+    if (selected && !list.includes(selected)) { const same = kept.get(key(selected)); if (same) selected = same; else list.unshift(selected); }
+    return '<option value="">All announcement speakers (broadcast)</option>' + list.map((e) =>
+      '<option value="' + this._esc(e) + '"' + (e === selected ? " selected" : "") + ">" + this._esc(name(e) + (star(e) ? " \u2605" : "")) + "</option>").join("");
   }
+
   _renderModeBindings(d) {
     const areas = d.areasGrid || [];
     const labAreas = Array.isArray(d.config?.lab_areas) ? d.config.lab_areas : [];
@@ -8767,7 +8351,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   <!-- TAB NAV -->
   <div class="tab-bar">
     <button class="tab ${this._currentTab === 'dashboard' ? 'active' : ''}" data-tab="dashboard">Command Center</button>
-    <button class="tab ${this._currentTab === 'chat' ? 'active' : ''}" data-tab="chat">Chat</button>
+    <button class="tab ${this._currentTab === 'virtualai' ? 'active' : ''}" data-tab="virtualai">Virtual AI</button>   <!-- jh-virtualai-723: for every login -->
     <button class="tab ${this._currentTab === 'residence' ? 'active' : ''}" data-tab="residence">Residence</button>
     <button class="tab ${this._currentTab === 'intrusion' ? 'active' : ''}" data-tab="intrusion">Intrusion</button>
     <button class="tab ${this._currentTab === 'faces' ? 'active' : ''}" data-tab="faces">Faces</button>
@@ -8817,7 +8401,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     <!-- CENTER: CAMERA WATCH — full width (residence now has its own tab) -->
     <div class="c-camera panel">
       <div class="head">
-        <span>Camera Watch</span>
+        <span class="jh-cam-title"><span>Camera Watch</span><button type="button" class="jh-cam-snd none" id="cam-snd" title="Sound of this camera on/off" aria-label="Sound of this camera on/off" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 9h4l5-5v16l-5-5H2z"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M13.5 9.5a3.5 3.5 0 0 1 0 5M16 7a7 7 0 0 1 0 10M18.4 4.6a10.5 10.5 0 0 1 0 14.8"/><path class="jh-snd-strike" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M3 3l18 18"/></svg></button><span class="jh-cam-tip" id="cam-snd-tip" role="status" hidden></span></span>
         <button class="cam-diag-btn" id="cam-diag-btn" title="Probe this camera's frame sources end-to-end">DIAG</button>
         <span class="side" id="cam-state">◉ LIVE</span>
       </div>
@@ -10138,6 +9722,11 @@ ${this._renderExcludedEntities(d)}
   </div>
   ` : ''}
 
+  ${this._currentTab === 'virtualai' ? `
+  <!-- VIRTUAL AI TAB (jh-virtualai-723) -->
+  <div id="jh-vai"></div>
+  ` : ''}
+
   ${this._currentTab === 'doctor' && !this._jhNonAdmin() ? `
   <!-- DOCTOR TAB (jh-doctor-538) -->
   <div id="jh-doctor">${this._jhDoctorHtml()}</div>
@@ -10148,56 +9737,10 @@ ${this._renderExcludedEntities(d)}
   <div class="jh-sys" id="jh-sys">${this._jhSysHtml()}</div>
   ` : ''}
 
-  ${this._currentTab === 'chat' ? `
-  <!-- ═══ CHAT TAB (issue #322) ═══ -->
-  <div class="chat-tab">
-    <div class="panel chat-panel">
-      <div class="head">
-        <span>Talk to JARVIS<button id="chat-clear" class="chat-clean" ${this._chatAsk ? 'hidden' : ''}>CLEAN</button><span id="chat-ask" class="chat-ask" ${this._chatAsk ? '' : 'hidden'}>Delete all messages on every device?<button id="chat-ask-no" class="chat-clean">CANCEL</button><button id="chat-ask-yes" class="chat-clean chat-yes">YES, DELETE ALL</button></span></span>
-        <span class="side">${this._chatAgentLabel()}</span>
-      </div>
-      <div id="chat-log" class="chat-log">${this._renderChatMessages()}</div>
-      <div id="chat-tray" class="chat-tray" hidden></div>
-      <div class="chat-compose">
-        <textarea id="chat-input" class="chat-input" rows="1" placeholder="Type a message — Enter to send, Shift+Enter for a new line" ${this._chatBusy ? 'disabled' : ''} autocomplete="off">${this._esc(this._chatDraft)}</textarea>
-        <div class="chat-voice">
-          <input id="chat-file" type="file" accept="image/*" hidden>
-          <button id="chat-pic" class="chat-wake" type="button" title="Send a picture (you can also paste or drop one)" aria-label="Send a picture"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8.5 13.5l2.5 3 3.5-4.5 4.5 6H5m16 1V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z"/></svg></button>
-          <button id="chat-speak" class="chat-tts ${this._chatSpeak ? 'on' : ''}" title="Spoken replies on or off" aria-label="Spoken replies">${this._ttsIcon()}</button>
-          <button id="chat-mic" class="chat-mic ${this._micStop ? 'on' : ''}" title="Hold to talk" aria-label="Hold to talk">${this._micIcon()}</button>
-          <button id="chat-wake" class="chat-wake ${this._wakeOn ? 'on' : ''}" aria-label="Hey JARVIS" aria-pressed="false">${this._wakeIcon()}</button>
-        </div>
-        <button id="chat-send" class="chat-send" ${this._chatBusy ? 'disabled' : ''} title="Send">${this._chatBusy ? '…' : 'SEND'}</button>
-      </div>
-      <!-- chat-hint-removed -->
-    </div>
-
-    <!-- SAY SOMETHING (TTS compose, moved to the Chat tab with speaker selection) -->
-    <div class="panel chat-announce-panel" style="margin-top:14px;">
-      <div class="head">
-        <span>Say Something</span>
-        <span class="side">ANNOUNCE</span>
-      </div>
-      <div class="rule-list">
-        <div class="mode-bind-row">
-          <label>Speaker <span class="mode-bind-sub">broadcast to all announcement speakers, or pick one specific speaker</span></label>
-          <select class="cfg-field" id="announce-speaker">${this._announceSpeakerOptions(this._announceSpeaker || '')}</select>
-        </div>
-        <div class="mode-bind-row">
-          <label>To <span class="mode-bind-sub">optional &mdash; a person ("Dad"); blank announces to everyone</span></label>
-          <input class="cfg-field cfg-text" id="announce-to" type="text" placeholder="(optional) who it's for">
-        </div>
-        <textarea class="cfg-field cfg-text" id="announce-msg" rows="2" placeholder="Type a message for JARVIS to speak on the selected speaker(s)&hellip;"></textarea>
-        <div class="announce-send-row"><button class="btn" id="announce-send">Speak</button></div>
-      </div>
-    </div>
-  </div>
-  ` : ''}
-
   <!-- FOOTER -->
   <div class="footer">
     <div>NODE: <span class="hl">${this._esc(this._jhNodeName())}</span></div>   <!-- jh-homewords-247 -->
-    <div class="mid">// JARVIS · v${this._esc(this._jhVersion())} · ${this._esc((this._currentTab === "doctor" ? "maintenance" : this._currentTab).toUpperCase())}</div><!-- jh-maint-549b -->
+    <div class="mid">// JARVIS · v${this._esc(this._jhVersion())} · ${this._esc(({ doctor: "maintenance", virtualai: "virtual ai" }[this._currentTab] || this._currentTab).toUpperCase())}</div><!-- jh-maint-549b -->
     <div>STATUS: <span class="hl">NOMINAL</span></div>
   </div>
 
@@ -10861,73 +10404,9 @@ ${this._renderExcludedEntities(d)}
           this._render();
           if (newTab === "logs") this._fetchDebugLog();
           if (newTab === "memory") { this._fetchKnowledge(); this._fetchPersonRoutines(); this._fetchBriefings(); }
-          if (newTab === "chat") this.shadowRoot?.getElementById("chat-input")?.focus();
         }
       });
     });
-
-    // Chat tab (issue #322) — send on button click or Enter (Shift+Enter = newline).
-    const chatSend = this.shadowRoot.querySelector("#chat-send");
-    if (chatSend) chatSend.addEventListener("click", () => this._sendChat());
-    const chatInput = this.shadowRoot.querySelector("#chat-input");
-    if (chatInput) {
-      chatInput.addEventListener("input", () => { this._chatDraft = chatInput.value; if (this._wakeOn) this._wakeSync(); });
-      // Hey JARVIS rests only while a message is typed, so it looks again when the box gets or loses the focus or changes
-      ["focus", "blur", "input"].forEach((n) => chatInput.addEventListener(n, () => { if (this._wakeOn) setTimeout(() => this._wakeSync(), 0); }));
-      const wakeGrace = () => { if (this._wakeRest) this._wakeGrace = Date.now() + 1000; };   // a click in the bar ends no rest yet
-      chatInput.addEventListener("blur", (e) => { if (e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest(".chat-compose")) wakeGrace(); });
-      chatInput.closest(".chat-compose")?.addEventListener("pointerdown", (e) => { if (e.target.closest && e.target.closest("button")) wakeGrace(); }, true);
-      chatInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); this._sendChat(); }
-      });
-      if (this._currentTab === "chat") {
-        const log = this.shadowRoot.getElementById("chat-log");
-        if (log) log.scrollTop = log.scrollHeight;
-      }
-    }
-    this._chatPicsWire();   // jh-chat-pics-491
-    const chatClear = this.shadowRoot.querySelector("#chat-clear");
-    if (chatClear) chatClear.addEventListener("click", () => this._chatAskSet(true));
-    this.shadowRoot.getElementById("chat-ask-no")?.addEventListener("click", () => this._chatAskSet(false));
-    this.shadowRoot.getElementById("chat-ask-yes")?.addEventListener("click", () => { this._chatAskSet(false); this._clearChat(); });
-    const chatLogEl = this.shadowRoot.getElementById("chat-log");
-    if (chatLogEl) {
-      chatLogEl.addEventListener("click", (e) => {
-        const del = e.target.closest(".chat-del");
-        if (del) this._deleteChatMessage(Number(del.dataset.i));
-        const rt = e.target.closest(".chat-retry");   // jh-chat-timeout-259
-        if (rt) this._jhChatRetry(Number(rt.dataset.i));
-      });
-      this._loadChat();
-      this._sizeChat();
-      requestAnimationFrame(() => this._sizeChat());
-      const micBtn = this.shadowRoot.getElementById("chat-mic");
-      if (micBtn) {
-        micBtn.addEventListener("pointerdown", (e) => {
-          e.preventDefault();
-          try { micBtn.setPointerCapture(e.pointerId); } catch (err) {}
-          this._micHeld = true;
-          this._micPointer = e.pointerId;
-          if (!this._micStop) this._toggleMic();
-        });
-        micBtn.addEventListener("contextmenu", (e) => e.preventDefault());
-      }
-      this.shadowRoot.getElementById("chat-speak")?.addEventListener("click", () => this._toggleSpeak());
-      this.shadowRoot.getElementById("chat-wake")?.addEventListener("click", () => this._wakeSet(!this._wakeOn, undefined, true));
-      this._wakeShow();
-      if (!this._chatResize) {
-        this._chatResize = () => this._sizeChat();
-        window.addEventListener("resize", this._chatResize);
-      }
-      if (!this._micRelease) {   // on the window: a full render may replace the button while it is held
-        this._micRelease = (e) => {
-          if (e.pointerId !== this._micPointer) return;
-          this._micHeld = false;
-          if (this._micStop) this._micStop();
-        };
-        ["pointerup", "pointercancel"].forEach((n) => window.addEventListener(n, this._micRelease));
-      }
-    }
 
     // Settings sub-navigation: switch section without a full re-render (cards
     // stay in the DOM; we just show the active section's cards).
@@ -11535,6 +11014,7 @@ ${this._renderExcludedEntities(d)}
     this._jhSwWire();   // jh-sensorwatch-518
     this._jhMbWire();   // jh-morningbrief-519
     this._jhCoWire();   // jh-coder-716
+    this._jhVaiWire();   // jh-virtualai-723
 
     // Voice Confirmation: announce test (v7.94.0)
     // Manual "Analyze Now" — force a pattern-analysis pass (bypasses only the
@@ -11950,38 +11430,6 @@ ${this._renderExcludedEntities(d)}
       arr.splice(parseInt(b.getAttribute("data-i")), 1);
       this._annSpeakersSave(arr);
     }));
-
-    // #540/#552: "Say Something" (Chat tab) — type a message and have JARVIS
-    // speak it (person-framed with a recipient, a broadcast without). The speaker
-    // picker targets one media_player, or all announcement speakers when blank.
-    const _annSpeakerSel = this.shadowRoot.getElementById("announce-speaker");
-    if (_annSpeakerSel) _annSpeakerSel.addEventListener("change", () => {
-      this._announceSpeaker = _annSpeakerSel.value || "";
-    });
-    const _annSendBtn = this.shadowRoot.getElementById("announce-send");
-    if (_annSendBtn) _annSendBtn.addEventListener("click", async () => {
-      if (!this._hass) return;
-      const msgEl = this.shadowRoot.getElementById("announce-msg");
-      const toEl = this.shadowRoot.getElementById("announce-to");
-      const spkEl = this.shadowRoot.getElementById("announce-speaker");
-      const message = (msgEl && msgEl.value || "").trim();
-      const to = (toEl && toEl.value || "").trim();
-      const speaker = (spkEl && spkEl.value || "").trim();
-      if (!message) { this._toast("Type a message first", "err"); return; }
-      _annSendBtn.disabled = true;
-      try {
-        const payload = { type: "jarvis/announce", message, to };
-        if (speaker) payload.speakers = [speaker];
-        const res = await this._hass.callWS(payload);
-        const targetNote = speaker ? ` (${speaker})` : "";
-        this._toast(res && res.note ? `✓ spoken${targetNote} — ${res.note}` : `✓ spoken${targetNote}`, "ok");
-        if (msgEl) msgEl.value = "";
-      } catch (err) {
-        this._toast(`✗ ${err?.message || err}`, "err");
-      } finally {
-        _annSendBtn.disabled = false;
-      }
-    });
 
     // Arrival-greeting doors: a dropdown of door / entry / lock / cover entities
     // + removable chips, saved as a JSON list (#60). The toggle / hours / cooldown
@@ -13123,6 +12571,7 @@ ${this._renderExcludedEntities(d)}
 
   // jh-r34-cam-suspend (step 178): suspend/resume helpers — tab switch + visibilitychange
   _jhCamSuspend() {
+    clearInterval(this._jhSoundTick); this._jhSoundTick = null;   // jh-cam-sound-729
     if (this._camStillTimer) { clearInterval(this._camStillTimer); this._camStillTimer = null; }
     if (this._camWsTimer)    { clearInterval(this._camWsTimer);    this._camWsTimer = null; }
     if (this._camWatchdog)   { clearTimeout(this._camWatchdog);    this._camWatchdog = null; }
@@ -13144,17 +12593,17 @@ ${this._renderExcludedEntities(d)}
   // Nothing is hard-coded: the camera's own capabilities decide; a stream that does not play within _jhHlsWait() or stops
   // for 10 s goes on down the chain (stills, then the JARVIS tier) and is not tried again for that camera during this visit.
   _jhHlsWait() { return 15000; }
-  _jhHlsTry(entity) {
+  _jhHlsTry(entity, opts) {   // jh-cam-sound-729: opts {timeoutMs, onFail(handle)} for a caller with its own failure rule
     const src = this._camSource(entity), key = entity + "|" + src;
     const caps = (this._camCaps || {})[src];
     if (!caps || !(caps.frontend_stream_types || []).includes("hls")) return false;
     if ((this._jhHlsFailed || {})[key]) return false;
-    if (this._jhHls && this._jhHls.key === key) return true;
+    if (this._jhHls && this._jhHls.key === key) { if (opts) this._jhHls.onFail = opts.onFail; return true; }
     const st = this._hass && this._hass.states && this._hass.states[src];
     const feed = this.shadowRoot && this.shadowRoot.getElementById("cam-feed");
     if (!st || !feed || typeof customElements === "undefined") return false;
     this._jhHlsStop();
-    const h = { key, entity, el: null, timer: null, check: null, playing: false, last: -1, since: 0 };
+    const h = { key, entity, el: null, timer: null, check: null, playing: false, last: -1, since: 0, onFail: opts && opts.onFail };
     this._jhHls = h;
     this._camMode = "hls";
     if (this._camWatchdog) { clearTimeout(this._camWatchdog); this._camWatchdog = null; }
@@ -13162,12 +12611,13 @@ ${this._renderExcludedEntities(d)}
     this._jhStripMode("HLS · STARTING");
     const fail = () => {
       if (this._jhHls !== h) return;
-      (this._jhHlsFailed || (this._jhHlsFailed = {}))[key] = true;
+      if (!h.onFail) (this._jhHlsFailed || (this._jhHlsFailed = {}))[key] = true;
       this._jhHlsStop();
+      if (h.onFail) { h.onFail(h); return; }   // jh-cam-sound-729: the caller's own rule, not the stills
       if (this._activeCam === entity && !this._jhCamAway()) { this._camMode = "stream"; this._camFallback(entity); }
     };
     h.fail = fail;
-    h.timer = setTimeout(fail, this._jhHlsWait());
+    h.timer = setTimeout(fail, (opts && opts.timeoutMs) || this._jhHlsWait());
     (async () => {
       try {
         if (!customElements.get("ha-camera-stream") && typeof window.loadCardHelpers === "function") {
@@ -13211,6 +12661,7 @@ ${this._renderExcludedEntities(d)}
         if (img) { img.style.display = "none"; img.removeAttribute("src"); }   // no MJPEG / still download next to the video
         if (feed) feed.querySelectorAll(".cam-none, .cam-dark").forEach((n) => n.remove());
         this._jhStripMode("HLS");
+        try { this._jhSoundApply(); } catch (e) {}   // jh-cam-sound-729
       }
       return;
     }
@@ -13490,6 +12941,202 @@ ${this._renderExcludedEntities(d)}
     bar.querySelectorAll("button").forEach((b) => { const on = b.dataset.pin === cur; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false"); });
   }
 
+  // jh-cam-sound-729: the sound of the selected camera's live picture. The choice is {camera: true/false} in this login's
+  // preferences; what is known of each camera's sound during this visit is one state: untried, playing, silent (its picture has
+  // none) or failed (the stream taken for it did not start). Only the live element of the shown camera is ever unmuted.
+  _jhSoundWant(cam) {
+    const all = this._jhPrefGet ? this._jhPrefGet("jarvis_cam_sound") : null;
+    return !!(cam && all && typeof all === "object" && all[cam] === true);
+  }
+  _jhSoundState(cam) { return (this._jhSnd && this._jhSnd[cam]) || "untried"; }
+  _jhSoundSet(cam, state) { (this._jhSnd || (this._jhSnd = {}))[cam] = state; }
+  _jhSoundDead(cam) { const s = this._jhSoundState(cam); return s === "silent" || s === "failed"; }
+  _jhSoundVideo(el) {   // the video inside Home Assistant's stream element; a player it keeps hidden comes last
+    const shown = [], hidden = [];
+    const walk = (node, off, d) => {
+      if (!node || d > 8) return;
+      const off2 = off || !!node.hidden || !!(node.classList && node.classList.contains("hidden"));
+      if (node.tagName === "VIDEO") { (off2 ? hidden : shown).push(node); return; }
+      if (node.shadowRoot) for (const c of node.shadowRoot.children) walk(c, off2, d + 1);
+      for (const c of (node.children || [])) walk(c, off2, d + 1);
+    };
+    walk(el, false, 0);
+    const video = shown[0] || hidden[0] || null;
+    for (const v of shown.concat(hidden)) if (v !== video) v.muted = true;
+    return video;
+  }
+  _jhSoundLive() {   // the playing live picture of the shown camera that could carry sound, else null
+    const cam = this._activeCam, r = this._jhRtc, h = this._jhHls;
+    if (!cam) return null;
+    if (this._camMode === "webrtc" && r && r.playing && r.video && String(r.key).split("|")[0] === cam) return { video: r.video };
+    if (this._camMode === "hls" && h && h.playing && h.el && h.entity === cam) return { video: this._jhSoundVideo(h.el), el: h.el };
+    return null;
+  }
+  _jhSoundHas(v) {   // best effort: false only when the playing picture is known to have no sound
+    const s = v.srcObject;
+    if (s && s.getAudioTracks) return s.getAudioTracks().length > 0;
+    if (v.audioTracks && typeof v.audioTracks.length === "number") return v.audioTracks.length > 0;
+    if (typeof v.mozHasAudio === "boolean") return v.mozHasAudio;
+    if (typeof v.webkitAudioDecodedByteCount !== "number" || v.webkitAudioDecodedByteCount > 0) { v._jhSoundHeard = true; return true; }
+    if (v._jhSoundHeard) return true;
+    const pic = v.webkitVideoDecodedByteCount || 0;   // silent only after 4 s of decoded picture without sound
+    if (pic > (v._jhSoundPic || 0)) {
+      const now = Date.now();
+      if (v._jhSoundAt) v._jhSoundRan = (v._jhSoundRan || 0) + Math.min(now - v._jhSoundAt, 1500);   // a stall does not count
+      v._jhSoundAt = now; v._jhSoundPic = pic;
+    }
+    return !(v._jhSoundRan >= 4000);
+  }
+  _jhSoundKnown(v) {   // false while it is still open whether this picture has sound
+    return !!((v.srcObject && v.srcObject.getAudioTracks) || (v.audioTracks && typeof v.audioTracks.length === "number")
+      || typeof v.mozHasAudio === "boolean" || typeof v.webkitAudioDecodedByteCount !== "number"
+      || v.webkitAudioDecodedByteCount > 0 || v._jhSoundHeard || v._jhSoundRan >= 4000);
+  }
+  _jhSoundApply() {
+    const cam = this._activeCam, live = this._jhSoundLive(), want = this._jhSoundWant(cam);
+    for (const other of [this._jhRtc && this._jhRtc.video, this._jhHls && this._jhHls.el]) {
+      if (!other || (live && (other === live.video || other === live.el))) continue;
+      other.muted = true;
+      if (other.tagName !== "VIDEO") { const v = this._jhSoundVideo(other); if (v) v.muted = true; }
+    }
+    const v = live && live.video;
+    if (v) {
+      const refuse = () => {   // the browser allows no sound before a first tap: the picture goes on, muted
+        v._jhSoundBlocked = true; v.muted = true; if (live.el) live.el.muted = true;
+        try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+      };
+      if (want && !v.muted && v.paused) refuse();
+      const ua = navigator.userActivation;
+      const on = want && !(v._jhSoundBlocked && !(ua && ua.hasBeenActive));
+      const was = !v.paused;
+      if (live.el && live.el.muted !== !on) live.el.muted = !on;
+      if (v.muted !== !on) v.muted = !on;
+      if (on && was && v.paused) refuse(); else if (on) v._jhSoundBlocked = false;
+    }
+    if (v && want && !v.muted) {
+      if (this._jhSoundHas(v)) this._jhSoundSet(cam, "playing");
+      else if (!this._jhSoundDead(cam)) { this._jhSoundMark(cam, "silent", this._jhSoundTaken()); this._jhSoundSoon(); return; }
+    }
+    this._jhSoundSwitch(live);
+    this._jhSoundPaint(live);
+    this._jhSoundTicking(live);
+  }
+  _jhSoundRoute(cam) {   // has this camera a live stream that could carry sound? undefined: not asked yet
+    const src = this._camSource(cam), caps = (this._camCaps || {})[src], key = cam + "|" + src;
+    if (!caps) return undefined;
+    const types = caps.frontend_stream_types || [];
+    return (types.includes("web_rtc") && !(this._jhRtcFailed || {})[key]) || (types.includes("hls") && !(this._jhHlsFailed || {})[key]);
+  }
+  async _jhSoundAsk(src) {
+    const cache = this._camCaps || (this._camCaps = {});
+    if (src in cache) return;
+    cache[src] = null;
+    let caps = {};
+    try { caps = (await this._hass.callWS({ type: "camera/capabilities", entity_id: src })) || {}; } catch (e) {}
+    cache[src] = caps;
+    this._jhSoundApply();
+  }
+  _jhSoundSwitch(live) {   // sound is wanted and the picture shown cannot carry it: the camera's live stream takes its place
+    const cam = this._activeCam;
+    if (!cam || live || !this._jhSoundWant(cam) || this._jhSoundDead(cam) || !this._jhCamOn()) return;
+    if (this._camMode === "hls" || this._camMode === "webrtc" || this._camMode === "off") return;
+    if (this._currentTab !== "dashboard" || this.isConnected === false || document.hidden) return;
+    const src = this._camSource(cam), key = cam + "|" + src, caps = (this._camCaps || {})[src];
+    if (caps === undefined) { this._jhSoundAsk(src); return; }
+    if (!caps) return;
+    if ((caps.frontend_stream_types || []).includes("web_rtc") && !(this._jhRtcFailed || {})[key]) {
+      if (!this._jhRtc || this._jhRtc.key !== key) {
+        this._jhRtcTry(cam, src, this.shadowRoot.querySelector("#cam-feed > img"));
+        if (this._jhRtc && this._jhRtc.key === key && this._jhCamPin() !== "auto") this._jhRtc.forSound = true;   // on AUTO it is the usual picture
+      }
+      return;
+    }
+    this._jhHlsTry(cam, {
+      timeoutMs: 30000,   // a high-resolution stream can need longer to start
+      onFail: (h) => {   // one that played is tried again at once; one that never did is not
+        if (h.playing) this._jhSoundBack(h); else this._jhSoundMark(cam, "failed", h);
+      },
+    });
+  }
+  _jhSoundHolds(entity, src) {   // a new stream token or a redraw does not restart the picture that plays the sound
+    const r = this._jhRtc;
+    if (r && r.forSound) {
+      if (r.key === entity + "|" + src && this._jhSoundWant(entity) && r.video && r.video.isConnected) return true;
+      this._jhRtcStop();   // another camera or a new feed: it goes, and the sound is taken again if still wanted
+    }
+    const h = this._jhHls;
+    return !!(h && h.onFail && h.key === entity + "|" + src && this._jhSoundWant(entity) && (!h.el || h.el.isConnected));
+  }
+  _jhSoundTaken() {   // the live picture taken for sound: a WebRTC session or an HLS picture
+    const r = this._jhRtc, h = this._jhHls;
+    return r && r.forSound ? r : h && h.onFail ? h : null;
+  }
+  _jhSoundBack(h) {   // the picture taken for sound returns to the usual chain; any other picture is left as it is
+    if (!h) return;
+    if (this._jhRtc === h) this._jhRtcStop();
+    else if (this._jhHls === h) this._jhHlsStop();
+    this._camMode = "stream";
+    this._lastCamKey = "";
+    this._renderCameraFeed();
+  }
+  _jhSoundMark(cam, state, h) {   // no sound from this camera (kept for this visit): said; h: the picture taken for it
+    this._jhSoundSet(cam, state);
+    if (cam === this._activeCam) this._jhSoundTip();
+    this._jhSoundBack(h);
+  }
+  _jhSoundTip() {   // a short line next to the button: why nothing is heard
+    const t = this.shadowRoot && this.shadowRoot.getElementById("cam-snd-tip");
+    if (!t) return;
+    t.textContent = "No sound in this picture";
+    t.hidden = false;
+    clearTimeout(this._jhSoundTipT);
+    this._jhSoundTipT = setTimeout(() => { t.hidden = true; t.textContent = ""; }, 2000);
+  }
+  _jhSoundPaint(live) {
+    const btn = this.shadowRoot && this.shadowRoot.getElementById("cam-snd");
+    if (!btn) return;
+    if (!btn.onclick) btn.onclick = () => this._jhSoundToggle();
+    const cam = this._activeCam, want = this._jhSoundWant(cam), v = live && live.video;
+    const silent = v ? !this._jhSoundHas(v) : !!cam && (this._jhSoundDead(cam) || this._jhSoundRoute(cam) === false);
+    const none = !cam || !this._jhCamOn() || silent;
+    const on = !none && want && !(v && v.muted);
+    btn.classList.toggle("on", on);
+    btn.classList.toggle("none", none);
+    const pressed = (none ? want : on) ? "true" : "false";
+    if (btn.getAttribute("aria-pressed") !== pressed) btn.setAttribute("aria-pressed", pressed);
+    const tip = none ? "No sound in this picture" : "Sound of this camera on/off";
+    if (btn.title !== tip) { btn.title = tip; btn.setAttribute("aria-label", tip); }
+  }
+  _jhSoundToggle() {
+    const cam = this._activeCam;
+    if (!cam) return;
+    const live = this._jhSoundLive(), v = live && live.video;
+    const dead = this._jhSoundDead(cam);   // found without sound: a wish still on goes off; the tap after that tries again
+    if (dead) this._jhSoundSet(cam, "untried");
+    const next = !this._jhSoundWant(cam) || !!(!dead && v && v._jhSoundBlocked);   // a refused start: this tap turns the sound on
+    if (v) v._jhSoundBlocked = false;
+    const all = this._jhPrefGet ? this._jhPrefGet("jarvis_cam_sound") : null;
+    (this._jhSoundTouched || (this._jhSoundTouched = new Set())).add(cam);
+    this._jhPrefSet("jarvis_cam_sound", Object.assign({}, all && typeof all === "object" ? all : {}, { [cam]: next }));
+    if (v) {   // inside the tap itself, so the browser allows the sound
+      if (live.el) live.el.muted = !next;
+      v.muted = !next;
+      if (v.paused) { try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
+    }
+    if (!next) this._jhSoundBack(this._jhSoundTaken());
+    this._jhSoundApply();
+    const b = this.shadowRoot && this.shadowRoot.getElementById("cam-snd");
+    if (b && b.classList.contains("none")) this._jhSoundTip();
+  }
+  _jhSoundSoon() { Promise.resolve().then(() => this._jhSoundApply()); }   // after this redraw
+  _jhSoundTicking(live) {   // once a second, only while sound is wanted or it is still open whether the live picture has any
+    const v = live && live.video;
+    const need = this.isConnected !== false && this._currentTab === "dashboard" && !document.hidden
+      && (this._jhSoundWant(this._activeCam) || (!!live && !(v && this._jhSoundKnown(v))));
+    if (need && !this._jhSoundTick) this._jhSoundTick = setInterval(() => this._jhSoundApply(), 1000);
+    else if (!need && this._jhSoundTick) { clearInterval(this._jhSoundTick); this._jhSoundTick = null; }
+  }
+
   _renderCameraFeed() {
     const feed = this.shadowRoot?.getElementById("cam-feed");
     if (!feed) return;
@@ -13503,6 +13150,7 @@ ${this._renderExcludedEntities(d)}
     const tagEl = this.shadowRoot.getElementById("cam-tag");
     const stripEl = this.shadowRoot.getElementById("cam-strip");
     try { this._jhCamPinBar(stripEl); } catch (e) { /* the buttons are optional */ }   // jh-cam-pin-497
+    try { this._jhSoundSoon(); } catch (e) { /* the button is optional */ }   // jh-cam-sound-729
     if (!this._jhCamOn()) {   // jh-cam-onoff-499: switched off - nothing is asked from the cameras
       if (this._camMode !== "off") this._jhCamSuspend();
       feed.querySelector("img")?.removeAttribute("src");
@@ -13544,6 +13192,7 @@ ${this._renderExcludedEntities(d)}
     const src = this._camSource(entity);
     const tok = this._camToken(src);
     const key = entity + "|" + src + "|" + (tok || "");
+    if (key !== this._lastCamKey && this._jhSoundHolds(entity, src)) this._lastCamKey = key;   // jh-cam-sound-729
     if (key !== this._lastCamKey) {
       this._lastCamKey = key;
       this._camMode = "stream";
@@ -13603,7 +13252,7 @@ ${this._renderExcludedEntities(d)}
       const srcLbl = src !== entity
         ? `${this._esc(this._camName(entity))} → <b title="${this._esc(src)}">${this._esc(this._camName(src))}</b>`   // jh-ha-names
         : `<b>${this._esc(this._camName(entity))}</b>`;
-      stripEl.innerHTML = `<span>SRC ${srcLbl}</span><span>${this._camMode === "webrtc" ? "WEBRTC" : this._camMode === "still" ? this._jhStillLabel(src) : "MJPEG"}</span><span>TARGET <b>${this._esc(tgt)}</b></span>`;   // jh-r36-feed-lowlag: stills say so
+      stripEl.innerHTML = `<span>SRC ${srcLbl}</span><span>${this._camMode === "webrtc" ? "WEBRTC" : this._camMode === "hls" ? "HLS" : this._camMode === "still" ? this._jhStillLabel(src) : "MJPEG"}</span><span>TARGET <b>${this._esc(tgt)}</b></span>`;   // jh-r36-feed-lowlag: stills say so
     }
   }
 
@@ -15682,7 +15331,7 @@ ${this._renderExcludedEntities(d)}
     try { if (r.unsub) r.unsub(); } catch (e) {}
     try { if (r.pc) r.pc.close(); } catch (e) {}
     try { if (r.mo) r.mo.disconnect(); } catch (e) {}
-    try { if (r.video) r.video.remove(); } catch (e) {}
+    try { if (r.video) { r.video.muted = true; r.video.remove(); } } catch (e) {}   // jh-cam-sound-729: silent at once
     const img = this.shadowRoot && this.shadowRoot.querySelector("#cam-feed > img");
     if (img) img.style.display = "";
     const was = this._camMode === "webrtc";
@@ -15720,6 +15369,7 @@ ${this._renderExcludedEntities(d)}
     const strip = this.shadowRoot && this.shadowRoot.getElementById("cam-strip");
     const tag = strip && strip.children[1];
     if (tag) tag.textContent = "WEBRTC";
+    try { this._jhSoundApply(); } catch (e) {}   // jh-cam-sound-729
   }
 
   async _jhRtcTry(entity, src, img) {
@@ -15761,13 +15411,18 @@ ${this._renderExcludedEntities(d)}
       try { cfg = (await this._hass.callWS({ type: "camera/webrtc/get_client_config", entity_id: src })) || {}; } catch (e) { cfg = {}; }
       if (this._jhRtc !== r) return;
       r.pc = new RTCPeerConnection(cfg.configuration || {});
+      r.pc.addTransceiver("audio", { direction: "recvonly" });   // jh-cam-sound-729: before video, as Home Assistant's own player
       r.pc.addTransceiver("video", { direction: "recvonly" });
       r.video = document.createElement("video");
       r.video.className = "jh-rtc";
       r.video.autoplay = true; r.video.muted = true; r.video.playsInline = true;
       r.video.setAttribute("playsinline", "");
       r.video.style.display = "none";
-      r.pc.ontrack = (ev) => { r.video.srcObject = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]); };
+      r.pc.ontrack = (ev) => {   // jh-cam-sound-729: a sound track joins the picture, it never replaces it
+        const s = ev.streams && ev.streams[0], cur = r.video.srcObject;
+        if (!cur) r.video.srcObject = s || new MediaStream([ev.track]);
+        else if (cur !== s) cur.addTrack(ev.track);
+      };
       r.video.addEventListener("playing", () => {
         if (this._jhRtc !== r) return;
         r.playing = true;
@@ -16322,6 +15977,7 @@ ${this._renderExcludedEntities(d)}
     this._activeCam = entity;
     this._manualCam = entity;
     this._camFocus = null;
+    delete (this._jhSnd || {})[entity];   // jh-cam-sound-729: picked again: a fresh try
     // Remember the explicit pick so it survives tab navigation / panel
     // re-creation (#231). Per-browser preference; safe to fail.
     this._jhPrefSet("jarvis_active_cam", entity);   // jh-user-prefs: follows the login
@@ -16675,7 +16331,7 @@ ${this._renderExcludedEntities(d)}
   .jh-haicon { width: 40px; height: 40px; padding: 8px; border: 0; border-radius: 50%; background: transparent; color: inherit; opacity: 0.8; cursor: pointer; }
   .jh-haicon:hover, .jh-haicon:focus-visible { opacity: 1; background: rgba(127, 219, 255, 0.12); outline: none; }
   .jh-haicon svg { width: 24px; height: 24px; fill: currentColor; display: block; }
-  @media (min-width: 1101px) and (max-width: 1340px) { .tab-bar > .tab { padding-left: 13px; padding-right: 13px; } }   /* jh-maint-549: the longer name still fits one row */
+  @media (min-width: 1101px) and (max-width: 1340px) { .tab-bar > .tab { padding-left: 9px; padding-right: 9px; } }   /* jh-maint-549: the longer name still fits one row */
   /* jh-outside-543: the outside access switch, green when on */
   .brand > .jh-oa { margin-left: 4px; flex: 0 0 auto; font: inherit; letter-spacing: normal; }
   .jh-oa .ld-label { font-size: 11px; letter-spacing: 0.14em; }
@@ -19255,11 +18911,6 @@ ${this._renderExcludedEntities(d)}
     .brand { min-width: 0; justify-content: flex-end; gap: 10px; letter-spacing: 0.18em; white-space: nowrap; }
     .brand > span { display: none; }   /* version and status badge: the lockdown switch still shows the state */
     .brand > .jh-oa { flex: 0 1 auto; }   /* jh-outside-543 */
-    .chat-compose { flex-wrap: wrap; }
-    .chat-compose .chat-input { flex: 1 1 100%; }   /* full-width box, buttons on a second row */
-    .chat-compose .chat-input::placeholder { font-size: 11px; }
-    .chat-voice { flex: 1 1 auto; }
-    .chat-compose .chat-send { flex: 0 0 auto; margin-left: auto; }
     .faces-card { min-width: 0; }
     .faces-card-snap { justify-content: center; max-width: 100%; }
     .faces-card-snap .faces-snap-cam { max-width: 100%; min-width: 0; }
@@ -19376,69 +19027,19 @@ ${this._renderExcludedEntities(d)}
     background: rgba(255, 77, 109, 0.1);
   }
 
-  /* ── Chat tab (issue #322) ──────────────────────────────────────────── */
-  .chat-tab { padding: 4px 0 16px; }
-  .chat-panel { display: flex; flex-direction: column; }
-  .chat-log {
-    flex: 1 1 0;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 12px 4px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .chat-empty {
-    color: var(--text-dim); font-size: 13px; font-style: italic;
-    text-align: center; padding: 32px 16px; line-height: 1.6;
-  }
-  .chat-msg {
-    display: flex; flex-direction: column; gap: 3px;
-    max-width: 82%; padding: 8px 12px; border-radius: var(--radius);
-    font-size: 13px; line-height: 1.5; word-wrap: break-word;
-    white-space: pre-wrap;
-  }
-  .chat-msg { position: relative; padding-right: 26px !important; }
-  .chat-del { position: absolute; top: 0; right: 0; width: 26px; height: 28px; background: none; border: 0; color: #ff4d4d;
-    cursor: pointer; font-size: 13px; line-height: 1; padding: 0; }   /* the whole corner is the target, the cross stays where it was */
-  .chat-del:hover { color: #ff1f1f; }
-  .chat-retry { margin-left: 8px; padding: 1px 8px; font: inherit; font-size: 11px; letter-spacing: .08em; cursor: pointer;
-    color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 4px; }   /* jh-chat-timeout-259 */
-  .chat-retry[disabled] { opacity: .45; cursor: default; }
-  .chat-clean { margin-left: 12px; background: none; border: 1px solid var(--line-hot); color: var(--cyan);
-    font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em; padding: 2px 8px;
-    border-radius: var(--radius); cursor: pointer; }
-  .chat-clean:hover { background: var(--cyan-faint); }
-  .chat-ask { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: 12px; color: #ff4d4d;
-    font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em; }
-  .chat-ask .chat-clean { margin-left: 0; }
-  .chat-ask .chat-yes { color: #ff4d4d; border-color: #ff4d4d; }
-  .chat-ask[hidden], .chat-clean[hidden] { display: none; }
-  .chat-think { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.06em; }
-  .chat-spark { width: 16px; height: 16px; color: var(--cyan); animation: chatSpark 1.6s ease-in-out infinite; transform-origin: center; }
-  .chat-think-t { background: linear-gradient(90deg, var(--text-dim) 25%, var(--cyan) 50%, var(--text-dim) 75%);
-    background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: chatShimmer 1.8s linear infinite; }
-  .chat-think-s { color: var(--text-dim); font-size: 11px; opacity: 0.8; }
-  @keyframes chatSpark { 0%, 100% { transform: scale(0.8) rotate(0deg); opacity: 0.55; } 50% { transform: scale(1.1) rotate(90deg); opacity: 1; } }
-  @keyframes chatShimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
-  @media (prefers-reduced-motion: reduce) {   /* jh-r21-motion (step 163, review round 21 #7): still, readable text */
-    .chat-spark, .chat-think-t { animation: none; }
-    .chat-think-t { color: var(--text-dim); background: none; -webkit-background-clip: border-box; background-clip: border-box; }
-  }
-  .chat-clean.on, .chat-mic.on { background: var(--cyan-faint); }
-  .chat-mic { background: none; border: 1px solid var(--line-hot); color: var(--cyan); font-family: var(--font-mono);
-    font-size: 11px; letter-spacing: 0.08em; padding: 0 14px; border-radius: var(--radius); cursor: pointer; }
-  .chat-mic.on { color: #ff4d4d; border-color: #ff4d4d; }
-  .chat-mic { touch-action: none; user-select: none; -webkit-user-select: none; }
-  .chat-voice { display: flex; flex-direction: column; gap: 4px; }
-  .chat-voice button { flex: 1 1 0; min-height: 26px; }
-  .chat-tts { background: none; border: 1px solid var(--line-hot); color: var(--text-dim); font-family: var(--font-mono);
-    font-size: 10px; letter-spacing: 0.08em; padding: 0 10px; border-radius: var(--radius); cursor: pointer; white-space: nowrap; }
-  .chat-tts.on { color: var(--cyan); background: var(--cyan-faint); }
-  .chat-wake { background: none; border: 1px solid var(--line-hot); color: var(--text-dim); border-radius: var(--radius); cursor: pointer; }
-  .chat-wake.on { color: var(--cyan); background: var(--cyan-faint); border-color: var(--cyan); }
-  .chat-wake.hot { color: #ff4d4d; border-color: #ff4d4d; }
-  .chat-wake.on.rest { border-style: dashed; opacity: 0.55; }
+  /* jh-cam-sound-729 */
+  .panel .head > .jh-cam-title { display: inline-flex; align-items: center; gap: 8px; overflow: visible; }
+  .jh-cam-snd { flex: 0 0 auto; width: 32px; height: 32px; margin: -9px 0; padding: 0; border-radius: 50%; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 1px solid var(--line);
+    color: inherit; transition: none; }
+  .jh-cam-snd.on { border-color: currentColor; }
+  .jh-cam-snd svg { width: 20px; height: 20px; display: block; }
+  .jh-cam-snd.on .jh-snd-strike { display: none; }
+  .jh-cam-snd.none svg { opacity: 0.4; }
+  .panel .head > .jh-cam-title { flex-wrap: wrap; }
+  .jh-cam-tip { font-size: 10px; letter-spacing: normal; text-transform: none; }
+  .jh-cam-tip[hidden] { display: none; }
+  @media (pointer: coarse) and (max-width: 940px) { .jh-cam-snd { width: 44px; height: 44px; margin: -15px 0; } }
   /* jh-cam-pin-497 */
   .jh-cam-pin { display: flex; gap: 6px; justify-content: center; padding: 6px 0 2px; position: relative; flex-wrap: wrap; }
   .jh-cam-pin .jh-cam-onoff { position: absolute; right: 0; }
@@ -19512,93 +19113,6 @@ ${this._renderExcludedEntities(d)}
   .jh-sys-spark { display: block; width: 100%; height: 24px; margin-top: 4px; }
   .jh-sys-spark polyline { fill: none; stroke: var(--cyan-dim); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
   .jh-sys-detail { font-family: var(--font-mono); font-size: 10px; color: var(--text-dim); margin-top: 4px; min-height: 12px; overflow-wrap: anywhere; }
-  .chat-tray { display: flex; gap: 8px; padding: 8px 0 2px; overflow-x: auto; }
-  .chat-tray[hidden] { display: none; }
-  .chat-traypic { position: relative; flex: 0 0 auto; }
-  .chat-traypic img { width: 72px; height: 72px; object-fit: cover; border-radius: var(--radius); display: block; }
-  .chat-traypic button { position: absolute; top: 0; right: 0; width: 28px; height: 28px; border: none; border-radius: 50%; cursor: pointer;
-    background: rgba(0, 0, 0, .75); color: #fff; font-size: 18px; line-height: 1; }
-  .chat-sent { display: block; max-width: min(260px, 100%); max-height: 260px; border-radius: var(--radius); margin: 4px 0; }
-  .chat-panel { position: relative; }
-  .chat-panel.chat-drop::after { content: "Drop pictures here"; position: absolute; inset: 8px; z-index: 5; display: flex; align-items: center;
-    justify-content: center; border: 3px dashed var(--cyan); border-radius: var(--radius); background: rgba(0, 0, 0, .6); color: var(--text);
-    font-size: 20px; pointer-events: none; }
-  /* chat-compose-even */
-  .chat-compose { align-items: stretch !important; }
-  /* chat-compose-oneline */
-  .chat-compose .chat-input { height: 40px; min-height: 40px; box-sizing: border-box; }
-  .chat-compose .chat-send { height: 40px; align-self: stretch; }
-  .chat-voice { flex: none; flex-direction: row !important; width: auto; height: 40px; gap: 8px !important; align-self: stretch; }
-  .chat-voice button { flex: none; width: 40px; height: 40px; min-height: 0; padding: 0; display: flex;
-    align-items: center; justify-content: center; }
-  .chat-who {
-    font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.08em;
-    opacity: 0.7;
-  }
-  .chat-user {
-    align-self: flex-end;
-    background: var(--cyan-faint);
-    border: 1px solid var(--line-hot);
-    color: var(--text);
-  }
-  .chat-user .chat-who { color: var(--cyan-dim); text-align: right; }
-  .chat-jarvis {
-    align-self: flex-start;
-    background: var(--bg-elev);
-    border: 1px solid var(--line);
-    color: var(--text);
-  }
-  .chat-jarvis .chat-who { color: var(--cyan); }
-  .chat-error {
-    align-self: flex-start;
-    background: rgba(255, 77, 109, 0.08);
-    border: 1px solid var(--red);
-    color: var(--red);
-  }
-  .chat-error .chat-who { color: var(--red); }
-  .chat-typing .chat-text { letter-spacing: 2px; opacity: 0.6; }
-  .chat-compose {
-    display: flex; gap: 8px; align-items: flex-end;
-    padding-top: 10px; border-top: 1px solid var(--line);
-  }
-  .chat-input {
-    flex: 1 1 auto;
-    background: rgba(0, 0, 0, 0.4);
-    border: 1px solid var(--line-hot);
-    color: var(--text);
-    border-radius: var(--radius);
-    padding: 10px 12px;
-    font-family: var(--font-body); font-size: 13px; line-height: 1.4;
-    resize: none; max-height: 140px; min-height: 40px;
-    outline: none;
-  }
-  .chat-input::placeholder { color: var(--text-faint); }
-  .chat-input:focus { border-color: var(--cyan); }
-  .chat-input:disabled { opacity: 0.5; }
-  .chat-send {
-    flex: 0 0 auto;
-    background: var(--cyan-faint);
-    border: 1px solid var(--line-hot);
-    color: var(--cyan);
-    border-radius: var(--radius);
-    padding: 0 18px; height: 40px;
-    font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.08em;
-    cursor: pointer; transition: all 0.18s;
-  }
-  .chat-send:hover:not(:disabled) {
-    background: var(--cyan); color: var(--bg); border-color: var(--cyan);
-  }
-  .chat-send:disabled { opacity: 0.5; cursor: default; }
-  .chat-hint {
-    margin-top: 8px; font-size: 10px; color: var(--text-dim);
-    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-  }
-  .chat-clear {
-    background: transparent; border: none; color: var(--text-dim);
-    text-decoration: underline; cursor: pointer; font-size: 10px;
-    font-family: inherit; padding: 0;
-  }
-  .chat-clear:hover { color: var(--red); }
 
   /* ═══════════════════════════════════════════════════════════════════════
    * SETTINGS HUD VISUAL UPGRADE — uniform card chassis, pill toggles, aligned

@@ -53,6 +53,7 @@ class AssistLog:
         self.turns = deque((t for t in self.turns if t.get("id") not in want), maxlen=KEEP)
         self.open = {k: v for k, v in self.open.items() if v.get("id") not in want}
         await self.async_flush()
+        self._tell()   # a deleted turn leaves an open VIRTUAL AI log at once
         return before - len(self.turns)
 
     async def async_flush(self) -> None:
@@ -66,6 +67,14 @@ class AssistLog:
             self.store.async_delay_save(self._data, SAVE_DELAY)
         except Exception:  # noqa: BLE001
             _LOGGER.debug("Assist log: not saved")
+        self._tell()
+
+    def _tell(self) -> None:
+        try:
+            from .database import jh_tell
+            jh_tell()   # step 723: an open VIRTUAL AI tab reads again
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("Assist log: change not passed on")
 
     def _drop(self, turn) -> None:
         self.turns = deque((t for t in self.turns if t is not turn), maxlen=KEEP)

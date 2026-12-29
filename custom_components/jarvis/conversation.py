@@ -397,6 +397,27 @@ def _jh_key_owner(hass, cid: str):
     return None
 
 
+import weakref as _jh_weakref
+_JH_AGENTS723 = _jh_weakref.WeakSet()
+_JH_CHANNELS723: dict = {}   # history key -> the channels a login used it on (ch:panel, ch:chat:..., ch:voice:...)
+
+
+def jh_forget_login(uid: str) -> None:
+    """jh-virtualai-723: CLEAN on the VIRTUAL AI tab. The running conversations of this login's panel thread (ch:panel, the one CLEAN
+    deletes) are dropped from memory, with their open questions; the next question reads back what is still stored, and nothing of what
+    was deleted. The household Chat, voice and everybody else's conversations are not touched."""
+    if not uid:
+        return
+    from .local_engine import jh_forget_pending
+    for agent in list(_JH_AGENTS723):
+        for cid in [c for c in set(agent._histories) | set(agent._threaded) if _jh_key_owner(agent.hass, c) == uid
+                    and "ch:panel" in _JH_CHANNELS723.get(c, ("ch:panel",))]:
+            _JH_CHANNELS723.pop(cid, None)
+            agent._histories.pop(cid, None)
+            agent._threaded.discard(cid)
+            jh_forget_pending(cid)
+
+
 def _jh_history_key(hass, cid: str, uid: str, limited: bool) -> str:
     """The key this turn may use. A limited login asking for a key of someone else gets its own private key instead."""
     owner = _jh_key_owner(hass, cid)
@@ -755,6 +776,7 @@ class JarvisAgent(conversation.ConversationEntity):
             sw_version="4.0.0",
         )
         self._histories: dict[str, list[dict]] = {}
+        _JH_AGENTS723.add(self)   # jh-virtualai-723
         self._threaded: set = set()   # conversations already seeded from history
         self._fallback_idx = 0
 
@@ -1001,7 +1023,7 @@ class JarvisAgent(conversation.ConversationEntity):
                 pass
         return base.replace("{honorific}", self._honorific())
 
-    def _live_context(self) -> str:
+    def _live_context(self, text: str = "") -> str:
         """Per-turn dynamic context — time, presence, recent recognitions,
         weather, and the home-state snapshot.
 
@@ -1078,7 +1100,13 @@ class JarvisAgent(conversation.ConversationEntity):
         # v5.6.0: Full home state awareness (HGA-inspired)
         try:
             from .home_state import get_home_summary
-            home_summary = get_home_summary(self.hass)
+            try:   # jh-home-gate-725: the snapshot only for a question about the home; on any doubt it goes along
+                from .home_state import jh_about_home
+                _jh_home = jh_about_home(self.hass, text)
+            except Exception as exc:
+                _LOGGER.debug("JARVIS: home question check: %s", exc)
+                _jh_home = True
+            home_summary = get_home_summary(self.hass) if _jh_home else ""
             if home_summary:
                 ctx_parts.append(f"\n## Home state snapshot\n{home_summary}")
         except Exception as exc:
@@ -1362,6 +1390,13 @@ class JarvisAgent(conversation.ConversationEntity):
         user_input: conversation.ConversationInput,
         chat_log=None,
     ) -> conversation.ConversationResult:
+        # jh-vai-late-723: CLEAN pressed while this turn was being answered: nothing of it is written to the deleted thread
+        _jh_c723 = (self.hass.data.get("jarvis_virtual_ai_cleaned") or {}).copy()
+
+        def _jh_gone723() -> bool:
+            return (bool(_jh_uid) and _jh_dev == "ch:panel"
+                    and (self.hass.data.get("jarvis_virtual_ai_cleaned") or {}).get(_jh_uid) != _jh_c723.get(_jh_uid))
+
         shared = self.hass.data.get(DOMAIN, {}).get(self.entry.entry_id, {})
         if shared.get("client") is not None:
             self._client = shared["client"]
@@ -1520,7 +1555,7 @@ class JarvisAgent(conversation.ConversationEntity):
         # KV-cache-stable across turns.
         self._jh_hon_now = honorific   # Jarvis Home patch (2026-11-14): jh-person-address, the live context too
         try:
-            live_context = self._live_context()
+            live_context = self._live_context(user_input.text or "")   # jh-home-gate-725
         finally:
             self._jh_hon_now = None
         turn_extra: list[str] = []
@@ -1546,6 +1581,8 @@ class JarvisAgent(conversation.ConversationEntity):
             _jh_ch = ""
         _jh_ch = "ch:" + (_jh_ch or (("voice:" + str(user_input.device_id)) if getattr(user_input, "device_id", None) else "panel"))
         _jh_dev = _jh_ch if _jh_uid else (getattr(user_input, "device_id", None) or cid)
+        if _jh_uid:
+            _JH_CHANNELS723.setdefault(cid, set()).add(_jh_dev)   # for CLEAN (jh_forget_login)
         await self._maybe_seed_history(cid, history, _jh_uid, _jh_dev)
 
         # Jarvis Home patch (2026-11-09): a lone filler word that answers no question of JARVIS is not a command
@@ -1584,8 +1621,9 @@ class JarvisAgent(conversation.ConversationEntity):
                 pass
             history.append({"role": "user", "content": user_input.text})
             history.append({"role": "assistant", "content": _jh_vq})
-            save_message("user", user_input.text, device_id=_jh_dev, user_id=_jh_uid)
-            save_message("assistant", _jh_vq, device_id=_jh_dev, user_id=_jh_uid)
+            if not _jh_gone723():
+                save_message("user", user_input.text, device_id=_jh_dev, user_id=_jh_uid)
+                save_message("assistant", _jh_vq, device_id=_jh_dev, user_id=_jh_uid)
             try:
                 from .websocket import jarvis_log as _jh_jl
                 _jh_jl("LOCAL", f"handled: {_jh_vq[:150]}")
@@ -1596,7 +1634,8 @@ class JarvisAgent(conversation.ConversationEntity):
             return conversation.ConversationResult(response=_jh_ir, conversation_id=user_input.conversation_id or cid)
 
         history.append({"role": "user", "content": user_input.text})
-        save_message("user", user_input.text, device_id=_jh_dev, user_id=_jh_uid)
+        if not _jh_gone723():
+            save_message("user", user_input.text, device_id=_jh_dev, user_id=_jh_uid)
         _jh_t0 = __import__("time").time()   # jh-answer-watch: when the question came in
 
         # jh-r25-epoch (step 167, review round 25 #6): the house group's long-term memory belongs to its membership, like its
@@ -1608,7 +1647,7 @@ class JarvisAgent(conversation.ConversationEntity):
         try:
             from .memory import store_memory, get_conversation_context
             await self.hass.async_add_executor_job(
-                lambda: store_memory(user_input.text, role="user", user_id=_jh_mem_uid,
+                lambda: _jh_gone723() or store_memory(user_input.text, role="user", user_id=_jh_mem_uid,
                     device_id=user_input.device_id or "", conversation_id=cid)
             )
             # Retrieve relevant past context and carry it in the per-turn tail
@@ -2129,7 +2168,7 @@ class JarvisAgent(conversation.ConversationEntity):
                 pass
             try:
                 await self.hass.async_add_executor_job(
-                    save_message, "assistant", response_text, _jh_dev, _jh_uid,
+                    lambda: _jh_gone723() or save_message("assistant", response_text, _jh_dev, _jh_uid),
                 )
             except Exception:
                 pass
@@ -2138,7 +2177,7 @@ class JarvisAgent(conversation.ConversationEntity):
             # Store assistant response in long-term memory
             try:
                 await self.hass.async_add_executor_job(
-                    lambda: store_memory(response_text, role="assistant", user_id=_jh_mem_uid,
+                    lambda: _jh_gone723() or store_memory(response_text, role="assistant", user_id=_jh_mem_uid,
                         device_id=user_input.device_id or "", conversation_id=cid)
                 )
             except Exception:

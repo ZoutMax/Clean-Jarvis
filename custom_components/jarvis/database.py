@@ -134,6 +134,19 @@ def health() -> dict:
 
 # ── Conversation history ──────────────────────────────────────────────────────
 
+# jh-vai-signal-723: who shows the conversations is told of each change. virtual_ai.register sets jh_changed; it gets the login
+# whose turn it was (None: anybody's) and may be called from any thread
+jh_changed = None
+
+
+def jh_tell(user_id: Optional[str] = None) -> None:
+    try:
+        if jh_changed is not None:
+            jh_changed(user_id or None)
+    except Exception as exc:  # noqa: BLE001 - a write never fails because of this
+        _LOGGER.debug("JARVIS: a change of the conversations was not passed on: %s", type(exc).__name__)
+
+
 def save_message(role: str, content: str, device_id: str = "unknown", user_id: str = "") -> None:
     """Persist a single conversation turn."""
     try:
@@ -142,6 +155,7 @@ def save_message(role: str, content: str, device_id: str = "unknown", user_id: s
                 "INSERT INTO conversations (timestamp, device_id, role, content, user_id) VALUES (?,?,?,?,?)",
                 (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), device_id, role, content, user_id or ""),
             )
+        jh_tell(user_id)   # jh-vai-signal-723
     except Exception as exc:
         _LOGGER.warning("JARVIS DB write error: %s", exc)
 

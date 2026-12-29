@@ -200,13 +200,17 @@ def created(hass: HomeAssistant) -> dict:
 
 
 def asset_hashes() -> dict:
-    """Content hash per card file, for the resource address (?v=...), so a browser loads a new version after an update."""
+    """Content hash per card file, for the resource address (?v=...), so a browser loads a new version after an update. A file in a
+    subfolder is listed as "folder/file" (step 723: virtual-ai/, the VIRTUAL AI tab; no other subfolder is listed)."""
     return dict(_ASSET_HASH)
 
 
 def _hash_assets() -> dict:
     out = {}
-    for name in ASSETS:
+    below = []   # only the VIRTUAL AI page asks for files in a subfolder by hash: the rest (login media, brand) is not read
+    for folder, _dirs, files in os.walk(os.path.join(ASSET_DIR, "virtual-ai")):
+        below += [os.path.relpath(os.path.join(folder, f), ASSET_DIR).replace(os.sep, "/") for f in files]
+    for name in (*ASSETS, *sorted(below)):
         try:
             with open(os.path.join(ASSET_DIR, name), "rb") as f:
                 data = f.read()

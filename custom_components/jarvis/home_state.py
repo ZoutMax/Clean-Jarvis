@@ -10,8 +10,11 @@ without listing every entity individually.
 """
 from __future__ import annotations
 
+import importlib
 import logging
+import re
 import time
+import unicodedata
 from typing import Optional
 
 from homeassistant.core import HomeAssistant
@@ -149,6 +152,83 @@ def _build_summary(hass: HomeAssistant) -> str:
     parts.insert(0, f"Current time: {now.strftime('%I:%M %p, %A %B %d')}")
 
     return "\n".join(parts)
+
+
+# jh-home-gate-725 (step 725): is this message about the home? Only then does the model get the home state snapshot.
+# Areas, floors and device names are read from Home Assistant on every call; the words below are matched without accents.
+_JH_HOME_WORDS725 = (
+    ("en", r"temperatures?|degrees?|warm(?:er)?|cold(?:er)?|hot(?:ter)?|heat|heaters?|heating|thermostats?|climate|lights?|lamps?"
+           r"|doors?|windows?|lock(?:s|ed)?|unlock(?:ed)?|open(?:ed)?|closed|blinds?|shutters?|covers?|garage|alarm|armed|disarmed"
+           r"|home|house|rooms?|(?:anyone|anybody|someone|somebody) (?:home|here|in)|who(?: is|'?s)|where(?: is|'?s| are)|occupied|empty"
+           r"|playing|music|volume|tv|television|speakers?"),
+    ("fr", r"temperatures?|degres?|chaude?s?|froide?s?|chauffage|radiateurs?|thermostat|climatisation|lumieres?|lampes?|eclairage"
+           r"|portes?|fenetres?|verrous?|(?:de)?verrouillee?s?|ouverte?s?|fermee?s?|volets?|stores?|alarme|maison|pieces?|chambres?"
+           r"|quelqu'?un|qui est|ou (?:est|sont)|occupee?s?|vides?|musique|tele|television|enceintes?"),
+    ("th", r"อุณหภูมิ|องศา|อุ่น|ร้อน|หนาว|เย็น|ฮีตเตอร์|ฮีทเตอร์|เครื่องทำความร้อน|แอร์|เทอร์โมสตัท|ไฟ(?!ล์)|หลอด|ประตู|หน้าต่าง"
+           r"|ล็อก|ล็อค|เปิด|ปิด|ม่าน|มู่ลี่|โรงรถ|สัญญาณเตือน|กันขโมย|บ้าน|ห้อง|ใครอยู่|มีใคร|อยู่ไหน|อยู่ที่ไหน|ว่าง|เพลง|ทีวี"
+           r"|โทรทัศน์|ลำโพง|เสียง"),
+    ("de", r"\w*temperatur(?:en)?|grad|warm|kalt|heiss|\w*heiz\w*|thermostat|klima(?:anlage)?|\w*licht(?:er)?|\w*lampen?"
+           r"|\w*tur(?:en)?|\w*fenster|schloss|(?:ab|auf|zu|ver|ent)(?:ge)?(?:schlossen|sperrt)|offen|geoffnet|geschlossen"
+           r"|rollladen|rolladen|rollos?|jalousien?|garagen?\w*|alarm\w*|zu ?hause|haus|\w*zimmer|raum|raume|jemand|wer ist"
+           r"|wo (?:ist|sind)|besetzt|leer|musik|lautstarke|fernseher|lautsprecher"),
+    ("nl", r"\w*temperatuur|graden|warm|koud|heet|\w*verwarming|kachels?|thermostaat|klimaat|\w*licht(?:en)?|\w*lampen?"
+           r"|\w*deur(?:en)?|\w*raam|ramen|slot|(?:ont)?grendeld|op slot|open|geopend|dicht|gesloten|rolluik(?:en)?|gordijn(?:en)?"
+           r"|garage|alarm|thuis|huis|\w*kamers?|iemand|wie is|waar (?:is|zijn)|bezet|leeg|muziek|volume|tv|televisie|luidsprekers?"),
+    ("es", r"temperaturas?|grados?|calor|caliente|calido|frio|fria|calefaccion|calefactor(?:es)?|radiador(?:es)?|termostato|clima"
+           r"|luz|luces|lamparas?|puertas?|ventanas?|cerradura|cerrad[oa]s?|abiert[oa]s?|persianas?|cortinas?|garaje|alarma|casa"
+           r"|habitacion(?:es)?|cuartos?|alguien|quien (?:es|esta)|donde (?:es|esta|estan)|ocupad[oa]s?|vaci[oa]s?|musica"
+           r"|volumen|tele|television|altavoz|altavoces"),
+)
+_JH_HOME_DOMAINS725 = ("light", "switch", "climate", "cover", "lock", "media_player", "fan", "alarm_control_panel")
+_JH_HOME_CLASSES725 = {"binary_sensor": ("door", "window", "garage_door", "occupancy", "motion"),
+                       "sensor": ("temperature", "humidity")}
+
+
+def _jh_fold725(text) -> str:
+    """Lower case, Latin accents off (Thai vowel and tone marks stay), punctuation to single spaces."""
+    s = unicodedata.normalize("NFKD", str(text or "").casefold().replace("’", "'"))
+    s = "".join(c for c in s if not "\u0300" <= c <= "\u036f")
+    return " ".join(re.sub(r"[?!.,;:\"()\[\]{}¿¡«»…_/\\-]+", " ", s).split())
+
+
+def _jh_names725(hass):
+    """Every name the home goes by: areas and floors with their aliases, and the devices a question can be about."""
+    for module, lister in (("area_registry", "async_list_areas"), ("floor_registry", "async_list_floors")):
+        try:
+            registry = importlib.import_module("homeassistant.helpers." + module).async_get(hass)
+            for item in getattr(registry, lister)():
+                yield item.name
+                yield from (getattr(item, "aliases", None) or ())
+        except Exception as exc:
+            _LOGGER.debug("JARVIS: %s for the home question check: %s", module, exc)
+    try:
+        for state in hass.states.async_all():
+            domain = state.entity_id.split(".")[0]
+            if domain in _JH_HOME_DOMAINS725 or state.attributes.get("device_class") in _JH_HOME_CLASSES725.get(domain, ()):
+                yield state.attributes.get("friendly_name")
+    except Exception as exc:
+        _LOGGER.debug("JARVIS: names for the home question check: %s", exc)
+
+
+def jh_about_home(hass: HomeAssistant, text) -> bool:
+    """True when the message is about the home, or when there is no message to judge."""
+    said = _jh_fold725(text)
+    if not said:
+        return True
+    for code, words in _JH_HOME_WORDS725:
+        # Thai is written without spaces between words: found anywhere. The others: whole words only.
+        rx = unicodedata.normalize("NFKD", words) if code == "th" else r"(?<!\w)(?:" + words + r")(?!\w)"
+        if re.search(rx, said):
+            return True
+    padded = " %s " % said
+    for name in _jh_names725(hass):
+        name = _jh_fold725(name) if isinstance(name, str) else ""
+        if len(name) < 2:
+            continue
+        thai = any("\u0e00" <= c <= "\u0e7f" for c in name)
+        if (name if thai else " %s " % name) in padded:
+            return True
+    return False
 
 
 def _area_name(hass: HomeAssistant, area_id: str) -> str:
