@@ -129,17 +129,41 @@ def apply_static(host: str, port: int, name, colour: tuple) -> bool:
         if device is None:
             _LOGGER.debug("JARVIS: the OpenRGB server has no device that matches this light")
             return False
-        mode = next((m.name for m in device.modes if m.name.lower() == "static"), None)
+        mode = next((m for m in device.modes if m.name.lower() == "static"), None)
         if mode is None:
             if device.name not in _NO_STATIC:
                 _NO_STATIC.add(device.name)
                 _LOGGER.info("JARVIS: this OpenRGB device has no Static mode; switching off and steady colours stay with Home Assistant")
             return False
+        own_colour(mode, RGBColor(*colour))
         device.set_mode(mode)
         device.set_color(RGBColor(*colour))
         return True
     finally:
         client.disconnect()
+
+
+def own_colour(mode, colour) -> None:
+    """The Static mode told to show OUR colour at full strength (step 735).
+
+    OpenRGB reports a mode the way it last saw it on the device and sends that back with every change. A Static left on "random
+    colour" (the device's own default, or an earlier client) makes some boards show their default colour whatever is written, and a
+    lowered mode brightness would dim the colour a second time (it already carries the light's brightness). So: the mode's per-LED
+    colour when it has one (else its mode-specific colour), and its highest brightness.
+    """
+    try:
+        from openrgb.utils import ModeColors, ModeFlags
+    except Exception:  # noqa: BLE001 - another SDK build: the mode stays as reported
+        return
+    flags = int(getattr(mode, "flags", 0) or 0)
+    if flags & ModeFlags.HAS_PER_LED_COLOR:
+        mode.color_mode = ModeColors.PER_LED
+    elif flags & ModeFlags.HAS_MODE_SPECIFIC_COLOR:
+        mode.color_mode = ModeColors.MODE_SPECIFIC
+        mode.colors = [colour] * max(1, int(getattr(mode, "colors_min", 1) or 1))
+    top = getattr(mode, "brightness_max", None)
+    if flags & ModeFlags.HAS_BRIGHTNESS and top:
+        mode.brightness = top
 
 
 async def async_check(hass, entry, asked: tuple) -> None:
