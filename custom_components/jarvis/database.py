@@ -174,9 +174,11 @@ def get_thread_messages(hours: int = 48, limit: int = 12, user_id: str = "", dev
     try:
         since = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=hours)).isoformat()
         with _connect() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS virtual_ai_speakers (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")   # jh-vai-seed-740
             rows = conn.execute(
                 f"SELECT * FROM conversations WHERE timestamp > ? AND {where} "
                 "AND device_id NOT IN ('briefing', 'sentinel', 'camera', 'summary') "
+                "AND id NOT IN (SELECT id FROM virtual_ai_speakers) AND id NOT IN (SELECT id - 1 FROM virtual_ai_speakers) "
                 "ORDER BY timestamp DESC, id DESC LIMIT ?",
                 (since, *(who if isinstance(who, tuple) else (who,)), limit),
             ).fetchall()

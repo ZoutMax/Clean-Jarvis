@@ -4,12 +4,15 @@
 //   head      a 3D head (head.bin), drawn with three.js r128 (three.min.js), both in this folder; nothing from the internet.
 //             Seen from the front: the left half a net of points, the right half a dark face with landmarks, whose links slowly rewire.
 //             It follows this tab's own question first, else the most active assist_satellite of the home (whatever satellites there are)
-//   face      a rig of expression units (RIG): the state or the mood of the answer gives the expression (FACES), the voice moves the mouth.
+//   face      a rig of expression units (RIG): the state or the mood of the answer gives the expression (FACES), the voice moves the mouth,
+//             which takes the shapes of the words he says (step 739: spelling rules for en, fr, nl, de, es; the voice opens and closes it).
 //             While he talks the face follows each sentence (step 738): first a hint from its words (HINTS), then the model's word; the time
 //             of a sentence comes from the length of the voice, else from a speaking rate. Nods, brows, eyes and a slight tilt go with it
+//   eyes      left a machine with a red light, right a human eye: a blue iris painted on a canvas, its pupil follows the state (step 741)
 //   log       jarvis/virtual_ai_subscribe (virtual_ai.py decides who sees what, sends each change, and after it the moods of an answer, from
 //             JARVIS's model), newest at the top, plus this visit's own questions. CLEAN deletes this login's conversation (jarvis/virtual_ai_clear)
-//   command   text, pictures, microphone and INTERRUPT, through Home Assistant's Assist pipeline (always JARVIS's own assistant); spoken
+//   command   text, pictures, microphone and INTERRUPT, through Home Assistant's Assist pipeline (JARVIS's own assistant, or the one this
+//             login picks in the selector beside Send, step 740: the eye in the socket has its colour, step 743, the log names it); spoken
 //             answers on or off, Hey JARVIS (the panel's own _wake functions), and Say something: a text for the speakers
 // With "reduce motion" the head stands still and only its label, brightness and expression (sentence by sentence too) follow. While the tab is not shown the
 // recording, the voice and the 3D picture stop. While the face is scrolled out of view or the window is hidden no picture is drawn.
@@ -56,6 +59,13 @@
   const GLOW = { idle: 0.08, listening: 0.4, thinking: 0.5, speaking: 0.45 };
   const BREATH = { idle: [0.52, 0.34, 3.5], listening: [0.72, 0.28, 2.7], thinking: [0.72, 0.28, 2.4], speaking: [0.90, 0.10, 2.8] };   // the red eye: middle, depth, seconds
   const THINKING_LOOK = [0.022, 0.016];   // where the eyes go while he thinks
+  // the light of the mechanical eye (steps 740 and 743), one colour per assistant: JARVIS's own red; another one by a word in its
+  // conversation entity's id or else in its pipeline's name; any other the next colour of spare, by its place among those. The white
+  // one is a warm off-white. A list of colours is shown in turn: each pulse of the eye fades to the next one while it is dark. _eyeFor decides
+  const EYES = { own: [1, 0, 0], named: [["claude", [1, 0.38, 0]], ["bank", [0.1, 0.42, 1]], ["custom", [[0, 0.2, 1], [1, 1, 1], [1, 0, 0]]], ["anonym", [1, 0.94, 0.85]]],
+    spare: [[1, 0, 0.75], [0, 0.85, 1], [0.55, 0.22, 1], [1, 0.82, 0]] };   // magenta, cyan, violet, yellow
+  // EASE: seconds from one colour to the next. TURN: the share of a pulse, from its dimmest point to its brightest, a list's change takes
+  const EASE = 0.5, TURN = 0.5, PICK = "jarvis_vai_pipeline", USED = "jarvis_vai_used";   // USED: the other assistants this login asked from here, for CLEAN
 
   // ------------------------------------------------------------------------------------------ what he says, sentence by sentence (step 738)
   const RATE = 15, PAUSE = 6;   // characters spoken in a second when no voice tells the length; the pause after a sentence, in characters
@@ -82,12 +92,90 @@
     const ask = /\?["'\u00bb\u201d)\s]*$/.test(low);
     return { word: found ? found[0] : ask ? "curious" : "", strength: low.includes("!") ? 1.25 : 1, ask };
   };
-  const planOf = (text) => pieces(text).map((s) => Object.assign({ chars: s.length }, hint(s)));   // all of them: the voice says them all
+  const planOf = (text) => pieces(text).map((s) => Object.assign({ chars: s.length, text: s }, hint(s)));   // all of them: the voice says them all
   // when each sentence ends, in seconds: the voice's length shared by their characters and a pause each, else at the speaking rate
   const timeline = (chars, seconds) => {
     const all = chars.reduce((a, n) => a + n + PAUSE, 0), each = seconds > 0 ? seconds / all : 1 / RATE;
     let at = 0;
     return chars.map((n) => (at += n + PAUSE) * each);
+  };
+
+  // --------------------------------------------------------------------------------------------- the mouth follows the words (step 739)
+  // the shapes of the mouth, in units of the rig ("lower" only draws the lower lip down, so for f and v it is pressed up instead)
+  const SHAPES = {
+    AA: { jaw: 0.62, lower: 0.3, upper: 0.15 },                  // open
+    EE: { wide: 0.65, jaw: 0.16, upper: 0.18, lower: 0.15 },     // spread
+    OH: { round: 0.75, jaw: 0.36, pucker: 0.1 },                 // round
+    OO: { pucker: 0.8, round: 0.35, jaw: 0.1 },                  // pushed forward
+    FV: { press: 0.5, upper: 0.4, jaw: 0.06 },                   // lower lip to the teeth
+    MBP: { press: 0.9 },                                         // lips closed
+    DD: { jaw: 0.2, upper: 0.32, lower: 0.12 },                  // tongue: l th d t n
+    CH: { pucker: 0.35, jaw: 0.08, upper: 0.3, lower: 0.22 },    // sh ch
+    SS: { wide: 0.3, jaw: 0.05, upper: 0.22, lower: 0.18 },      // s z
+  };
+  const MOUTH = ["jaw", "upper", "lower", "pucker", "round", "wide", "press"];
+  const LIPS = 0.028, QUIET = 0.04, LOUD = 0.2;   // seconds: from one shape to the next; the voice's level below which the mouth is closed, and from which it is fully open
+  // spelling to shapes: what a language writes in its own way (the first rule that fits counts), then letter by letter. Approximate
+  const LETTERS = { a: "AA", b: "MBP", c: "DD", d: "DD", e: "EE", f: "FV", g: "DD", h: "", i: "EE", j: "CH", k: "DD", l: "DD", m: "MBP", n: "DD", o: "OH", p: "MBP", q: "DD", r: "DD", s: "SS", t: "DD", u: "OO", v: "FV", w: "OO", x: "DD SS", y: "EE", z: "SS" };
+  const SPELLING = Object.fromEntries(Object.entries({
+    en: "you$=EE OO;igh=AA EE;tion=CH DD;th=DD;sh|ch=CH;ph=FV;wh|oo=OO;ee|ea|ai|ay=EE;ou|ow=AA OO;oa=OH;ck|ng=DD;kn=DD;gh=;qu=DD OO;u(?=[^aeiouy](?![aeiouy]))=AA",
+    fr: "eau|au=OH;oi=OO AA;ou=OO;eu|œu=OH;(ai|ei)(?!n)=EE;(an|am|en|em)(?![aeiouynmh])=AA;(on|om)(?![aeiouynmh])=OH;(ain|in|im|un)(?![aeiouynmh])=EE;ill=EE;ch=CH;ph=FV;gn=DD;qu=DD;g(?=[eiy])=CH;é|è|ê=EE;ç=SS",
+    nl: "sch=SS DD;sj=CH;ch=DD;oe=OO;ui|ou|au=AA OO;eu=OH;ij|ei=AA EE;ie=EE;aa=AA;ee=EE;oo=OH;uu=OO;w=FV;j=EE",
+    de: "sch=CH;^s(?=[pt])=CH;ch=DD;eu|äu=OH EE;ei|ai=AA EE;ie=EE;au=AA OO;ä=EE;ö=OH;ü=OO;w|v=FV;z=SS DD;ß=SS;j=EE",
+    es: "ch=CH;ll=EE;qu|gu(?=[ei])=DD;j=DD;g(?=[ei])=DD;v=MBP;ñ=DD EE",
+  }).map(([lang, rules]) => [lang, rules.split(";").map((r) => { const i = r.lastIndexOf("="); return [new RegExp("(?:" + r.slice(0, i) + ")", "y"), r.slice(i + 1)]; })]));
+  // the most frequent little words tell which language an answer is in; with none of them, the language of Home Assistant
+  const COMMON = Object.entries({
+    en: "the and is are you it of to in for your not this with", fr: "le la les est et vous je il une un des pas dans pour oui",
+    nl: "het een niet ik van dat zijn uw ook maar geen naar wordt", de: "der die das und ist nicht ich sie ein mit auch kein wird im", es: "el los las es y que un una por está hay pero con sí",
+  }).map(([lang, words]) => [lang, words.split(" ")]);
+  const languageOf = (text, fallback) => {
+    const words = String(text || "").toLowerCase().match(/[\p{L}\p{M}]+/gu) || [], own = String(fallback || "").slice(0, 2);
+    let best = SPELLING[own] ? own : "en", most = 0;
+    for (const [lang, common] of COMMON) {
+      const n = words.filter((w) => common.includes(w)).length;
+      if (n > most || (n && n === most && lang === own)) { best = lang; most = n; }
+    }
+    return best;
+  };
+  // the shapes of one word, in order, the same one never twice in a row
+  const visemes = (word, lang) => {
+    let w = String(word).toLowerCase().normalize("NFC").replace(/[^\p{L}\p{M}\p{N}]/gu, "");
+    if (lang === "fr" && w.length > 2) w = w.replace(/(?<=..)[sxtdzp]+$/, "");   // silent endings
+    if ((lang === "fr" || lang === "en") && w.length > 3) w = w.replace(/(?<=[^e])e$/, "");
+    const rules = SPELLING[lang] || [], out = [];
+    for (let i = 0; i < w.length;) {
+      let found = null, long = 1;
+      for (const [rule, shapes] of rules) {
+        rule.lastIndex = i;
+        const m = rule.exec(w);
+        if (m && m[0]) { found = shapes; long = m[0].length; break; }
+      }
+      if (found === null) found = /\p{N}/u.test(w[i]) ? "DD AA DD" : LETTERS[w[i].normalize("NFD")[0]] || "";
+      for (const v of found.split(" ")) if (v && v !== out[out.length - 1]) out.push(v);
+      i += long;
+    }
+    return out;
+  };
+  // a sentence on a line from 0 to 1: words get their part by their letters, the shapes of a word share it, a short closure lies between two
+  // words (longer after a comma). stress: where the longest word is. null for a script these rules cannot read (Thai, Cyrillic ...)
+  const lipTrack = (sentence, lang) => {
+    const text = String(sentence || "").normalize("NFC");
+    if (/(?!\p{Script=Latin})\p{L}/u.test(text)) return null;
+    const words = (text.match(/[\p{L}\p{M}\p{N}]+(?:['\u2019][\p{L}\p{M}]+)*[,;:]?/gu) || []).map((w) => {
+      const bare = w.replace(/[^\p{L}\p{N}]/gu, "");
+      return { shapes: visemes(w, lang), size: bare.length + 2 * (bare.match(/\p{N}/gu) || []).length, gap: /[,;:]$/.test(w) ? 4 : 1 };
+    });
+    if (!words.some((w) => w.shapes.length)) return null;
+    words[words.length - 1].gap = 0;
+    const all = words.reduce((a, w) => a + w.size + w.gap, 0), keys = [];
+    let at = 0, stress = null, longest = 0;
+    for (const w of words) {
+      w.shapes.forEach((v, i) => keys.push([(at + w.size * i / w.shapes.length) / all, (at + w.size * (i + 1) / w.shapes.length) / all, v]));
+      if (w.size > longest) { longest = w.size; stress = [at / all, (at + w.size) / all]; }
+      at += w.size + w.gap;
+    }
+    return { keys, stress };
   };
   let mesh = null;
   const loadMesh = () => mesh || (mesh = (async () => {
@@ -169,7 +257,10 @@
   // the eye: the centre of the mechanical one (the human eye is its mirror image) and the radius of the socket; RIM: the middle of the
   // glowing rim and of the frame around the right eye
   const EYE = { x: 0.3372, y: 0.1761, z: 0.8493, r: 0.1565 }, RIM = [0.347, 0.18];
-  const LIGHT = `
+  const HUE = `
+    uniform vec3 eyeCol; vec3 hue(vec3 c) { return c + max(0.0, c.r - c.g) * (eyeCol - vec3(1.0, 0.0, 0.0)); }
+`;   // moves what is red to the eye's colour
+  const LIGHT = HUE + `
     vec3 violet(vec3 p) { float v = smoothstep(0.62, 1.0, p.y) + smoothstep(-0.42, -0.78, p.y) + exp(-pow((p.x + 0.13) * 11.0, 2.0) - pow((p.y + 0.28) * 7.0, 2.0)); return mix(vec3(0.22, 0.33, 1.0), vec3(0.60, 0.24, 1.0), clamp(v, 0.0, 1.0)); }
     uniform float red; float ember(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / vec2(0.165, 0.125); return red * exp(-dot(d, d)); }
     bool orbit(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / ${EYE.r}; return dot(d, d) < 0.97 && p.z < ${EYE.z} + 0.146 * sqrt(1.0 - dot(d, d)); }   // the red eye's light on the skin and the net around it`;
@@ -187,7 +278,7 @@
       if (-vV.x < 0.0) {   // the left half: deep blue under the net, lighter where the face comes forward
         float lit = pow(max(0.0, dot(n, normalize(vec3(0.42, 0.18, 0.9)))), 5.0);
         vec3 v = violet(vO);
-        c = vec3(0.016, 0.016, 0.062) + mix(vec3(0.10, 0.17, 0.42), v * 0.35, 0.35) * lit * shade * (0.75 + 0.35 * glow) + v * (0.10 * rim + 0.55 * pow(rim, 4.0)) * (0.7 + 0.5 * glow) + vec3(0.26, 0.008, 0.02) * ember(vO) * (0.35 + 0.65 * max(0.0, dot(n, normalize(vec3(-${EYE.x}, ${EYE.y}, 1.12) - vO))));
+        c = vec3(0.016, 0.016, 0.062) + mix(vec3(0.10, 0.17, 0.42), v * 0.35, 0.35) * lit * shade * (0.75 + 0.35 * glow) + v * (0.10 * rim + 0.55 * pow(rim, 4.0)) * (0.7 + 0.5 * glow) + hue(vec3(0.26, 0.008, 0.02)) * ember(vO) * (0.35 + 0.65 * max(0.0, dot(n, normalize(vec3(-${EYE.x}, ${EYE.y}, 1.12) - vO))));
         c += lampL * (0.11 * pow(max(0.0, dot(n, normalize(vec3(-0.85, 0.4, 0.35)))), 2.0) * (0.3 + 0.7 * shade) + 0.10 * rim * rim);
       } else {   // the right half: dark skin in a cool light from above, in the middle
         float key = max(0.0, dot(n, normalize(vec3(-0.45, 0.42, 0.8)))), side = max(0.0, dot(n, normalize(vec3(0.3, 0.1, 0.95))));
@@ -221,7 +312,7 @@
         v = mix(v * 1.1, vec3(0.70, 0.76, 1.0), core); a *= (core * (0.6 + 0.4 * vH) + 0.22 * pow(max(0.0, 1.0 - d), 2.0)) * (0.75 + 0.5 * eye);
       } else { v = mix(v, vec3(0.50, 0.58, 1.0), 0.3); a *= (0.50 * vH + 0.25 * eye) * (1.0 - 0.6 * vR); }
       v = mix(v, v * 0.55 + lampL * 0.8, 0.45 * smoothstep(0.1, -0.6, vO.x) * max(lampL.r, max(lampL.g, lampL.b)));
-      v = mix(v, vec3(1.0, 0.15, 0.13), min(0.7, 0.75 * ember(vO)));
+      v = mix(v, hue(vec3(1.0, 0.15, 0.13)), min(0.7, 0.75 * ember(vO)));
       gl_FragColor = vec4(v * (0.9 + 0.35 * glow), a * (1.0 + exp(-pow((vO.y - scan) * 11.0, 2.0))));
     }`;
   // lines with a width, a soft edge and a glow: each is a thin strip that faces the viewer. size: the line, its glow (units of the sheet)
@@ -255,25 +346,55 @@
       float d = length(gl_PointCoord - 0.5) * 2.0 * 2.6, disc = smoothstep(1.06, 0.92, d);
       gl_FragColor = vec4(mix(vT.rgb, vec3(0.62, 1.0, 0.82), 0.35 * smoothstep(0.9, 0.0, d)), max(disc, (0.5 + 0.35 * glow) * pow(max(0.0, 1.0 - d / 2.6), 2.2)) * vT.a);
     }`;
+  // the human eye's iris, painted once, the same each time (step 741): blue-grey, radial fibres, a few darker crypts, a darker ring at its
+  // edge and a black pupil of PUPIL_DRAWN of its radius. The shader squeezes the fibres when the pupil widens, as a real iris does
+  const PUPIL_DRAWN = 0.36, PUPIL = { idle: 0.36, listening: 0.44, thinking: 0.43, speaking: 0.30 };
+  const paintIris = () => {
+    const c = document.createElement("canvas"), N = 256, R = N / 2, TAU = 2 * Math.PI;
+    c.width = c.height = N;
+    const g = c.getContext("2d");
+    let seed = 741;
+    const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    const disc = (r, fill) => { g.fillStyle = fill; g.beginPath(); g.arc(R, R, r, 0, TAU); g.fill(); };
+    const ring = (stops) => { const f = g.createRadialGradient(R, R, 0, R, R, R); for (const [at, colour] of stops) f.addColorStop(at, colour); disc(R, f); };
+    ring([[0, "#3c5568"], [0.45, "#47708c"], [0.62, "#36628a"], [0.85, "#28507a"], [1, "#11243a"]]);
+    g.lineCap = "round";
+    for (let i = 0; i < 520; i++) {   // fibres: thin, light and dark, a little crooked, from the pupil outwards
+      const a = rnd() * TAU, from = R * (PUPIL_DRAWN + 0.3 * rnd() * rnd()), to = Math.min(R * 0.93, from + R * (0.15 + 0.45 * rnd())), bend = (rnd() - 0.5) * 0.09;
+      const at = (r, b) => [R + r * Math.cos(a + b), R + r * Math.sin(a + b)];
+      g.strokeStyle = rnd() < 0.55 ? "rgba(150,190,218," + (0.10 + 0.28 * rnd()) + ")" : "rgba(12,30,48," + (0.14 + 0.30 * rnd()) + ")";
+      g.lineWidth = 0.8 + 1.8 * rnd();
+      g.beginPath(); g.moveTo(...at(from, 0)); g.quadraticCurveTo(...at((from + to) / 2, bend), ...at(to, bend / 3)); g.stroke();
+    }
+    for (let i = 0; i < 16; i++) {   // crypts
+      const a = rnd() * TAU, r = R * (0.48 + 0.28 * rnd());
+      g.fillStyle = "rgba(10,24,38," + (0.30 + 0.30 * rnd()) + ")";
+      g.beginPath(); g.ellipse(R + r * Math.cos(a), R + r * Math.sin(a), 4 + 6 * rnd(), 2 + 3 * rnd(), a, 0, TAU); g.fill();
+    }
+    ring([[0.34, "rgba(150,138,112,0)"], [0.42, "rgba(150,138,112,0.45)"], [0.54, "rgba(150,138,112,0)"]]);   // the collar around the pupil
+    ring([[0.78, "rgba(8,18,32,0)"], [0.90, "rgba(8,18,32,0.55)"], [1, "rgba(8,18,32,0.95)"]]);                // the limbal ring
+    ring([[PUPIL_DRAWN - 0.03, "#010305"], [PUPIL_DRAWN + 0.03, "rgba(1,3,5,0)"]]);
+    return c;
+  };
   const EYE_V = `varying vec3 vO; varying vec3 vN; void main() { vO = position; vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
   const EYE_F = `
-    uniform float glow; uniform float unit; uniform vec2 look; varying vec3 vO; varying vec3 vN;
+    uniform float glow; uniform float unit; uniform vec2 look; uniform float pupil; uniform sampler2D irisMap; varying vec3 vO; varying vec3 vN;
     void main() {
       vec2 p = vO.xy * 0.161 - look; float d = length(p), r = 0.0715;
       vec3 n = normalize(vN), c = vec3(0.20, 0.225, 0.285) * (0.35 + 0.65 * pow(max(0.0, dot(n, normalize(vec3(-0.35, 0.05, 0.95)))), 2.0));
-      vec2 g = p * 150.0; g.x += step(1.0, mod(g.y, 2.0)) * 0.5;
-      float dots = smoothstep(0.42, 0.2, length(fract(g) - 0.5)), low = smoothstep(0.03, -0.06, p.y);
-      vec3 iris = mix(vec3(0.01, 0.055, 0.07), vec3(0.03, 0.17, 0.17), low) + vec3(0.10, 0.62, 0.48) * dots * (0.25 + 0.75 * low) * smoothstep(0.034, 0.05, d) * (0.7 + 0.5 * glow);
+      float out1 = d / r, t = clamp((out1 - pupil) / (1.0 - pupil), 0.0, 1.0);   // the iris between the pupil's edge and its own
+      float drawn = out1 < pupil ? out1 / pupil * ${PUPIL_DRAWN} : ${PUPIL_DRAWN} + t * (1.0 - ${PUPIL_DRAWN});
+      vec3 iris = texture2D(irisMap, 0.5 + 0.5 * drawn * p / max(d, 0.0001)).rgb;
+      iris *= (0.56 + 0.28 * max(0.0, dot(n, normalize(vec3(-0.35, 0.3, 0.9))))) * (1.0 + 0.18 * smoothstep(0.02, -0.05, p.y));   // lit from above, the light gathers low
       c = mix(iris, c, smoothstep(r, r + 0.003, d));
-      c = mix(vec3(0.0, 0.006, 0.012), c, smoothstep(0.034, 0.040, d));
       c += vec3(0.18, 0.85, 0.88) * exp(-pow((d - r) * 330.0, 2.0)) * 0.95;
       c *= smoothstep(0.075, 0.03, vO.y * 0.161) * 0.75 + 0.25;
-      c += vec3(0.85, 1.0, 0.98) * (smoothstep(0.0135, 0.009, length(p - vec2(-0.034, 0.03))) + 0.6 * smoothstep(0.009, 0.005, length(p - vec2(-0.022, 0.026))));
+      c = mix(c, vec3(0.93, 0.97, 1.0), 0.92 * smoothstep(0.017, 0.004, length(p - vec2(-0.027, 0.025))));   // the catchlight
       gl_FragColor = vec4(c, 1.0);
     }`;
   // the glass of the mechanical eye: rings of red, the blades of an iris that opens and closes, beads around a white-hot core, a highlight
   const LENS_V = `varying vec3 vO; varying vec3 vN; varying vec3 vV; void main() { vec4 v = modelViewMatrix * vec4(position, 1.0); vO = position; vN = normalMatrix * normal; vV = -v.xyz; gl_Position = projectionMatrix * v; }`;
-  const LENS_F = `
+  const LENS_F = HUE + `
     uniform float red; uniform float iris; uniform float unit; varying vec3 vO; varying vec3 vN; varying vec3 vV;
     void main() {
       vec2 p = vO.xy / 0.043; float d = length(p), a = atan(p.y, p.x), fine = smoothstep(0.9, 2.6, unit), lit = 0.30 + 0.95 * red;
@@ -293,14 +414,14 @@
       vec2 g = (p - vec2(-0.36, 0.44)) * mat2(0.77, 0.64, -0.64, 0.77);
       c += vec3(0.95, 0.90, 0.92) * (exp(-dot(g * vec2(3.4, 8.0), g * vec2(3.4, 8.0))) * 0.75 + pow(max(0.0, dot(n, h)), 90.0) * 0.5);   // a window in the glass
       c += vec3(0.5, 0.35, 0.4) * smoothstep(0.05, 0.0, abs(d - 0.80)) * smoothstep(0.35, 1.0, cos(a + 0.75)) * 0.45;
-      gl_FragColor = vec4(c, 1.0);
+      gl_FragColor = vec4(hue(c), 1.0);
     }`;
   const HALO_V = `varying vec2 vP; varying float vX; void main() { vec4 v = modelViewMatrix * vec4(position, 1.0); vP = position.xy; vX = v.x; gl_Position = projectionMatrix * v; }`;
-  const HALO_F = `
+  const HALO_F = HUE + `
     uniform float red; varying vec2 vP; varying float vX;
     void main() {
       float d = length(vP) / (0.15 + 0.12 * red), streak = exp(-pow(vP.y * 130.0, 2.0)) * exp(-pow(vP.x * 6.5, 2.0));   // grows and shrinks with the breath
-      gl_FragColor = vec4(1.0, 0.07, 0.06, (0.30 * exp(-d * d * 3.2) * smoothstep(0.02, 0.075, length(vP)) + 0.13 * streak) * red * smoothstep(0.0, -0.06, vX));
+      gl_FragColor = vec4(hue(vec3(1.0, 0.07, 0.06)), (0.30 * exp(-d * d * 3.2) * smoothstep(0.02, 0.075, length(vP)) + 0.13 * streak) * red * smoothstep(0.0, -0.06, vX));
     }`;
   const GREEN = [0.25, 1, 0.62], CYAN = [0.16, 0.86, 0.93], DIM = [0.13, 0.52, 0.48], PALE = [0.36, 0.86, 0.76];
   const COAT = [   // the drawn lines: colour, strength, line, glow, half of the face
@@ -314,6 +435,7 @@
   // down, to the one by the nose wing (the dots nearest to these places)
   const STILL = [[0.06, 0.16], [0.14, 0], [0.17, -0.22]];
   const FADE = 1.6, GAP = [0.6, 0.8], SPARE = 8, BUSY = 7, ALPHA = [0.85, 0.32, -0.75];   // ALPHA: the three kinds of link, below 0: dashed
+  const LINES_PACE = 3;   // the open tab runs the net's time this many times faster than FADE and GAP say (step 742)
 
   class Head {   // throws when the browser has no WebGL
     constructor(T, canvas, m) {
@@ -323,7 +445,7 @@
       this.camera = new T.PerspectiveCamera(10, 1, 1, 60);   // from far away, as in a drawing
       this.group = new T.Group();
       this.weights = new Float32Array(RIG.length); this._was = new Float32Array(RIG.length).fill(-1);
-      this.uniforms = { glow: { value: 0 }, scan: { value: 9 }, aim: { value: 0 }, unit: { value: 1 }, room: { value: new T.Vector2(1, 1) }, look: { value: new T.Vector2() }, red: { value: 0.7 }, iris: { value: 0 }, lampL: { value: new T.Color() }, lampR: { value: new T.Color() } };
+      this.uniforms = { glow: { value: 0 }, scan: { value: 9 }, aim: { value: 0 }, unit: { value: 1 }, room: { value: new T.Vector2(1, 1) }, look: { value: new T.Vector2() }, red: { value: 0.7 }, iris: { value: 0 }, pupil: { value: PUPIL.idle }, irisMap: { value: new T.CanvasTexture(paintIris()) }, lampL: { value: new T.Color() }, lampR: { value: new T.Color() }, eyeCol: { value: new T.Vector3(...EYES.own) } };
       this.lamps(0);
       const part = (vertexShader, fragmentShader, own, extra) => new T.ShaderMaterial(Object.assign({ vertexShader, fragmentShader: "precision highp float;\n" + fragmentShader, transparent: true, depthWrite: false,
         blending: T.AdditiveBlending, uniforms: Object.assign({}, this.uniforms, own) }, extra));
@@ -418,7 +540,8 @@
         this.mirror = pm.fromScene(studio, 0.02); mirror = this.mirror.texture; pm.dispose();
         studio.traverse((o) => { if (o.geometry) { o.geometry.dispose(); o.material.dispose(); } });
       } catch (e) { /* the metal is then lit by the lamps alone */ }
-      const metal = (color, roughness, more) => new T.MeshStandardMaterial(Object.assign({ color, roughness, metalness: mirror ? 0.95 : 0.4, envMap: mirror, envMapIntensity: 1.5 }, more));
+      const tinted = (material) => { material.onBeforeCompile = (s) => { s.uniforms.eyeCol = this.uniforms.eyeCol; s.fragmentShader = HUE + s.fragmentShader.replace("#include <dithering_fragment>", "#include <dithering_fragment>\n gl_FragColor.rgb = hue(gl_FragColor.rgb);"); }; return material; };   // the red on the metal
+      const metal = (color, roughness, more) => tinted(new T.MeshStandardMaterial(Object.assign({ color, roughness, metalness: mirror ? 0.95 : 0.4, envMap: mirror, envMapIntensity: 1.5 }, more)));
       const steel = metal(0xc3ccd2, 0.24, { side: T.DoubleSide }), dark = metal(0x4a545c, 0.42), up = new T.Vector3(0, 1, 0), P = (r, a, z) => new T.Vector3(r * Math.cos(a), r * Math.sin(a), z);
       const many = (geometry, material, list) => {   // one draw for all of a kind
         const o = new T.InstancedMesh(geometry, material, list.length), t = new T.Object3D();
@@ -446,6 +569,7 @@
       this.ember = new T.PointLight(0xff1408, 1, 0.42, 1.4); this.ember.position.set(0, 0, 0.135); look.add(this.ember);
       const key = new T.DirectionalLight(0xe6efff, 0.7); key.position.set(-2, 3, 4); this.scene.add(key);
     }
+    eye(rgb) { this.uniforms.eyeCol.value.set(...rgb); }
     // which pairs of landmarks may be linked, worked out once, and the slots the links are drawn from
     _wiring(m, skin, part, add) {
       const T = this.T, count = m.nodes, had = m.net.length / 3, size = had + SPARE;
@@ -617,6 +741,7 @@
     gone() {
       this.scene.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
       if (this.mirror) this.mirror.dispose();
+      this.uniforms.irisMap.value.dispose();
       this.renderer.dispose();
       try { this.renderer.forceContextLoss(); } catch (e) { /* already lost */ }
     }
@@ -704,12 +829,13 @@
       text-transform: uppercase; color: var(--cyan); text-shadow: 0 0 12px var(--cyan-glow); }
     .play { flex: 0 0 auto; align-self: center; height: 44px; padding: 0 22px; margin: 0 0 8px; }
     .state[data-s="idle"] { color: var(--cyan-dim); text-shadow: none; }
-    .say { grid-area: say; padding: 12px; }
+    .say { grid-area: say; padding: 12px; container-type: inline-size; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; }
     .tools { flex: 1 1 100%; display: flex; gap: 8px; }
     .row + .row { margin-top: 8px; }
     input, select { flex: 1 1 100%; min-width: 0; height: 46px; padding: 0 14px; font: 16px var(--font-body); color: var(--text); background: rgba(0, 0, 0, 0.35); border: 1px solid var(--line-hot, var(--line)); border-radius: var(--radius); }
     select { cursor: pointer; text-overflow: ellipsis; }
+    .ask .ai { flex: 1.4 1 0; max-width: max-content; padding: 0 6px; font: 700 12px var(--font-display); letter-spacing: 0.06em; text-transform: uppercase; color: var(--cyan); background: linear-gradient(var(--cyan-faint), var(--cyan-faint)) #0d1622; border-color: var(--cyan-dim); }
     option { background: #0d1622; color: #e6f1ff; }
     input::placeholder { color: #8496ad; }
     input:focus, select:focus { outline: none; border-color: var(--cyan); box-shadow: 0 0 0 1px var(--cyan-glow); }
@@ -724,6 +850,8 @@
     .small.on { color: var(--cyan); background: var(--cyan-faint); border-color: var(--cyan-dim); }
     .small.hot { color: var(--red); border-color: var(--red); }
     .small.on.rest { border-style: dashed; opacity: 0.6; }
+    .small.on.asleep { background: none; border-style: dotted; opacity: 0.55; }
+    .small.on.other { color: #ffb020; border-color: #ffb020; }
     .aloud { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.05); }
     .aloud input, .aloud select { height: 44px; font-size: 16px; }
     .aloud select, .aloud .to { flex: 1 1 100%; }
@@ -757,6 +885,7 @@
     .a i { font-style: normal; font-size: 12px; letter-spacing: 0.1em; color: var(--cyan-dim); margin-right: 6px; }
     .bad { color: var(--red); }
     .list img { display: block; max-width: min(240px, 100%); max-height: 200px; margin-top: 6px; border-radius: var(--radius); }
+    @media (max-width: 599px) { .ask .send, .ask .stop { flex: 0 0 auto; padding: 0 6px; letter-spacing: 0.06em; } .ask .mic { flex: 0 0 48px; padding: 0; } .ask .ai { margin-right: auto; } }   /* the words keep their room, the selector as wide as its longest name, or what is left */
     @media (min-width: 600px) {
       input { flex: 1 1 0; }
       button { flex: 0 0 auto; }
@@ -766,6 +895,9 @@
       .aloud .to { flex: 0 1 150px; }
       .aloud .words { flex: 1 1 160px; }
     }
+    @media (min-width: 600px) and (max-width: 1023px) { .ask .send, .ask .stop { padding: 0 8px; letter-spacing: 0.06em; } }
+    @media (max-width: 699px) and (min-width: 600px) { .ask input { flex: 1 0 100%; } }
+    @media (min-width: 1024px) { @container (max-width: 919px) { .ask input { flex: 1 0 100%; } } }   /* a narrow column: beside the selector and the buttons nothing of the words was left */
     @media (min-width: 700px) and (max-width: 1023px) {
       .aloud select { flex: 0 1 330px; }
       .aloud .to { flex: 0 1 120px; }
@@ -803,7 +935,7 @@
           <section class="box say">
             <div class="tray" id="chat-tray" hidden></div>
             <form class="row ask"><input id="chat-input" type="text" autocomplete="off" enterkeyhint="send" aria-label="Command for JARVIS" placeholder="Ask or tell JARVIS">
-              <button class="send" type="submit">Send</button><button class="mic" type="button" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${MIC}"/></svg></button>
+              <select class="ai" aria-label="Assistant" title="Assistant" hidden></select><button class="send" type="submit">Send</button><button class="mic" type="button" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${MIC}"/></svg></button>
               <button class="stop" type="button" disabled>Interrupt</button>
               <span class="tools"><input id="chat-file" type="file" accept="image/*" hidden>
                 <button class="small" id="chat-pic" type="button" title="Send a picture (you can also paste or drop one)" aria-label="Send a picture"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 13.5l2.5 3 3.5-4.5 4.5 6H5m16 1V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z"/></svg></button>
@@ -826,17 +958,24 @@
       this._run = null;       // the question that is being asked or answered
       this._state = "idle";
       this._level = 0; this._mouth = 0; this._glow = 0; this._aim = 0;
+      this._raw = 0; this._lips = {}; this._moving = false;   // the voice as measured now; the mouth's shape
       this._face = {}; this._now = {}; this._look = [0, 0]; this._part = [0, 0, 0]; this._wide = 0; this._round = 0; this._blink = 0; this._gaze = { x: 0, y: 0, to: [0, 0], next: 0 };
       this._mood = "";        // the word for the newest answer, one of FACES
       this._talk = null;      // what he is saying: its sentences, their words and which one is now
       this._move = { nod: 0, tilt: 0, side: 1 }; this._nodAt = -9; this._lift = -9; this._slow = 0;
       this._stick = true;
+      this._pipes = null; this._eye = null; this._eyeWant = EYES.own;
       this.$(".ask").addEventListener("submit", (e) => { e.preventDefault(); this._send(); });
       this.$(".aloud").addEventListener("submit", (e) => { e.preventDefault(); this._announce(); });
-      this.$("select").addEventListener("change", (e) => { this.panel._announceSpeaker = e.currentTarget.value; });
-      this.$("select").addEventListener("focus", () => this._speakers(true));
+      this.$(".aloud select").addEventListener("change", (e) => { this.panel._announceSpeaker = e.currentTarget.value; });
+      this.$(".aloud select").addEventListener("focus", () => this._speakers(true));
+      this.$(".ai").addEventListener("change", (e) => { this.panel._jhPrefSet(PICK, e.currentTarget.value); this._selected(); this.panel._wakeRepick(); });
+      this.$(".ai").addEventListener("focus", () => this._pipeline().catch(() => {}));   // the list as it is now
       this.$(".voice").addEventListener("click", () => this._mute());
-      this.$("#chat-wake").addEventListener("click", () => this.panel._wakeSet(!this.panel._wakeOn, undefined, true));
+      this.$("#chat-wake").addEventListener("click", () => {
+        if (Date.now() - (this.panel._wakeUnmuted || 0) < 1000) { this.panel._wakeUnmuted = 0; return; }   // the press woke the microphone
+        this.panel._wakeSet(!this.panel._wakeOn, undefined, true);
+      });
       const box = this.$("#chat-input"), again = () => { if (this.panel._wakeOn) setTimeout(() => this.panel._wakeSync(), 0); };   // Hey JARVIS rests while a question is typed
       for (const n of ["focus", "blur", "input"]) box.addEventListener(n, again);
       this.$(".say").addEventListener("pointerdown", (e) => { if (this.panel._wakeRest && e.target.closest("button")) this.panel._wakeGrace = Date.now() + 1000; }, true);
@@ -853,6 +992,7 @@
     set hass(hass) {
       const first = !this._hass;
       this._hass = hass;
+      this._selected();   // the login's choice may have just arrived
       if (this._states !== hass.states) { this._states = hass.states; this._follow(); this._lampsRead(); this._speakersSoon(); }
       const run = this._run;
       if (run && !(run.audio && run.playing) && hass.connected === false) { this._stopAudio(run); this._fail(run, "The connection to Home Assistant was lost"); }   // also a voice still loading
@@ -1048,6 +1188,7 @@
       } else if (run && run.mic) level = run.level || 0;
       else if (s === "speaking") level = Math.max(0, 0.42 + 0.34 * Math.sin(t * 11) * Math.sin(t * 3.1) + 0.22 * Math.sin(t * 17.3));   // a satellite speaks: from its state only
       else if (s === "listening") level = 0.3 + 0.12 * Math.sin(t * 5);
+      this._raw = level;   // not eased: silence closes the mouth at once
       if (calm) level = s === "idle" ? 0 : 0.4;
       this._level += (level - this._level) * (calm ? 1 : 0.35);
       const glow = GLOW[s] + (s === "speaking" ? 0.65 : 0.3) * this._level;
@@ -1061,18 +1202,23 @@
         this._aim += ((s === "listening" || s === "thinking" ? 1 : 0) - this._aim) * (calm ? 1 : 1 - Math.exp(-past / 0.1));   // the frame around the right eye
         this._look[0] = this._gaze.x; this._look[1] = this._gaze.y;
         this._head.pose(this._express(t, past, calm));
-        this._head.rewire(past, calm);
+        this._head.rewire(past * LINES_PACE, calm);
         this._head.lamps(calm ? 0 : t, this._lamps);
+        this._head.eye(this._eyeNow(past, calm));
+        this._head.uniforms.pupil.value = this._widen(t, past, calm);
         this._head.draw(this._glow, scan, 0.42 + this._aim * (calm ? 0.58 : 0.5 + 0.08 * Math.sin(t * 6)), calm ? 0 : 0.07 * Math.sin(t * 0.45), calm ? 0 : 0.015 * Math.sin(t * 0.31) + this._move.nod, this._look, this._breath(t, past, calm), this._iris, this._move.tilt);
       }
       this._drawWave(t, calm);
-      if (!calm && !document.hidden) this._wake();
+      if ((!calm || this._moving) && !document.hidden) this._wake();   // with reduce motion only the mouth goes on
     }
 
     // ------------------------------------------------------------------------------------------------ what he is saying (step 738)
     static sentences(text) { return sentences(text); }
     static hint(sentence) { return hint(sentence); }
     static timeline(chars, seconds) { return timeline(chars, seconds); }
+    static language(text, fallback) { return languageOf(text, fallback); }
+    static visemes(word, lang) { return visemes(word, lang); }
+    static lips(sentence, lang) { return lipTrack(sentence, lang); }
 
     // he begins to speak: this tab's own answer is known, a room's answer comes from the log (_retell)
     _talkStart(text) {
@@ -1105,6 +1251,8 @@
           talk.cur = i; talk.started = true; this._lift = t; this._move.side = -this._move.side;
         }
         talk.left = ends[i] - pos;
+        talk.pos = pos; talk.from = i ? ends[i - 1] : 0; talk.to = ends[i];
+        talk.speech = (ends[i] - talk.from) * talk.plan[i].chars / (talk.plan[i].chars + PAUSE);   // the rest of its time is the pause
       }
       return talk.plan[talk.cur];
     }
@@ -1119,6 +1267,7 @@
         now[u] = this._face[u] = from + (to - from) * (calm ? 1 : 1 - Math.exp(-past / tau));
       }
       if (p && p.ask && s === "speaking") { now.browLeft += 0.3; now.browRight += 0.3; }
+      const said = this._lipsNow(now, p, t, past);   // how far into the words of the sentence, else -1
       if (calm) {
         g.x = g.y = move.nod = move.tilt = 0;
         clearTimeout(this._step);   // nothing is drawn by itself: woken for the next sentence
@@ -1132,9 +1281,11 @@
       const down = (t - this._nodAt) / 0.35;
       move.nod = down >= 0 && down < 1 ? NOD * much * Math.sin(Math.PI * down) : 0;
       move.tilt += ((p && s === "speaking" ? TILT * move.side : 0) - move.tilt) * (1 - Math.exp(-past / 0.35));
-      if (s === "speaking" && !(this._run && this._run.heard)) { this._wide = 0.5 + 0.5 * Math.sin(t * 7.1); this._round = 0.5 + 0.5 * Math.sin(t * 5.3 + 1); }
-      const m = this._mouth;
-      now.jaw += 0.62 * m; now.lower += 0.42 * m; now.upper += 0.2 * m; now.wide += 0.5 * m * this._wide; now.round += 0.6 * m * this._round; now.pucker += 0.3 * m * this._round;
+      if (said >= 0) {
+        const [a, b] = p.track.stress, x = (said - a) / (b - a);
+        if (x > 0 && x < 1) { const up = 0.25 * Math.sin(Math.PI * x); now.browLeft += up; now.browRight += up; }   // the longest word
+        if (said > 0.9 && !p.blinked && this._talk.cur === this._talk.plan.length - 1) { p.blinked = true; this._blink = t + 0.001; }   // the end of the answer
+      }
       if (!this._blink) this._blink = t + 2;
       const x = (t - this._blink) / 0.18;
       if (x >= 1) this._blink = t + 3 + 3 * Math.random(); else if (x > 0) now.closed = Math.max(now.closed, Math.sin(Math.PI * x));
@@ -1149,6 +1300,32 @@
       return now;
     }
 
+    // the mouth: while he speaks a sentence whose words can be read, their shapes, opened by the voice (heard here: its measured level,
+    // silence closes it); else, and past the estimated end of the answer, the voice alone moves it
+    _lipsNow(now, p, t, past) {
+      const s = this._state, talk = this._talk, lips = this._lips;
+      if (s === "speaking" && p && p.track === undefined) p.track = p.text ? lipTrack(p.text, languageOf(talk.text, this._hass && this._hass.language)) : null;
+      const track = s === "speaking" && p && p.track && talk.pos < talk.to ? p.track : null;
+      const heard = !!(this._run && this._run.heard), at = track ? Math.max(0, talk.pos - talk.from) / talk.speech : -1;
+      const words = at >= 0 && at < 1;
+      if (s === "speaking" && !heard) { this._wide = 0.5 + 0.5 * Math.sin(t * 7.1); this._round = 0.5 + 0.5 * Math.sin(t * 5.3 + 1); }
+      const m = this._mouth, voice = { jaw: 0.62 * m, lower: 0.42 * m, upper: 0.2 * m, wide: 0.5 * m * this._wide, round: 0.6 * m * this._round, pucker: 0.3 * m * this._round, press: 0 };
+      const key = words && track.keys.find((k) => at >= k[0] && at < k[1]), shape = (key && SHAPES[key[2]]) || {};
+      const loud = heard ? this._raw : 0.5, gate = heard ? Math.min(1, Math.max(0, (this._raw - QUIET) / (LOUD - QUIET))) : 1;
+      const ease = 1 - Math.exp(-past / LIPS);
+      for (const u of MOUTH) {
+        if (words || (track && !heard)) {   // in the pause after a sentence that is not heard here: closed
+          const to = (shape[u] || 0) * gate * (u === "jaw" ? 0.7 + 0.7 * loud : 0.85 + 0.3 * loud);
+          lips[u] = (lips[u] || 0) + (to - (lips[u] || 0)) * ease;
+        } else lips[u] = voice[u];
+      }
+      if (words) now.press *= 1 - Math.min(1, 2.5 * (lips.jaw + lips.round + lips.pucker));   // a pressed expression gives way to an open mouth
+      let moved = 0;
+      for (const u of MOUTH) { now[u] += lips[u]; moved = Math.max(moved, lips[u]); }
+      this._moving = (s === "speaking" && !!(p && p.track)) || moved > SEEN;
+      return words ? at : -1;
+    }
+
     // the red light of the mechanical eye breathes: slow at rest, a touch faster and brighter while he listens or thinks, bright with a soft
     // pulse while he speaks; now and then its iris closes a little and opens again
     _breath(t, past, calm) {
@@ -1156,10 +1333,19 @@
       this._iris = 0;
       if (calm) return 0.75;
       const k = 1 - Math.exp(-past / 0.4);
-      b.mid += (mid - b.mid) * k; b.wide += (wide - b.wide) * k; b.at = (b.at + past / time) % 1;
+      b.mid += (mid - b.mid) * k; b.wide += (wide - b.wide) * k; b.at += past / time;
+      if (b.at >= 1) { b.at %= 1; this._eyeBeat(); }   // the dimmest point: one pulse ends, the next begins
       const x = (t - b.next) / 2.6;
       if (x >= 1) b.next = t + 5 + 7 * Math.random(); else if (x > 0) this._iris = Math.sin(Math.PI * x) ** 2;
       return b.mid - b.wide * Math.cos(2 * Math.PI * b.at);
+    }
+
+    // the pupil of the human eye (step 741), as a share of its iris: wider while he listens or thinks, narrower while he speaks, at rest
+    // it drifts slowly; it gets there softly, with reduce motion at once
+    _widen(t, past, calm) {
+      const s = this._state, to = PUPIL[s] + (s === "idle" && !calm ? 0.022 * Math.sin(t * 0.53) + 0.012 * Math.sin(t * 1.37) : 0);
+      this._open = calm || !this._open ? to : this._open + (to - this._open) * (1 - Math.exp(-past / 0.45));
+      return this._open;
     }
 
     _drawWave(t, calm) {
@@ -1242,7 +1428,7 @@
     }
 
     _speakersSoon() {   // many states change in a second: the speaker list looks once
-      if (this._on && !this._later) this._later = setTimeout(() => { this._later = 0; if (this.panel && this.shadowRoot.activeElement !== this.$("select")) this._speakers(); }, 2000);
+      if (this._on && !this._later) this._later = setTimeout(() => { this._later = 0; if (this.panel && this.shadowRoot.activeElement !== this.$(".aloud select")) this._speakers(); }, 2000);
     }
 
     _sure(on) {   // CLEAN asks first, on the page itself; the question closes by itself
@@ -1261,8 +1447,10 @@
       try {
         const r = await this._hass.callWS({ type: "jarvis/virtual_ai_clear" });
         this._cleared = r.cleared;   // this CLEAN: the log that follows the save below is not one from another device
-        const p = await this._pipeline().catch(() => null);
-        if (p && p.other) await this._hass.callWS({ type: "jarvis/assist_history_clear", pipeline: p.id }).catch(() => {});   // another assistant answers here: its memory of this login (step 712)
+        // what the other assistants remember of this login (step 712): the picked one, and every one that was asked from this tab
+        const p = await this._pipeline().catch(() => null), others = new Set(this._used);
+        if (p && p.other) others.add(p.id);
+        for (const id of others) await this._hass.callWS({ type: "jarvis/assist_history_clear", pipeline: id }).catch(() => {});   // one that is gone: the rest still
         await this._hass.callWS({ type: "frontend/set_user_data", key: "jarvis_chat", value: { messages: [], removed: [], cleared: r.cleared } });   // also what the former Chat tab kept
         for (const o of gone) if (o.pic) URL.revokeObjectURL(o.pic);
         this._own = this._own.filter((o) => !gone.has(o));
@@ -1293,7 +1481,7 @@
       for (const [e, o] of twins) {
         o.kept = e.id; this._mine.add(e.id);
         o.a = o.a || e.a; if (o.a) o.bad = "";   // kept here too: the stored turn may leave the server's list before this visit ends
-        e.where = "This tab"; e.a = o.a; e.bad = o.bad; e.wait = o.wait; e.by = o.by;
+        e.where = "This tab"; e.a = o.a; e.bad = o.bad; e.wait = o.wait; e.by = o.by || e.by; e.none = o.none;
       }
       return stored.concat(this._own.filter((o) => !used.has(o)).map((o) => Object.assign({}, o, { t: new Date(o.t - this._skew).toISOString(), where: "This tab", own: true })))
         .sort((a, b) => Date.parse(b.t) - Date.parse(a.t));   // the most recent on top
@@ -1316,11 +1504,11 @@
       const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; };
       const items = rows.map((e) => {
         const li = el("li", e.own ? "own" : ""), meta = el("div", "meta", this._time(e.t) + " \u00b7 ");
-        meta.append(el("b", "", e.where + (e.by ? " \u00b7 JARVIS has no voice assistant in Home Assistant, " + e.by + " answers" : "")));
+        meta.append(el("b", "", e.where + (e.none ? " \u00b7 JARVIS has no voice assistant in Home Assistant, " + e.by + " answers" : "")));
         li.append(meta);
         if (e.q) li.append(el("div", "q", e.q));
         if (e.pic) { const i = document.createElement("img"); i.src = e.pic; i.alt = "Picture"; li.append(i); }
-        if (e.a || e.wait) { const a = el("div", "a"); a.append(el("i", "", e.by || "JARVIS"), e.a || "\u2026"); li.append(a); }
+        if (e.a || e.wait) { const a = el("div", "a"); a.append(el("i", "", (e.by || "JARVIS").toUpperCase()), e.a || "\u2026"); li.append(a); }
         if (e.bad) li.append(el("div", "bad", e.bad));
         return li;
       });
@@ -1336,11 +1524,82 @@
     // ------------------------------------------------------------------------------------------------ asking
     // the assistant that answers here is always JARVIS: the one whose conversation entity comes from this integration, whatever it is called.
     // Of several the preferred one, else the first; only a home without any gets its preferred assistant, and the log says so
-    async _pipeline() {
+    // the assistant of this tab's own questions: this login's pick, else JARVIS's own. kit: JARVIS's own whatever was picked
+    async _pipeline(kit) {
       const r = await this._hass.callWS({ type: "assist_pipeline/pipeline/list" }), all = r.pipelines || [], known = this._hass.entities || {};
       const jarvis = all.filter((p) => (known[p.conversation_engine] || {}).platform === "jarvis"), from = jarvis.length ? jarvis : all;
-      const p = from.find((x) => x.id === r.preferred_pipeline) || from[0];
-      return p ? Object.assign({}, p, { other: !jarvis.length }) : null;
+      const def = from.find((x) => x.id === r.preferred_pipeline) || from[0];
+      this._pipes = { all, def };
+      this._choices();
+      const p = kit ? def : this._pick;
+      return p ? Object.assign({}, p, { other: !this._isJarvis(p), none: !jarvis.length }) : null;
+    }
+
+    // ------------------------------------------------------------------------------------------------ which assistant (step 740)
+    get _used() { return [].concat((this.panel && this.panel._jhPrefGet(USED)) || []); }
+    _nowUsed(id) { if (!this._used.includes(id)) this.panel._jhPrefSet(USED, this._used.concat(id).slice(-20)); }
+    _isJarvis(p) { return ((this._hass.entities || {})[p.conversation_engine] || {}).platform === "jarvis"; }
+    get _pick() {
+      if (!this._pipes) return null;
+      const id = this.panel && this.panel._jhPrefGet(PICK);
+      return this._pipes.all.find((x) => x.id === id) || this._pipes.def || null;
+    }
+    _choices() {   // every pipeline of Home Assistant, by name
+      const list = this.$(".ai"), key = JSON.stringify(this._pipes.all.map((p) => [p.id, p.name]));
+      if (key !== this._choiceKey) {
+        this._choiceKey = key;
+        list.replaceChildren(...this._pipes.all.map((p) => new Option(p.name || p.id, p.id)));
+        list.hidden = !this._pipes.all.length;
+        this._pickedKey = null;
+      }
+      this._selected();
+    }
+    _selected() {   // the selector, the message box, the microphone and the eye follow the pick
+      const p = this._pick;
+      if (!p) return;
+      const other = !this._isJarvis(p), name = other ? p.name || "another assistant" : "JARVIS", key = JSON.stringify([p.id, name]);
+      if (key === this._pickedKey) return;
+      this._pickedKey = key;
+      this.$(".ai").value = p.id;
+      const box = this.$("#chat-input");
+      // while Hey JARVIS listens the box says so, and what it said before waits in dataset.hint (jarvis-panel.js _wakeShow)
+      if (box.dataset.hint === undefined) box.placeholder = "Ask or tell " + name; else box.dataset.hint = "Ask or tell " + name;
+      box.setAttribute("aria-label", "Command for " + name);
+      this._eyeSet(this._eyeFor(p));
+      this._abilities(p);
+      this._wake();
+    }
+    _eyeFor(p) {   // the eye's colour for this pipeline (step 743)
+      if (this._isJarvis(p)) return EYES.own;
+      const has = (text, word) => String(text || "").toLowerCase().includes(word);   // the engine first: a rename keeps the colour
+      const named = (x) => EYES.named.find(([word]) => has(x.conversation_engine, word)) || EYES.named.find(([word]) => has(x.name, word));
+      const hit = named(p);
+      if (hit) return hit[1];
+      const rest = this._pipes.all.filter((x) => !this._isJarvis(x) && !named(x));
+      return EYES.spare[Math.max(0, rest.findIndex((x) => x.id === p.id)) % EYES.spare.length];
+    }
+    _eyeSet(colour) {   // one colour is eased to; of a list the first is there at once, each pulse brings the next (_eyeBeat, _eyeNow)
+      this._turns = Array.isArray(colour[0]) ? colour : null;
+      this._hueStep = 0;
+      this._eyeWant = this._turns ? colour[0] : colour;
+      if (this._turns) this._eye = this._eyeWant.slice();
+    }
+    _eyeBeat() {   // a new pulse of the eye: the list's next colour is wanted
+      if (this._turns) this._eyeWant = this._turns[++this._hueStep % this._turns.length];
+    }
+    _eyeNow(past, calm) {   // eases to the colour wanted; the first one, and with reduce motion every one, is there at once
+      const want = this._eyeWant;
+      if (!this._pipes) return EYES.own;
+      if (this._turns) {   // in step with the pulse, whatever its length now: from the colour before at its trough to the new one at its peak
+        const k = this._hueStep && !calm ? Math.min(1, this._lungs.at / TURN) : 1, from = this._turns[(this._hueStep + this._turns.length - 1) % this._turns.length];
+        return this._eye = k < 1 ? from.map((x, i) => x + (want[i] - x) * k) : want.slice();
+      }
+      if (!this._eye || calm) this._eye = want.slice();
+      else this._eye = this._eye.map((x, i) => x + Math.max(-past / EASE, Math.min(past / EASE, want[i] - x)));
+      return this._eye;
+    }
+    _store(run, own) {   // another assistant's turn has finished: JARVIS's store has only his own; the server reads this one itself
+      if (run.via && own.q && own.a) Promise.resolve(this._hass.callWS({ type: "jarvis/virtual_ai_turn", pipeline: run.via })).catch(() => {});
     }
 
     _abilities(p) {
@@ -1379,11 +1638,11 @@
       const key = JSON.stringify([Object.keys(hass.states || {}).filter((id) => id.startsWith("media_player.")), set, this.panel._announceSpeaker]);
       if (!again && key === this._speakerKey && hass.entities === this._speakerKnown) return;
       this._speakerKey = key; this._speakerKnown = hass.entities;
-      const list = this.$("select"), html = this.panel._announceSpeakerOptions(this.panel._announceSpeaker || "");
+      const list = this.$(".aloud select"), html = this.panel._announceSpeakerOptions(this.panel._announceSpeaker || "");
       if (html !== this._speakerHtml) { this._speakerHtml = html; list.innerHTML = html; }
     }
     async _announce() {   // a text for the speakers, not for JARVIS
-      const words = this.$(".words"), message = words.value.trim(), speaker = this.$("select").value, b = this.$(".aloud button");
+      const words = this.$(".words"), message = words.value.trim(), speaker = this.$(".aloud select").value, b = this.$(".aloud button");
       if (!message || b.disabled) { words.focus(); return; }
       b.disabled = true;
       try {
@@ -1401,7 +1660,7 @@
       if (pics.length) { this.panel._chatTray = []; this.panel._chatTrayDraw(); this._askPics(text, pics); } else this._ask(text);
     }
 
-    ask(text) { return this._ask(text); }   // what Hey JARVIS heard
+    ask(text) { return this._ask(text); }   // what Hey JARVIS heard: the picked assistant answers it, as everything in this tab (step 744)
 
     _newRun(own, state, ended = false) { return { own, state, unsub: null, rec: null, mic: null, audio: null, level: 0, ended }; }
 
@@ -1441,7 +1700,7 @@
       }
       if (run.late) return;   // after the time limit the other pictures are still asked: the answers are in the log only
       try {
-        const p = said.length && !this._muted ? await this._pipeline() : null;
+        const p = said.length && !this._muted ? await this._pipeline(true) : null;
         if (!mine()) return;
         if (!p || !p.tts_engine) { this._finish(run); return; }
         run.said = said.join("\n");   // the voice says every picture's answer
@@ -1529,6 +1788,7 @@
       if (ev.type === "intent-end") {
         own.a = ((((d.intent_output || {}).response || {}).speech || {}).plain || {}).speech || "";
         if (own.a) own.bad = "";
+        this._store(run, own);
       } else if (ev.type === "error") { if (!own.a) own.bad = d.message || d.code || "This did not work"; }
       else if (ev.type !== "run-end") return;
       run.ended = true;
@@ -1558,13 +1818,13 @@
         if (this.panel) run.up = this.panel._jhHaUp();   // is Home Assistant up: asked beside the list of assistants, not after it
         const p = await this._pipeline();
         if (!mine()) return;
-        this._abilities(p);
         if (!p) throw new Error("No voice assistant is set up in Home Assistant");
-        if (p.other) { own.by = p.name || "another assistant"; this._paint(); }
+        run.pipe = p.id;
+        if (p.other) { this._nowUsed(p.id); run.via = p.id; own.by = p.name || "another assistant"; own.none = p.none; this._paint(); }
         if (text === null && !p.stt_engine) throw new Error("This voice assistant has no speech-to-text; you can type");
         const msg = { type: "assist_pipeline/run", pipeline: p.id, start_stage: text === null ? "stt" : "intent", end_stage: p.tts_engine && !this._muted ? "tts" : "intent",
-          input: text === null ? { sample_rate: run.rec.rate } : { text } };
-        if (this._conversation) msg.conversation_id = this._conversation;
+          input: text === null ? { sample_rate: run.rec.rate, ...this.panel._jhAudio(run.rec.rate) } : { text } };
+        if (this._conversation && (!this._conversationFor || this._conversationFor === p.id)) msg.conversation_id = this._conversation;   // each assistant has its own
         await this._listen(run, msg);
       } catch (e) { if (mine()) this._fail(run, (e && e.message) || String(e)); }
     }
@@ -1587,10 +1847,12 @@
       } else if (ev.type === "intent-end") {
         const out = d.intent_output || {};
         this._conversation = out.conversation_id || this._conversation;
+        this._conversationFor = run.pipe;
         const speech = ((out.response || {}).speech || {}).plain || {};
         own.a = (speech.speech || "").trim();
         own.wait = false;
         this._paint();
+        this._store(run, own);
         this._arm(run);   // and so does its voice
       } else if (ev.type === "tts-end") {
         const url = (d.tts_output || {}).url;
@@ -1620,7 +1882,7 @@
         if (pressed) { this._note("The answer could not be played; it is in the log."); return; }
         this._hold({ own: run.own, path });
         // heard from another tab (Hey JARVIS): the button cannot be seen there, so the panel says the answer
-        if (this._held && !this.isConnected) this.panel._jhSay(`Open Virtual AI to hear JARVIS: ${run.own.a}`);
+        if (this._held && !this.isConnected) this.panel._jhSay(`Open Virtual AI to hear ${run.own.by || "JARVIS"}: ${run.own.a}`);
       };
       audio.onended = over;
       audio.onerror = stuck;
@@ -1706,7 +1968,7 @@
     async _record(conn, run) {
       if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) throw new Error("The microphone needs the HTTPS address of Home Assistant");
       let stream;
-      try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+      try { stream = await navigator.mediaDevices.getUserMedia(this.panel._jhMic()); }
       catch (e) { throw new Error("Microphone not available: " + ((e && e.message) || e)); }
       const early = [];
       let hid = null, off = false, ended = false, pipe = null;

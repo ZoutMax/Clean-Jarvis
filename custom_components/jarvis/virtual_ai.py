@@ -8,8 +8,13 @@ is stored or deleted (SIGNAL) or this login's CLEAN moment changes. Nothing is s
 Mood: the newest answer, when JARVIS gave it a moment ago, also gets one word (MOODS) per sentence for the face (step 738; the page
 splits the answer the same way, so the numbers match). His own model is asked, once per answer: the classifier model when one is set, else
 the model he talks with (the same call as suggestion_advice.py). The log never waits for it: the words follow as a small message of their
-own, with the overall word of the answer. Another word: neutral; a failure: no words, neutral overall. The words of a private or other
-assistant are never given to a model here, and old entries are never rated.
+own, with the overall word of the answer. Another word: neutral; a failure: no words, neutral overall. The words of a private assistant
+are never given to a model here, nor those of another assistant unless this tab asked it (below), and old entries are never rated.
+
+Step 740: the tab may ask another assistant. JARVIS's store has only his own turns, so the page says when such a turn has finished
+(jarvis/virtual_ai_turn, only which pipeline) and the server reads the turn itself from the Assist memory of step 712 (assist_memory.py):
+nothing the browser says is written. It goes into the caller's own panel thread with the assistant's name, and is then shown, rated and CLEANed like
+JARVIS's. It is not part of what JARVIS remembers of the thread (apply.py 740b leaves it out of the seed). Never a private assistant's (owner_data.py), and not JARVIS's (his assistant stores its own).
 
 CLEAN (jarvis/virtual_ai_clear): this login's own conversation with JARVIS outside the household Chat is deleted from the store, from the
 long-term memory and from the conversation that is running. The browser keeps the moment of it with the login (user data jarvis_chat), and
@@ -50,6 +55,11 @@ MOOD_CALL = 12       # seconds the model gets for the words of one answer
 MOOD_WAIT = 30       # seconds a question waits for the ones before it
 _MOOD = "jarvis_virtual_ai_mood"
 CLEANED = "jarvis_virtual_ai_cleaned"   # {login: the moment of its last CLEAN}; conversation.py reads it
+TEXT = 8000       # characters of a question or an answer of another assistant that are kept
+TAKEN = "jarvis_virtual_ai_taken"   # {(login, assistant): when the newest turn that was taken over was said}
+TURN_WAIT, TURN_STEP, TURN_FRESH = 3, 0.2, 120   # seconds: for the Assist memory to have the turn, between looks, older is not taken
+# who answered a turn that was handed over, by the id of the answer's row (ids are never used twice)
+SPEAKERS = "CREATE TABLE IF NOT EXISTS virtual_ai_speakers (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"
 MOOD_PROMPT = ("You choose the facial expressions for a voice assistant that says the numbered sentences below. They can be in any "
                "language. For every sentence reply with its number and exactly one of these words, such as \"1 happy 2 neutral\", and "
                "nothing else: " + ", ".join(MOODS) + ".\n"
@@ -279,6 +289,28 @@ def _drop_memory(viewer: str, said: list) -> None:
             conn.close()
 
 
+def store_turn(viewer: str, q: str, a: str, name: str) -> None:
+    """One turn of another assistant into the caller's own panel thread, with its name."""
+    from . import database
+    with database._connect() as conn:
+        conn.execute(SPEAKERS)
+        for role, content in (("user", q), ("assistant", a)):
+            row = conn.execute("INSERT INTO conversations (timestamp, device_id, role, content, user_id) VALUES (?,?,?,?,?)",
+                               (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), PANEL, role, content, viewer))
+        conn.execute("INSERT INTO virtual_ai_speakers (id, name) VALUES (?, ?)", (row.lastrowid, name))
+    database.jh_tell(viewer)
+
+
+def _speakers(ids: list) -> dict:
+    """{row id: the assistant that answered} of those of these rows that were handed over."""
+    from . import database
+    if not ids:
+        return {}
+    with database._connect() as conn:
+        conn.execute(SPEAKERS)
+        return {r[0]: r[1] for r in conn.execute("SELECT id, name FROM virtual_ai_speakers WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)}
+
+
 async def async_entries(hass, viewer: str, limit: int = LIMIT) -> tuple:
     """(the log, when this login pressed CLEAN last)."""
     from . import optional_extras as oe
@@ -288,9 +320,17 @@ async def async_entries(hass, viewer: str, limit: int = LIMIT) -> tuple:
     await hass.async_add_executor_job(oe._chat_answers, pairs)   # an answer beyond the page edge; same login and device only
     out = [{"id": "c:%s" % p["id"], "t": _utc(p["t"]), "where": place(p["source"], rooms), "own": p["user_id"] == viewer,
             "q": str(p["q"]).rpartition(ASKED)[2], "a": p["a"]} for p in pairs]
+    names = await hass.async_add_executor_job(_speakers, [i for p in pairs for i in p["ids"]])
+    for e, p in zip(out, pairs):
+        by = next((names[i] for i in p["ids"] if i in names), None)
+        if by:
+            e["by"] = by
+    handed = [(e["q"].strip(), _when(e["t"])) for e in out if e.get("by")]   # the recording of the other assistants has these too
     for t in await oe._assist_rows(hass, viewer):   # a private assistant's turns are already left out
         if viewer and str(t.get("user") or "") == viewer:
-            out.append({"id": str(t.get("id")), "t": _utc(t.get("t")), "where": t.get("agent_name") or "Assist", "own": True, "q": t.get("q", ""), "a": t.get("a", "")})
+            if any(q == str(t.get("q", "")).strip()[:TEXT] and abs((_when(_utc(t.get("t"))) - at).total_seconds()) < MOOD_FRESH for q, at in handed):
+                continue
+            out.append({"id": str(t.get("id")), "t": _utc(t.get("t")), "where": t.get("agent_name") or "Assist", "own": True, "q": t.get("q", ""), "a": t.get("a", ""), "by": t.get("agent_name") or "Another assistant"})
     out.sort(key=lambda e: e["t"])
     after = await cleared_at(hass, viewer)
     if after:
@@ -433,6 +473,53 @@ async def ws_virtual_ai_clear(hass, connection, msg) -> None:
     connection.send_result(msg["id"], {"cleared": cleared})
 
 
+async def async_newest_turn(hass, user: str, engine):
+    """(question, answer) that this login had last with this assistant and that was not taken over yet, from the Assist memory of
+    step 712; None when it has none within TURN_WAIT seconds, or keeps none of this assistant."""
+    from .assist_memory import DATA
+    memory = hass.data.get(DATA)
+    agent = None if memory is None or memory.unhook is None else memory.agent_key(engine)
+    if agent is None:
+        return None
+    taken = hass.data.setdefault(TAKEN, {})
+    end = time.monotonic() + TURN_WAIT
+    while True:
+        said = memory.messages(user, agent)[-2:]
+        if [m["role"] for m in said] == ["user", "assistant"] and said[1].get("ts"):
+            at = _when(said[1]["ts"])
+            if (datetime.now(timezone.utc) - at).total_seconds() < TURN_FRESH and (user, agent) not in taken or at > taken.get((user, agent), at):
+                taken[(user, agent)] = at   # no await since it was read: two calls never take the same turn
+                return said[0]["text"], said[1]["text"]
+        if time.monotonic() >= end:
+            return None
+        await asyncio.sleep(TURN_STEP)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "jarvis/virtual_ai_turn", vol.Required("pipeline"): str})
+@websocket_api.async_response
+async def ws_virtual_ai_turn(hass, connection, msg) -> None:
+    """A turn that this tab had with another assistant has finished: it goes into the log of the caller's own login: {stored}. Which
+    assistant it was is read from Home Assistant's pipeline, what was said from the Assist memory; the page's word is only the signal."""
+    from . import optional_extras as oe
+    user = oe._viewer(connection)
+    try:
+        from homeassistant.components.assist_pipeline import async_get_pipeline
+        from homeassistant.helpers import entity_registry as er
+        from .owner_data import agent_owners
+        pipeline = async_get_pipeline(hass, msg["pipeline"])
+        engine = pipeline.conversation_engine
+        own = getattr(er.async_get(hass).async_get(engine), "platform", None) == "jarvis"
+        keep = bool(user) and not own and agent_owners(hass, engine) is None   # fails closed: not stored
+        turn = await async_newest_turn(hass, user, engine) if keep else None
+        if turn:
+            await hass.async_add_executor_job(store_turn, user, turn[0][:TEXT], turn[1][:TEXT], str(pipeline.name or "another assistant"))
+    except Exception as exc:  # noqa: BLE001 - no text of a conversation in the log
+        _LOGGER.warning("JARVIS: a turn could not be stored: %s", type(exc).__name__)
+        connection.send_error(msg["id"], "not_stored", "This turn could not be stored")
+        return
+    connection.send_result(msg["id"], {"stored": bool(turn)})
+
+
 def watch_store(hass) -> None:
     """SIGNAL for every turn that is stored or deleted: by JARVIS's assistant, the Chat history page or the recording of the other
     assistants (database.jh_tell, called by each of them). Their rows are written in the loop and in worker threads."""
@@ -446,3 +533,4 @@ def register(hass) -> None:
         watch_store(hass)
         websocket_api.async_register_command(hass, ws_virtual_ai_subscribe)
         websocket_api.async_register_command(hass, ws_virtual_ai_clear)
+        websocket_api.async_register_command(hass, ws_virtual_ai_turn)
