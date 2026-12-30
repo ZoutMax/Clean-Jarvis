@@ -9,6 +9,7 @@
 //             While he talks the face follows each sentence (step 738): first a hint from its words (HINTS), then the model's word; the time
 //             of a sentence comes from the length of the voice, else from a speaking rate. Nods, brows, eyes and a slight tilt go with it
 //   eyes      left a machine with a red light, right a human eye: a blue iris painted on a canvas, its pupil follows the state (step 741)
+//   me        the button ME (step 750): the whole head as the dark face of the right half, mirrored, without net, dots and lines; per login
 //   log       jarvis/virtual_ai_subscribe (virtual_ai.py decides who sees what, sends each change, and after it the moods of an answer, from
 //             JARVIS's model), newest at the top, plus this visit's own questions. CLEAN deletes this login's conversation (jarvis/virtual_ai_clear)
 //   command   text, pictures, microphone and INTERRUPT, through Home Assistant's Assist pipeline (JARVIS's own assistant, or the one this
@@ -23,6 +24,7 @@
   const STATES = { idle: "Idle", listening: "Listening", thinking: "Thinking", speaking: "Speaking" };
   const SATELLITE = { responding: "speaking", processing: "thinking", listening: "listening" };   // most active first
   const RETRY = 10000, SAME = 120000, SLACK = 5000;   // ms: a log that was refused is asked for again; a stored turn may be this tab's own question (not one from before it was sent, but for SLACK), and an answer is new enough to show its mood
+  const KNOWN = 1500; // ms: the head waits this long at most for the login's saved choices, so that the other view is not shown first
   const AGAIN = [5000, 15000, 30000, 60000];   // ms: a 3D head that did not come up is tried again after each of these
   const MIC = "M12,2A3,3 0 0,1 15,5V11A3,3 0 0,1 12,14A3,3 0 0,1 9,11V5A3,3 0 0,1 12,2M19,11C19,14.53 16.39,17.44 13,17.93V21H11V17.93C7.61,17.44 5,14.53 5,11H7A5,5 0 0,0 12,16A5,5 0 0,0 17,11H19Z";
 
@@ -65,7 +67,7 @@
   const EYES = { own: [1, 0, 0], named: [["claude", [1, 0.38, 0]], ["bank", [0.1, 0.42, 1]], ["custom", [[0, 0.2, 1], [1, 1, 1], [1, 0, 0]]], ["anonym", [1, 0.94, 0.85]]],
     spare: [[1, 0, 0.75], [0, 0.85, 1], [0.55, 0.22, 1], [1, 0.82, 0]] };   // magenta, cyan, violet, yellow
   // EASE: seconds from one colour to the next. TURN: the share of a pulse, from its dimmest point to its brightest, a list's change takes
-  const EASE = 0.5, TURN = 0.5, PICK = "jarvis_vai_pipeline", USED = "jarvis_vai_used";   // USED: the other assistants this login asked from here, for CLEAN
+  const EASE = 0.5, TURN = 0.5, PICK = "jarvis_vai_pipeline", USED = "jarvis_vai_used", ME = "jarvis_vai_me";   // USED: the other assistants this login asked from here, for CLEAN
 
   // ------------------------------------------------------------------------------------------ what he says, sentence by sentence (step 738)
   const RATE = 15, PAUSE = 6;   // characters spoken in a second when no voice tells the length; the pause after a sentence, in characters
@@ -264,18 +266,20 @@
     vec3 violet(vec3 p) { float v = smoothstep(0.62, 1.0, p.y) + smoothstep(-0.42, -0.78, p.y) + exp(-pow((p.x + 0.13) * 11.0, 2.0) - pow((p.y + 0.28) * 7.0, 2.0)); return mix(vec3(0.22, 0.33, 1.0), vec3(0.60, 0.24, 1.0), clamp(v, 0.0, 1.0)); }
     uniform float red; float ember(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / vec2(0.165, 0.125); return red * exp(-dot(d, d)); }
     bool orbit(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / ${EYE.r}; return dot(d, d) < 0.97 && p.z < ${EYE.z} + 0.146 * sqrt(1.0 - dot(d, d)); }   // the red eye's light on the skin and the net around it`;
+  // me (step 750): 1 shows the right half's skin on both halves, the left one lit as its mirror image, without the printed dots and the coloured lamps
   const SKIN_V = `
+    uniform float me;
     attribute vec3 open; attribute vec3 bend; attribute float light; varying vec3 vO; varying vec3 vN; varying vec3 vV; varying float vL;
-    void main() { vec4 v = modelViewMatrix * vec4(position + open, 1.0); vO = position; vL = light; vN = normalMatrix * (normal + bend); vV = -v.xyz; gl_Position = projectionMatrix * v; }`;
+    void main() { vec4 v = modelViewMatrix * vec4(position + open, 1.0); vO = position; vL = light; vec3 b = normal + bend; if (me > 0.5 && position.x < 0.0) b.x = -b.x; vN = normalMatrix * b; vV = -v.xyz; gl_Position = projectionMatrix * v; }`;
   const SKIN_F = LIGHT + `
-    uniform float glow; uniform float scan; uniform float unit; uniform vec3 lampL; uniform vec3 lampR; varying vec3 vO; varying vec3 vN; varying vec3 vV; varying float vL;
+    uniform float me; uniform float glow; uniform float scan; uniform float unit; uniform vec3 lampL; uniform vec3 lampR; varying vec3 vO; varying vec3 vN; varying vec3 vV; varying float vL;
     float spot(vec2 p, vec2 c, vec2 s) { vec2 d = (p - c) / s; return exp(-dot(d, d)); }
     void main() {
-      if (orbit(vO)) discard;   // inside the socket there is only the machine
+      if (me < 0.5 && orbit(vO)) discard;   // inside the socket there is only the machine
       vec3 n = normalize(vN), e = normalize(vV), h = normalize(vec3(-0.45, 0.42, 0.8) + e);
       float rim = 1.0 - clamp(dot(n, e), 0.0, 1.0), open = smoothstep(0.25, 0.95, vL), shade = open * (0.35 + 0.65 * open);
       vec3 c;
-      if (-vV.x < 0.0) {   // the left half: deep blue under the net, lighter where the face comes forward
+      if (me < 0.5 && -vV.x < 0.0) {   // the left half: deep blue under the net, lighter where the face comes forward
         float lit = pow(max(0.0, dot(n, normalize(vec3(0.42, 0.18, 0.9)))), 5.0);
         vec3 v = violet(vO);
         c = vec3(0.016, 0.016, 0.062) + mix(vec3(0.10, 0.17, 0.42), v * 0.35, 0.35) * lit * shade * (0.75 + 0.35 * glow) + v * (0.10 * rim + 0.55 * pow(rim, 4.0)) * (0.7 + 0.5 * glow) + hue(vec3(0.26, 0.008, 0.02)) * ember(vO) * (0.35 + 0.65 * max(0.0, dot(n, normalize(vec3(-${EYE.x}, ${EYE.y}, 1.12) - vO))));
@@ -286,8 +290,8 @@
         c += vec3(0.02, 0.11, 0.17) * smoothstep(0.45, 0.85, rim) * (0.8 + 0.4 * glow);   // the edge lets a little light through
         vec2 p = vO.xy, g = p * 88.0; g.x += step(1.0, mod(g.y, 2.0)) * 0.5;   // fine printed dots on forehead, nose, cheek and chin
         float dots = smoothstep(0.34, 0.2, length(fract(g) - 0.5)) * min(1.0, unit * 0.8), where = spot(p, vec2(0.06, 0.55), vec2(0.17, 0.16)) + spot(p, vec2(0.1, -0.83), vec2(0.13, 0.09)) + spot(p, vec2(0.52, -0.42), vec2(0.07, 0.14)) + spot(p, vec2(0.03, -0.02), vec2(0.05, 0.12));
-        c += vec3(0.12, 0.30, 0.33) * dots * min(1.0, where) * 0.55;
-        c += lampR * (0.26 * pow(max(0.0, dot(n, normalize(vec3(0.85, 0.4, 0.35)))), 2.0) * (0.3 + 0.7 * shade) + 0.14 * rim * rim);
+        c += vec3(0.12, 0.30, 0.33) * dots * min(1.0, where) * 0.55 * (1.0 - me);
+        c += lampR * (0.26 * pow(max(0.0, dot(n, normalize(vec3(0.85, 0.4, 0.35)))), 2.0) * (0.3 + 0.7 * shade) + 0.14 * rim * rim) * (1.0 - me);   // the plain face keeps its grey
       }
       c += mix(vec3(0.35, 0.3, 1.0), vec3(0.1, 0.9, 0.7), step(0.0, -vV.x)) * exp(-pow((vO.y - scan) * 11.0, 2.0)) * 0.22;
       gl_FragColor = vec4(c, smoothstep(-1.22, -1.0, vO.y) * smoothstep(0.75, 0.6, abs(vO.x) - max(0.0, vO.y + 0.9) * 3.0));
@@ -378,7 +382,7 @@
   };
   const EYE_V = `varying vec3 vO; varying vec3 vN; void main() { vO = position; vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
   const EYE_F = `
-    uniform float glow; uniform float unit; uniform vec2 look; uniform float pupil; uniform sampler2D irisMap; varying vec3 vO; varying vec3 vN;
+    uniform float me; uniform float red; uniform vec3 eyeCol; uniform float glow; uniform float unit; uniform vec2 look; uniform float pupil; uniform sampler2D irisMap; varying vec3 vO; varying vec3 vN;
     void main() {
       vec2 p = vO.xy * 0.161 - look; float d = length(p), r = 0.0715;
       vec3 n = normalize(vN), c = vec3(0.20, 0.225, 0.285) * (0.35 + 0.65 * pow(max(0.0, dot(n, normalize(vec3(-0.35, 0.05, 0.95)))), 2.0));
@@ -387,7 +391,8 @@
       vec3 iris = texture2D(irisMap, 0.5 + 0.5 * drawn * p / max(d, 0.0001)).rgb;
       iris *= (0.56 + 0.28 * max(0.0, dot(n, normalize(vec3(-0.35, 0.3, 0.9))))) * (1.0 + 0.18 * smoothstep(0.02, -0.05, p.y));   // lit from above, the light gathers low
       c = mix(iris, c, smoothstep(r, r + 0.003, d));
-      c += vec3(0.18, 0.85, 0.88) * exp(-pow((d - r) * 330.0, 2.0)) * 0.95;
+      if (me < 0.5) c += vec3(0.18, 0.85, 0.88) * exp(-pow((d - r) * 330.0, 2.0)) * 0.95;
+      else c = mix(c, eyeCol * (0.80 - 0.30 * out1 * out1 / pupil / pupil) * (0.45 + 0.50 * red), smoothstep(1.06, 0.88, out1 / pupil));   // the plain face: no ring around the iris, and a pupil in the light of the mechanical eye
       c *= smoothstep(0.075, 0.03, vO.y * 0.161) * 0.75 + 0.25;
       c = mix(c, vec3(0.93, 0.97, 1.0), 0.92 * smoothstep(0.017, 0.004, length(p - vec2(-0.027, 0.025))));   // the catchlight
       gl_FragColor = vec4(c, 1.0);
@@ -445,7 +450,7 @@
       this.camera = new T.PerspectiveCamera(10, 1, 1, 60);   // from far away, as in a drawing
       this.group = new T.Group();
       this.weights = new Float32Array(RIG.length); this._was = new Float32Array(RIG.length).fill(-1);
-      this.uniforms = { glow: { value: 0 }, scan: { value: 9 }, aim: { value: 0 }, unit: { value: 1 }, room: { value: new T.Vector2(1, 1) }, look: { value: new T.Vector2() }, red: { value: 0.7 }, iris: { value: 0 }, pupil: { value: PUPIL.idle }, irisMap: { value: new T.CanvasTexture(paintIris()) }, lampL: { value: new T.Color() }, lampR: { value: new T.Color() }, eyeCol: { value: new T.Vector3(...EYES.own) } };
+      this.uniforms = { glow: { value: 0 }, scan: { value: 9 }, me: { value: 0 }, aim: { value: 0 }, unit: { value: 1 }, room: { value: new T.Vector2(1, 1) }, look: { value: new T.Vector2() }, red: { value: 0.7 }, iris: { value: 0 }, pupil: { value: PUPIL.idle }, irisMap: { value: new T.CanvasTexture(paintIris()) }, lampL: { value: new T.Color() }, lampR: { value: new T.Color() }, eyeCol: { value: new T.Vector3(...EYES.own) } };
       this.lamps(0);
       const part = (vertexShader, fragmentShader, own, extra) => new T.ShaderMaterial(Object.assign({ vertexShader, fragmentShader: "precision highp float;\n" + fragmentShader, transparent: true, depthWrite: false,
         blending: T.AdditiveBlending, uniforms: Object.assign({}, this.uniforms, own) }, extra));
@@ -472,7 +477,7 @@
       }
       for (let i = 0; i < count; i++) { gap[i] /= many[i] || 1; if (at[i * 3] < 0.12) left.push(i); }
       skin.setIndex(tri);
-      add(new T.Mesh(skin, part(SKIN_V, SKIN_F, {}, { depthWrite: true, blending: T.NormalBlending, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 })), 1);
+      const face = add(new T.Mesh(skin, part(SKIN_V, SKIN_F, {}, { depthWrite: true, blending: T.NormalBlending, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 })), 1);
 
       // the left half: a fine net of lines and points
       for (const [Kind, index, dots, order] of [[T.LineSegments, wire, 0, 2], [T.Points, left, 1, 3]]) {
@@ -506,6 +511,9 @@
       const eye = add(new T.Mesh(new T.SphereGeometry(1, 40, 28), part(EYE_V, EYE_F, {}, { depthWrite: true, transparent: false, blending: T.NoBlending })), 0);
       eye.position.set(EYE.x, EYE.y, EYE.z); eye.scale.set(EYE.r, EYE.r, 0.148);
       this._machine(part, add);
+      this._lookL = new T.Vector2();   // the left eye of the plain face (step 750), the mirror image of the right one; it looks the same way
+      const twin = add(new T.Mesh(eye.geometry, part(EYE_V, EYE_F, { look: { value: this._lookL } }, { depthWrite: true, transparent: false, blending: T.NoBlending })), 0);
+      twin.position.set(-EYE.x, EYE.y, EYE.z); twin.scale.copy(eye.scale); twin.visible = false;
 
       // the frame around the right eye: faint at rest, bright while he listens or thinks
       const bar = (list, x0, y0, x1, y1, c, a, line, halo) => list.push([[...sheet(x0, y0), 0.5], [...sheet(x1, y1), 0.5], [...c, a], [line, halo, 0]]);
@@ -522,6 +530,8 @@
       for (const [y0, y1, c, a, w, g] of [[-60, 28, [0.40, 0.36, 0.8], 0.45, 1.5, 0], [28, 200, [0.24, 0.62, 0.72], 0.8, 2, 10], [200, 470, [0.30, 0.86, 0.95], 1, 2.6, 18], [470, 679, [0.34, 0.72, 1], 0.9, 2.4, 16], [679, 780, [0.2, 0.5, 0.6], 0.5, 1.5, 0]]) bar(fixed, 603, y0, 603, y1, c, a, w, g);
       add(this._strips(fixed, part(LINE_V, LINE_F, { show: { value: 1 } }, BRIGHT)), 7, stands);
       this.scene.add(this.group, stands);
+      this.plain = false; this._twin = twin;
+      this._drawn = this.group.children.filter((o) => ![face, eye, twin].includes(o)).concat(stands);   // what the plain face goes without
       this.camera.position.set(0, 1 - 318.5 / 324, 13);
       this.pose({});
     }
@@ -568,6 +578,14 @@
       const halo = add(new T.Mesh(new T.PlaneGeometry(0.9, 0.9), part(HALO_V, HALO_F, {}, { depthTest: false })), 4, home); halo.position.z = 0.16;
       this.ember = new T.PointLight(0xff1408, 1, 0.42, 1.4); this.ember.position.set(0, 0, 0.135); look.add(this.ember);
       const key = new T.DirectionalLight(0xe6efff, 0.7); key.position.set(-2, 3, 4); this.scene.add(key);
+    }
+    // the whole head as the plain face, or back (step 750): the same skin and light, only what is shown on it changes
+    me(on) {
+      if (on === this.plain) return;
+      this.plain = on; this.uniforms.me.value = on ? 1 : 0;
+      for (const o of this._drawn) o.visible = !on;
+      this._twin.visible = on;
+      this._was.fill(-1);   // the lines and landmarks were not moved meanwhile: the next pose() does
     }
     eye(rgb) { this.uniforms.eyeCol.value.set(...rgb); }
     // which pairs of landmarks may be linked, worked out once, and the slots the links are drawn from
@@ -658,6 +676,7 @@
     }
     // past: seconds since the last picture. With reduce motion the net is the one of head.bin and stays
     rewire(past, calm) {
+      if (this.plain) return;
       const w = this.wires;
       if (calm) { if (w.changed) this._asBuilt(); return; }
       for (let k = 0; k < w.size; k++) {
@@ -699,6 +718,7 @@
         for (let i = 0, k = 0; i < id.length; i++) for (let c = id[i] * 3, e = c + 3; c < e; c++, k++) { o[c] += dp[k] * w; b[c] += dn[k] * w; }
       }
       open.needsUpdate = bend.needsUpdate = true;
+      if (this.plain) return;
       const p = this.at, s = m.at;
       for (let i = 0; i < m.points; i++) for (let c = 0; c < 3; c++) p[i * 3 + c] = onSkin(m.corners, m.ties, i, c, s, o) + m.ties[i * 5 + 2 + c];
       this.dots.array.set(p.subarray(0, m.nodes * 3)); this.dots.needsUpdate = true;
@@ -733,8 +753,9 @@
       const u = this.uniforms;
       u.red.value = red; u.iris.value = iris; this.ember.intensity = 0.1 + 1.15 * u.red.value;
       this.machine.rotation.set(look ? -9 * look[1] : 0, look ? 9 * look[0] : 0, 0);
-      u.glow.value = glow; u.scan.value = scan; u.aim.value = aim;
+      u.glow.value = glow; u.scan.value = this.plain ? 9 : scan; u.aim.value = aim;
       u.look.value.set(-0.0043 - turn * 0.1 + (look ? look[0] : 0), -0.0142 + nod * 0.1 + (look ? look[1] : 0));   // the look stays with you
+      this._lookL.set(u.look.value.x + 0.0086, u.look.value.y);
       this.group.rotation.set(nod, turn, tilt);
       this.renderer.render(this.scene, this.camera);
     }
@@ -827,8 +848,15 @@
     .wave { flex: 0 0 auto; width: 100%; height: 44px; display: block; filter: drop-shadow(0 0 6px rgba(0, 242, 254, 0.8)); }
     .state { flex: 0 0 auto; padding: 2px 0 14px; text-align: center; font-family: var(--font-display); font-size: 14px; font-weight: 700; letter-spacing: 0.42em; text-indent: 0.42em;
       text-transform: uppercase; color: var(--cyan); text-shadow: 0 0 12px var(--cyan-glow); }
+    .me, .me:hover:not(:disabled) { position: absolute; top: 0; right: 0; z-index: 1; min-width: 0; width: 44px; height: 44px; padding: 8px 8px 0 0; align-items: flex-start; justify-content: flex-end; background: none; border: 0; }   /* the finger's room; what is seen is half of it */
+    .me span { width: 24px; height: 22px; display: flex; align-items: center; justify-content: center; letter-spacing: 0; background: var(--cyan-faint); border: 1px solid var(--cyan-dim); border-radius: 4px; }
+    .me:hover span { background: rgba(0, 242, 254, 0.16); }
+    .me[aria-pressed="true"] span { background: rgba(0, 242, 254, 0.24); border-color: var(--cyan); }
+    .me:focus-visible { outline: none; }
+    .me:focus-visible span { outline: 2px solid var(--cyan); outline-offset: 2px; }
     .play { flex: 0 0 auto; align-self: center; height: 44px; padding: 0 22px; margin: 0 0 8px; }
     .state[data-s="idle"] { color: var(--cyan-dim); text-shadow: none; }
+    .state.loading { color: var(--red); text-shadow: none; }
     .say { grid-area: say; padding: 12px; container-type: inline-size; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; }
     .tools { flex: 1 1 100%; display: flex; gap: 8px; }
@@ -928,6 +956,7 @@
         <div class="page">
           <section class="box face" aria-label="JARVIS">
             <div class="stage"><canvas class="back" aria-hidden="true"></canvas><canvas class="head" aria-hidden="true"></canvas><p hidden></p></div>
+            <button class="me" type="button" aria-pressed="false" title="Me: the whole head as a plain face" hidden><span>Me</span></button>
             <canvas class="wave" aria-hidden="true"></canvas>
             <div class="state" role="status" data-s="idle">Idle</div>
             <button class="play" type="button" hidden>Play answer</button>
@@ -985,6 +1014,7 @@
       this.$(".mic").addEventListener("click", () => this._speak());
       this.$(".stop").addEventListener("click", () => this.interrupt());
       this.$(".play").addEventListener("click", () => this._replay());
+      this.$(".me").addEventListener("click", () => { this.panel._jhPrefSet(ME, !this._me); this._meShow(); });
       this.$(".stage").addEventListener("click", () => { if (this._failed) this._start3d(); });
       this.$(".list").addEventListener("scroll", (e) => { this._stick = e.currentTarget.scrollTop < 40; }, { passive: true });   // at the top = following the newest
     }
@@ -992,7 +1022,7 @@
     set hass(hass) {
       const first = !this._hass;
       this._hass = hass;
-      this._selected();   // the login's choice may have just arrived
+      this._selected(); this._meShow();   // the login's choices may have just arrived
       if (this._states !== hass.states) { this._states = hass.states; this._follow(); this._lampsRead(); this._speakersSoon(); }
       const run = this._run;
       if (run && !(run.audio && run.playing) && hass.connected === false) { this._stopAudio(run); this._fail(run, "The connection to Home Assistant was lost"); }   // also a voice still loading
@@ -1105,9 +1135,31 @@
         if (s === "speaking") this._talkStart();
         else if (s !== "idle") this._talk = null;
         const el = this.$(".state");
-        el.dataset.s = s; el.textContent = STATES[s];
+        el.dataset.s = s;
       }
+      // step 748: the model of the asked assistant is still loading
+      const el = this.$(".state"), loading = !!(this._run && this._run.loading), label = loading ? "Loading model" : STATES[s];
+      el.classList.toggle("loading", loading);
+      if (el.textContent !== label) el.textContent = label;
       this._wake();
+    }
+
+    // step 748: asked as the question is sent (jarvis/assistant_ready, step 711: false only when the assistant's own server says that
+    // its model is not in memory). The line says so until the first sign of an answer, and never longer than 180 s.
+    async _ready(run) {
+      let r = null;
+      try { r = await this._hass.callWS({ type: "jarvis/assistant_ready", pipeline: run.pipe }); } catch (e) { return; }   // not known: no line
+      if (!r || r.ready !== false || run.answered || run.ended || this._run !== run) return;
+      run.loading = true;
+      run.loadTimer = setTimeout(() => this._answered(run), this._loadWait ?? 180000);
+      this._show();
+    }
+    _answered(run) {
+      run.answered = true;
+      clearTimeout(run.loadTimer);
+      if (!run.loading) return;
+      run.loading = false;
+      if (this._run === run) this._show();
     }
 
     // ------------------------------------------------------------------------------------------------ the picture
@@ -1119,10 +1171,12 @@
       this._trying = true;
       const p = this.$(".stage p");
       try {
-        const [T, m] = await Promise.all([loadThree(), loadMesh()]);
+        const saved = Promise.race([this.panel && this.panel._jhPrefsReady, new Promise((done) => setTimeout(done, KNOWN))]);
+        const [T, m] = await Promise.all([loadThree(), loadMesh(), saved]);
         if (!this._on || this._head) return;
         const c = this._canvas();   // a canvas that was once refused is not used again
         this._head = new Head(T, c, m);
+        this._meShow();   // before its first picture
         c.addEventListener("webglcontextlost", (e) => e.preventDefault());   // so that the browser gives it back
         c.addEventListener("webglcontextrestored", () => { if (this._head && c === this.$(".head")) { this._drop(); this._start3d(); } });
         p.hidden = true;
@@ -1144,7 +1198,16 @@
       this.$(".head").replaceWith(c);
       return c;
     }
-    _drop() { this._head.gone(); this._head = null; this._canvas(); }
+    _drop() { this._head.gone(); this._head = null; this._canvas(); this._meShow(); }
+
+    // ME (step 750): the choice of this login; without a 3D head there is nothing to switch
+    get _me() { return !!this.panel && this.panel._jhPrefGet(ME) === true; }
+    _meShow() {
+      const on = this._me, b = this.$(".me");
+      b.hidden = !this._head;
+      if (b.getAttribute("aria-pressed") !== String(on)) b.setAttribute("aria-pressed", String(on));
+      if (this._head && this._head.plain !== on) { this._head.me(on); this._wake(); }
+    }
 
     _fit() {
       if (!this._on) return;
@@ -1407,6 +1470,14 @@
           this._own = this._own.filter((o) => o.t - this._skew > at || (this._run && this._run.own === o));
           this._conversation = null;
         }
+        const by = r.cleared_by || {}, seen = this._by;   // step 749: CLEAN of one assistant, here or on another device
+        this._by = Object.keys(by).length ? by : this._by;
+        if (this._byRead) for (const [k, v] of Object.entries(by)) {
+          const when = Date.parse(v);
+          if (when > (Date.parse((seen || {})[k] || "") || 0))
+            this._own = this._own.filter((o) => this._keyOf(o) !== k || o.t - this._skew > when || (this._run && this._run.own === o));
+        }
+        this._byRead = true;
         this._feel();
         this._retell();
       }
@@ -1433,6 +1504,8 @@
 
     _sure(on) {   // CLEAN asks first, on the page itself; the question closes by itself
       this.$(".sure").hidden = !on; this.$(".clean").hidden = on;
+      const p = this._pick, name = p && !this._isJarvis(p) ? p.name || "another assistant" : "JARVIS";   // step 749: whose
+      if (on) this.$(".sure span").textContent = `Delete the conversation with ${name} on every device? ${name} forgets it.`;
       clearTimeout(this._sureEnd);
       if (on) { this._sureEnd = setTimeout(() => this._sure(false), 10000); this.$(".no").focus(); }
     }
@@ -1443,25 +1516,34 @@
       this.interrupt();
       this._note("");
       const talk = this._conversation, gone = new Set(this._own);   // what is asked from here on stays (by the row itself: no clock needed)
-      this._conversation = null;   // a question asked while this is under way begins a new conversation
+      const p = this._pick;   // step 749: only the picked assistant's turns, memory and conversation
+      if (this._talksWith(p)) this._conversation = null;   // a question asked while this is under way begins a new conversation
+      const begun = this._conversation;
       try {
-        const r = await this._hass.callWS({ type: "jarvis/virtual_ai_clear" });
-        this._cleared = r.cleared;   // this CLEAN: the log that follows the save below is not one from another device
-        // what the other assistants remember of this login (step 712): the picked one, and every one that was asked from this tab
-        const p = await this._pipeline().catch(() => null), others = new Set(this._used);
-        if (p && p.other) others.add(p.id);
-        for (const id of others) await this._hass.callWS({ type: "jarvis/assist_history_clear", pipeline: id }).catch(() => {});   // one that is gone: the rest still
-        await this._hass.callWS({ type: "frontend/set_user_data", key: "jarvis_chat", value: { messages: [], removed: [], cleared: r.cleared } });   // also what the former Chat tab kept
-        for (const o of gone) if (o.pic) URL.revokeObjectURL(o.pic);
-        this._own = this._own.filter((o) => !gone.has(o));
-        this._entries = (this._entries || []).filter((e) => Date.parse(e.t) > Date.parse(r.cleared));   // both are times of Home Assistant
+        const r = await this._hass.callWS(Object.assign({ type: "jarvis/virtual_ai_clear" }, p ? { pipeline: p.id } : {}));
+        const hit = (e) => !r.keys || r.keys.includes(this._keyOf(e));
+        if (r.keys) this._by = Object.assign({}, this._by, ...r.keys.map((k) => ({ [k]: r.cleared })));
+        else this._cleared = r.cleared;   // this CLEAN: the log that follows the save below is not one from another device
+        // what the picked assistant remembers of this login (step 712); JARVIS's own CLEAN does his
+        if (p && !this._isJarvis(p)) await this._hass.callWS({ type: "jarvis/assist_history_clear", pipeline: p.id }).catch(() => {});
+        await this._hass.callWS({ type: "frontend/set_user_data", key: "jarvis_chat",   // also what the former Chat tab kept
+          value: Object.assign({ messages: [], removed: [], cleared: this._cleared || "" }, this._by ? { by: this._by } : {}) });
+        for (const o of gone) if (o.pic && hit(o)) URL.revokeObjectURL(o.pic);
+        this._own = this._own.filter((o) => !gone.has(o) || !hit(o));
+        this._entries = (this._entries || []).filter((e) => !hit(e) || Date.parse(e.t) > Date.parse(r.cleared));   // both are times of Home Assistant
         this._mood = "";
         this._talk = null;
         this._paint();
       } catch (e) {
-        this._conversation = this._conversation || talk;
+        this._conversation = this._conversation || begun || talk;
         this._note("Not everything was deleted: " + ((e && e.message) || e));
       }
+    }
+
+    _talksWith(p) {   // is the running conversation this assistant's (step 749)
+      const held = this._pipes && this._pipes.all.find((x) => x.id === this._conversationFor);
+      if (!p || !held) return true;
+      return this._isJarvis(p) ? this._isJarvis(held) : held.id === p.id;
     }
 
     // stored turns and this visit's own questions, each question once
@@ -1481,10 +1563,25 @@
       for (const [e, o] of twins) {
         o.kept = e.id; this._mine.add(e.id);
         o.a = o.a || e.a; if (o.a) o.bad = "";   // kept here too: the stored turn may leave the server's list before this visit ends
-        e.where = "This tab"; e.a = o.a; e.bad = o.bad; e.wait = o.wait; e.by = o.by || e.by; e.none = o.none;
+        e.where = "This tab"; e.a = o.a; e.bad = o.bad; e.wait = o.wait; e.by = o.by || e.by; e.agent = o.agent || e.agent; e.none = o.none;
       }
       return stored.concat(this._own.filter((o) => !used.has(o)).map((o) => Object.assign({}, o, { t: new Date(o.t - this._skew).toISOString(), where: "This tab", own: true })))
+        .filter(this._ofPick())
         .sort((a, b) => Date.parse(b.t) - Date.parse(a.t));   // the most recent on top
+    }
+
+    // step 749: the log shows the picked assistant's turns. JARVIS's own name nobody; another one's are known by its conversation
+    // entity, older ones by the name. A picture asked here stays (JARVIS answers it whatever is picked, and it is stored nowhere)
+    _ofPick() {
+      const p = this._pick;
+      if (!p) return () => true;
+      const jarvis = this._isJarvis(p);
+      return (e) => !!e.pic || (jarvis ? this._keyOf(e) === "jarvis" : e.agent ? e.agent === p.conversation_engine : e.by === p.name);
+    }
+    _keyOf(e) {   // whose turn: as the server names it (virtual_ai.py _whose)
+      if (e.pic) return "jarvis";
+      if (e.agent) return this._isJarvis({ conversation_engine: e.agent }) ? "jarvis" : e.agent;
+      return e.by ? "name:" + e.by : "jarvis";
     }
 
     _time(iso) {
@@ -1545,6 +1642,9 @@
       return this._pipes.all.find((x) => x.id === id) || this._pipes.def || null;
     }
     _choices() {   // every pipeline of Home Assistant, by name
+      const calls = JSON.stringify(this._pipes.all.map((p) => [p.id, p.wake_word_entity, p.wake_word_id, p.stt_engine]));
+      if (this._calls && calls !== this._calls && this.panel && this.panel._wakeRepick) this.panel._wakeRepick();   // other wake words: the ear listens anew (step 746)
+      this._calls = calls;
       const list = this.$(".ai"), key = JSON.stringify(this._pipes.all.map((p) => [p.id, p.name]));
       if (key !== this._choiceKey) {
         this._choiceKey = key;
@@ -1567,6 +1667,7 @@
       box.setAttribute("aria-label", "Command for " + name);
       this._eyeSet(this._eyeFor(p));
       this._abilities(p);
+      this._paint();   // the log follows (step 749)
       this._wake();
     }
     _eyeFor(p) {   // the eye's colour for this pipeline (step 743)
@@ -1806,6 +1907,8 @@
       this._sound();
       this._mood = "";
       const own = { id: "t" + Date.now() + Math.random(), t: Date.now(), q: text || "", a: "", wait: text !== null };
+      const now = this._pick;   // whose row it is, from the start (step 749)
+      if (now && !this._isJarvis(now)) { own.agent = now.conversation_engine; own.by = now.name || "another assistant"; }
       const run = this._run = this._newRun(own, text === null ? "listening" : "thinking");
       const mine = () => this._run === run;
       if (text !== null) this._keep(own);
@@ -1820,11 +1923,18 @@
         if (!mine()) return;
         if (!p) throw new Error("No voice assistant is set up in Home Assistant");
         run.pipe = p.id;
-        if (p.other) { this._nowUsed(p.id); run.via = p.id; own.by = p.name || "another assistant"; own.none = p.none; this._paint(); }
+        own.agent = p.other ? p.conversation_engine : undefined;
+        if (!p.other) delete own.by;
+        if (p.other) { this._nowUsed(p.id); run.via = p.id; own.by = p.name || "another assistant"; own.none = p.none; }
+        this._paint();
         if (text === null && !p.stt_engine) throw new Error("This voice assistant has no speech-to-text; you can type");
         const msg = { type: "assist_pipeline/run", pipeline: p.id, start_stage: text === null ? "stt" : "intent", end_stage: p.tts_engine && !this._muted ? "tts" : "intent",
           input: text === null ? { sample_rate: run.rec.rate, ...this.panel._jhAudio(run.rec.rate) } : { text } };
         if (this._conversation && (!this._conversationFor || this._conversationFor === p.id)) msg.conversation_id = this._conversation;   // each assistant has its own
+        if (text !== null) {   // before the run: its own start loads the model. A slow answer does not hold the question back
+          await Promise.race([this._ready(run), new Promise((ok) => setTimeout(ok, 1000))]);
+          if (!mine()) return;
+        }
         await this._listen(run, msg);
       } catch (e) { if (mine()) this._fail(run, (e && e.message) || String(e)); }
     }
@@ -1832,7 +1942,9 @@
     _keep(own) { if (!this._own.includes(own)) { this._own = this._own.concat(own).slice(-40); this._stick = true; } this._paint(); }
 
     _event(run, ev) {
-      const d = ev.data || {}, own = run.own;
+      const d = ev.data || {}, own = run.own, delta = d.chat_log_delta || {};
+      if (["intent-end", "tts-start", "tts-end", "error", "run-end"].includes(ev.type)
+          || (ev.type === "intent-progress" && (d.tts_start_streaming || delta.content || delta.thinking_content || delta.tool_calls))) this._answered(run);
       if (ev.type === "run-start") {
         if (run.rec) run.rec.open((d.runner_data || {}).stt_binary_handler_id);
       } else if (ev.type === "stt-vad-start") this._to(run, "listening");
@@ -1844,6 +1956,7 @@
         own.wait = true;
         this._keep(own);
         this._to(run, "thinking");
+        this._ready(run);   // the spoken question goes to the assistant now
       } else if (ev.type === "intent-end") {
         const out = d.intent_output || {};
         this._conversation = out.conversation_id || this._conversation;
@@ -1929,6 +2042,7 @@
     _finish(run) {
       if (this._run !== run) return;
       clearTimeout(run.timer);
+      clearTimeout(run.loadTimer);
       if (run.mic) run.mic.cancel();
       if (!run.late) this._unsubscribe(run);
       run.own.wait = false;

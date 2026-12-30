@@ -67,6 +67,8 @@ def async_register(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_forget_knowledge)
         from .virtual_ai import register as _jh_vai723   # jh-virtualai-723: the log of the VIRTUAL AI tab
         _jh_vai723(hass)
+        from .ear_yield import register as _jh_ear747   # jh-ear-yield-747
+        _jh_ear747(hass)
         from .coder_api import register as _jh_coder716   # jh-coder-716: the Coder tool set and its commands
         _jh_coder716(hass)
         try:   # jh-outside-694: the chosen app's state, read only

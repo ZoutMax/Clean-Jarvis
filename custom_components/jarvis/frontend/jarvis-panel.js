@@ -1606,7 +1606,7 @@ class JarvisPanel extends HTMLElement {
 
   // Jarvis Home patch (2026-11-15): jh-user-prefs. Choices that follow the Home Assistant login, not the browser.
   _jhPrefKeys() { return ["jarvis_active_cam", "jarvis_faces_snap_cam", "jarvis_chat_speak", "jarvis_chat_wake", "jarvis_ptz_step", "jarvis_faces_snap_cams",
-    "jarvis_residence_style", "jarvis_cam_pin", "jarvis_cam_sound", "jarvis_cam_on", "jarvis_tab", "jarvis_vai_pipeline", "jarvis_vai_used"]; }   // jh-doctor-538: + the tab this login was on   // jh-cam-onoff-499: + Camera Watch on/off   // jh-pref-keys-498: + Residence style (494) and Camera Watch stream (497)   // jh-r9-ptz-step: + the pan/tilt step; jh-r13-snapcam: + the camera per resident
+    "jarvis_residence_style", "jarvis_cam_pin", "jarvis_cam_sound", "jarvis_cam_on", "jarvis_tab", "jarvis_vai_pipeline", "jarvis_vai_used", "jarvis_vai_me"]; }   // jh-doctor-538: + the tab this login was on   // jh-cam-onoff-499: + Camera Watch on/off   // jh-pref-keys-498: + Residence style (494) and Camera Watch stream (497)   // jh-r9-ptz-step: + the pan/tilt step; jh-r13-snapcam: + the camera per resident
 
   _jhPrefsBoot() {
     if (this._jhPrefsUid !== undefined) return;
@@ -1628,7 +1628,7 @@ class JarvisPanel extends HTMLElement {
       }
     }
     this._jhPrefsApply(this._jhPrefKeys().filter(k => k in this._jhPrefs && !this._jhPrefsTouched.has(k)));
-    this._jhPrefsLoad();
+    this._jhPrefsReady = this._jhPrefsLoad();
   }
 
   _jhPrefsApply(keys) {
@@ -1785,6 +1785,7 @@ class JarvisPanel extends HTMLElement {
     this._wakeHalt();
     this._wakeUnhook();
     this._jhUpCancel();   // jh-ha-up-731
+    this._earTell();
   }
 
   // ─── Lifecycle ───────────────────────────────────────────────────────────
@@ -2939,7 +2940,27 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     return this._jhVai.shadowRoot.activeElement === box || Date.now() < (this._wakeGrace || 0);
   }
 
+  // jh-ear-yield-747: the server is told for as long as this page listens
+  _earTell() {
+    const conn = this._hass?.connection, ctx = this._wakeMic?.ctx;
+    const on = !!(this._wakeOn && this.isConnected && conn && conn.connected !== false && !(ctx?.state && ctx.state !== "running"));
+    const sub = this._earSub;
+    if (sub && (!on || sub.conn !== conn)) {
+      this._earSub = null;
+      if (sub.conn.connected !== false) sub.got.then((end) => end && end()).catch(() => {});   // a lost one has ended already
+    }
+    if (on && !this._earSub && conn.subscribeMessage) {
+      const ear = this._earSub = { conn };
+      ear.got = Promise.resolve(conn.subscribeMessage(() => {}, { type: "jarvis/virtual_ai_ear" }, { resubscribe: false })).catch(() => {
+        // right after a restart the command may not be there yet: asked again
+        setTimeout(() => { if (this._earSub === ear) { this._earSub = null; this._earTell(); } }, this._earPoll ?? 10000);
+        return null;
+      });
+    }
+  }
+
   _wakeSync() {
+    this._earTell();   // jh-ear-yield-747
     const conn = this._hass?.connection;
     const rest = !!this._wakeOn && this._wakeTyping();
     if (rest !== !!this._wakeRest) {   // resting while a message is typed shows on the button; when it ends, listen at once
@@ -3000,6 +3021,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   }
 
   _wakeShow() {
+    this._earTell();
     const btn = this._jhTalk("chat-wake");
     if (this._jhVai) this._jhVai._show();   // the face listens too
     if (btn) {
@@ -3015,7 +3037,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         : this._wakeHot ? "Hey JARVIS heard you and is listening"
         : other ? "Another microphone took it"
         : this._wakeOn && this._wakeRest ? "Hey JARVIS is resting while you type. It listens again when you leave or empty the box. Click to turn it off"
-        : this._wakeOn ? "Hey JARVIS is on: listening for the wake word. Click to turn it off"
+        : this._wakeOn ? "Hey JARVIS is on: listening for the wake word" + (this._wakeNames?.length ? (this._wakeNames.length > 1 ? "s: " : ": ")
+          + this._wakeNames.join(", ") : "") + ". Click to turn it off"
         : "Hey JARVIS is off. Click to listen for the wake word";
     }
     const box = this._jhTalk("chat-input");
@@ -3060,7 +3083,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     try {
       mic = { stream, ...this._micPipe(stream, (pcm) => {
         const run = this._wakeRun;
-        if (run && run.hid !== null && !run.over) {
+        if (run && run.legs && !run.over) this._wakeFan(conn, run, pcm);
+        else if (run && run.hid !== null && !run.over) {
           this._micSend(conn, run.hid, pcm);
           if (run.past) { run.at += pcm.length; run.past.push([run.at, pcm]); if (run.past.length > 40) run.past.shift(); }
           this._wakeLevel(conn, run, pcm);
@@ -3170,6 +3194,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       if (run.hid !== null) { try { conn.socket.send(new Uint8Array([run.hid])); } catch (e) {} }
       run.hid = null;
       if (run.unsub) { const u = run.unsub; run.unsub = null; Promise.resolve().then(u).catch(() => {}); }
+      for (const leg of run.legs || []) this._wakeDrop(conn, leg);
     };
     let [up, row] = await Promise.all([this._jhHaUp(), this._chatPipelineRow()]);   // jh-ha-up-731
     if (gone()) return;
@@ -3179,9 +3204,13 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       row = await this._chatPipelineRow();
       if (gone()) return;
     }
-    const [ear, then] = await this._wakePick(row);
+    let [ear, then] = await this._wakePick(row);
+    const heard = await this._wakeWords(row);
     if (gone()) return;
-    if (ear && !ear.wake_word_entity) { this._wakeSet(false, this._wakeNone(), true); return; }   // jh-r33-wake-persist (step 177): persist off when no entity, same as missing engine
+    const follow = heard.length > 1 || (heard.length === 1 && !ear?.wake_word_entity);   // jh-wake-calls-746
+    if (!follow && ear && !ear.wake_word_entity) { this._wakeSet(false, this._wakeNone(), true); return; }
+    this._wakeNames = (follow ? heard : [ear]).map((x) => this._wakeName(x?.wake_word_id)).filter(Boolean);
+    this._wakeShow();   // jh-r33-wake-persist (step 177): persist off when no entity, same as missing engine
     if (!(await this._wakeOpen(conn, gone)) || gone()) return;
     const onEvent = (ev) => {
       if (run.over) return;
@@ -3230,9 +3259,10 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       const unsub = await conn.subscribeMessage((ev) => { if (mine === asked) onEvent(ev); }, msg, { resubscribe: false });
       if (run.over || mine !== asked) Promise.resolve().then(unsub).catch(() => {}); else run.unsub = unsub;
     };
-    if (then) { run.past = []; run.at = 0; }   // what was sent, with the number of samples up to the end of each piece
+    if (then && !follow) { run.past = []; run.at = 0; }   // what was sent, with the number of samples up to the end of each piece
     try {
-      await listen({ type: "assist_pipeline/run", pipeline: ear?.id, start_stage: "wake_word", end_stage: "stt",
+      if (follow) await this._wakeLegs(conn, run, heard, onEvent, (pipe) => { then = pipe; });
+      else await listen({ type: "assist_pipeline/run", pipeline: ear?.id, start_stage: "wake_word", end_stage: "stt",
         input: { sample_rate: Math.round(this._wakeMic.ctx.sampleRate), timeout: 0, ...this._jhAudio(this._wakeMic.ctx.sampleRate) }, timeout: 300 });
       if (run.over) return;
       // HA ends a run at its timeout, wherever the person is in a sentence. A fresh run before that keeps a command whole.
@@ -3243,6 +3273,75 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         this._wakeSync();
       }, this._wakeTurn ?? 270000);
     } catch (err) { if (!run.over) this._wakeError(run, err?.code, err?.message || String(err)); }
+  }
+
+  // jh-wake-calls-746: a wake call per assistant; the bar follows the name heard
+  async _wakeWords(kit) {   // one pipeline for each wake word: of several with the same one the picked, else JARVIS's own
+    let all = [];
+    try { all = (await this._hass.callWS({ type: "assist_pipeline/pipeline/list" }))?.pipelines || []; } catch (e) { return []; }
+    const pick = this._jhPrefGet("jarvis_vai_pipeline"), by = new Map();
+    const rank = (x) => (x.id === pick ? 2 : x.id === kit?.id ? 1 : 0);
+    for (const x of all) {
+      if (!x.wake_word_entity || !x.stt_engine) continue;
+      const key = x.wake_word_entity + "|" + (x.wake_word_id || "");
+      if (!by.has(key) || rank(x) > rank(by.get(key))) by.set(key, x);
+    }
+    return [...by.values()];
+  }
+  _wakeName(id) {   // hey_some_name_v0.1 -> Hey Some Name
+    return String(id || "").replace(/_v\d+(\.\d+)*$/i, "").split(/[_\s-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+  }
+  _wakeFollow(id) {   // the name heard is picked, kept like a pick by hand
+    this._jhPrefSet("jarvis_vai_pipeline", id);
+    this._jhVai?._selected?.();
+    this._jhVai?._pipeline?.().catch(() => {});   // one the list on the page does not have yet
+  }
+  _wakeFan(conn, run, pcm) {   // the same sound to every wake run, each keeping what it was sent
+    for (const leg of run.legs) {
+      if (leg.hid === null) continue;
+      this._micSend(conn, leg.hid, pcm);
+      leg.at += pcm.length;
+      leg.past.push([leg.at, pcm]);
+      if (leg.past.length > 40) leg.past.shift();
+    }
+    this._wakeLevel(conn, run, pcm);   // before the word it only follows the room's noise
+  }
+  _wakeDrop(conn, leg) {
+    leg.dead = true;
+    if (leg.hid !== null) { try { conn.socket.send(new Uint8Array([leg.hid])); } catch (e) {} }
+    leg.hid = null;
+    if (leg.unsub) { const u = leg.unsub; leg.unsub = null; Promise.resolve().then(u).catch(() => {}); }
+  }
+  // one wake run per wake word; the first that hears its own takes over the run (onEvent), the others are stopped
+  async _wakeLegs(conn, run, pipes, onEvent, chosen) {
+    const legs = run.legs = pipes.map((pipe) => ({ pipe, hid: null, unsub: null, dead: false, at: 0, past: [] }));
+    const fail = (leg, code, message) => {
+      const soft = ["wake-word-timeout", "timeout", "duplicate_wake_up_detected", "wake_word_detection_aborted", "stt-no-text-recognized"];
+      // one assistant that cannot hear does not deafen the ear; the last one is handled as ever
+      if (!soft.includes(code) && legs.some((x) => x !== leg && !x.dead)) this._wakeDrop(conn, leg);
+      else this._wakeError(run, code, message);
+    };
+    const on = (leg, ev) => {
+      if (leg.dead || run.over || run.legs !== legs) return;
+      if (ev.type === "run-start") leg.hid = ev.data?.runner_data?.stt_binary_handler_id ?? null;
+      else if (ev.type === "wake_word-end") {
+        if (!Object.keys(ev.data?.wake_word_output || {}).length) return;
+        for (const x of legs) if (x !== leg) this._wakeDrop(conn, x);
+        run.legs = null;
+        Object.assign(run, { hid: leg.hid, unsub: leg.unsub, past: leg.past, at: leg.at });
+        chosen(leg.pipe);
+        this._wakeFollow(leg.pipe.id);
+        onEvent(ev);
+      } else if (ev.type === "error") fail(leg, ev.data?.code, ev.data?.message);
+      else if (ev.type === "run-end") { leg.hid = null; this._wakeAgain(run); }
+    };
+    await Promise.all(legs.map(async (leg) => {
+      try {
+        const unsub = await conn.subscribeMessage((ev) => on(leg, ev), { type: "assist_pipeline/run", pipeline: leg.pipe.id, start_stage: "wake_word", end_stage: "stt",
+          input: { sample_rate: Math.round(this._wakeMic.ctx.sampleRate), timeout: 0, ...this._jhAudio(this._wakeMic.ctx.sampleRate) }, timeout: 300 }, { resubscribe: false });
+        if (run.legs === legs && !leg.dead && !run.over) leg.unsub = unsub; else Promise.resolve().then(unsub).catch(() => {});
+      } catch (err) { if (run.legs === legs && !leg.dead && !run.over) fail(leg, err?.code, err?.message || String(err)); }
+    }));
   }
 
   // A short soft tone when the wake word is heard (2026-11-07), made in the browser: no file, and it is over before the

@@ -6,7 +6,8 @@ device class occupancy, presence or motion that is not part of a camera) and at 
 where it can be read and edited in Settings > Automations; its settings are the automation's own variables:
 
   * someone comes in and every lamp of the room is off: the room comes back exactly as it was left (light memory, below); without
-    a memory the lamps go on, but only when it is dark (the sun below sun_elevation degrees, or an illuminance sensor of the room
+    a memory the lamps go on, but only when it is dark (the sun below the elevation of the helper
+    'Lights: dark below sun elevation', or an illuminance sensor of the room
     under lux_below lx, or an "illumination" sensor that says Dark) and only when no lamp of the room was switched by hand in the
     last pause_minutes (a hand change pauses the room: the automation never fights you);
   * the room has been empty for off_minutes (default 5, the panel setting is the default for new rooms) and lamps have been on at
@@ -77,6 +78,10 @@ ROOM_KEEP_HOURS = 1        # step 556: a memory saved when a ROOM emptied is onl
 STUCK_MINUTES = 30         # step 340: a presence sensor "on" this long with no other activity in its room counts as stuck (room empty)
 ARRIVE_SECONDS = 60        # step 340: the light memory is restored only when the presence change is at most this old
 SUN_ELEVATION = 3
+# the dark threshold is a setting: a normal helper (Settings > Devices & services > Helpers), read live by the automations
+DARK_HELPER = "input_number.lights_dark_below_sun_elevation"
+DARK_HELPER_DATA = {"name": "Lights: dark below sun elevation", "min": -10, "max": 20, "step": 1, "mode": "box",
+                    "unit_of_measurement": "°", "icon": "mdi:weather-sunset"}
 LUX_BELOW = 30
 START_GRACE = 180          # seconds after Home Assistant started: no change counts as by hand
 ECHO_S = 30                # a context-less report this soon after an automation's change of the same lamp is its echo
@@ -90,7 +95,7 @@ SKIP_LABEL = "No presence lighting"
 SKIP_LABEL_2 = "Not on presence"           # step 602: a second label with the same meaning (a home that already had one)
 SCENE_LABEL = "Always Scene"               # step 602: an area label: arriving switches every lamp on in the effect below, no memory
 SCENE_EFFECT = "Scene"
-REV = 632                                  # step 627 (tapo_control cameras, CAMERA_PLATFORMS) / step 621 (camera label rule; 604 before) / step 602: the revision of the automations made here (kit_automations.upgrade)
+REV = 746                                  # the dark threshold is a helper (DARK_HELPER) / step 627 / 621 / 604 / 602: the revision of the automations made here (kit_automations.upgrade)
 RETIRE_WAIT_S = 600                        # step 602: old automations still not loaded this long after the start: go on without them
 NIGHT_LABEL = "Night mode"
 # step 450 (2026-11-25, the owner's presence audit)
@@ -275,6 +280,61 @@ def room_presence(home: dict, area_id) -> str:
     if any(x in NOT_STATES for x in sts):
         return "unknown"
     return "empty"
+
+
+def dark_threshold(hass) -> float:
+    """The sun elevation below which it is dark: the helper's value, else SUN_ELEVATION."""
+    st = hass.states.get(DARK_HELPER)
+    try:
+        return float(st.state)
+    except (AttributeError, TypeError, ValueError):
+        return float(SUN_ELEVATION)
+
+
+def seed_value(data):
+    """The sun_elevation you had changed in the lights automations (the most common one that is not the default), else None."""
+    seen = []
+    for a in data or []:
+        if not isinstance(a, dict) or not (str(a.get("id")).startswith(ID_PREFIX) or a.get("id") == STAY_ID):
+            continue
+        tv = a.get("trigger_variables")
+        try:
+            value = float((tv or {}).get("sun_elevation"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if value != SUN_ELEVATION and DARK_HELPER_DATA["min"] <= value <= DARK_HELPER_DATA["max"]:
+            seen.append(value)
+    return max(seen, key=seen.count) if seen else None
+
+
+async def _dark_helper(hass, mem) -> None:
+    """Make the dark threshold helper when it is missing (yours is never changed). Once: a sun_elevation you had changed in an
+    automation goes into the helper while that still has the default."""
+    from . import kit_automations as ka
+    fresh = hass.states.get(DARK_HELPER) is None
+    if not await ka.ensure_helper(hass, "input_number", DARK_HELPER.split(".", 1)[1], DARK_HELPER_DATA):
+        return
+    if not fresh and mem.get("dark_seeded"):
+        return
+    try:
+        # a new helper shows its minimum until a value is set
+        value = float(SUN_ELEVATION) if fresh else float(hass.states.get(DARK_HELPER).state)
+        if value == SUN_ELEVATION:
+            old = None
+            if not mem.get("dark_seeded"):
+                old = seed_value(await hass.async_add_executor_job(ka.read_file, ka.path(hass)))
+            if old is not None:
+                value = old
+            if fresh or old is not None:
+                from .heating_rooms import _set_once   # the one inventoried "set a new helper once" (it swallows errors)
+                await _set_once(hass, DARK_HELPER, value)
+                if dark_threshold(hass) != value:
+                    return   # not set: the next run tries again
+    except Exception as exc:  # noqa: BLE001 - tried again at the next run
+        _LOGGER.debug("JARVIS lights controller: %s not set: %s", DARK_HELPER, exc)
+        return
+    mem["dark_seeded"] = True
+    await _save(hass)
 
 
 def is_dark(home: dict, area_id, sun_elevation=SUN_ELEVATION, lux_below=LUX_BELOW) -> bool:
@@ -474,8 +534,10 @@ _T_NIGHT = ("{%- set nm = namespace(v=false) -%}"
             "{%- set nm.v = true -%}{%- endif -%}{%- endif -%}"
             "{%- set night = nm.v -%}")
 _T_OWN = "{%- set own = area in label_areas(own_label) -%}"
+# the helper's value now; the automation's own sun_elevation (and then 3) only while the helper is missing or not a number
+_T_ELEV = "(states('" + DARK_HELPER + "') | float(sun_elevation | default(3) | float(3)))"
 # step 450: an area labelled "Always dark room" is always dark
-_T_DARK = ("{%- set dk = namespace(v=(state_attr('sun.sun', 'elevation') | float(-90)) < (sun_elevation | float(3)) or area in label_areas(dark_label | default('Always dark room'))) -%}"
+_T_DARK = ("{%- set dk = namespace(v=(state_attr('sun.sun', 'elevation') | float(-90)) < " + _T_ELEV + " or area in label_areas(dark_label | default('Always dark room'))) -%}"
            "{%- for s in states.sensor if s.entity_id in ents -%}"
            "{%- if s.attributes.device_class == 'illuminance' and is_number(s.state) and s.state | float(0) < (lux_below | float(30)) -%}{%- set dk.v = true -%}{%- endif -%}"
            "{%- if 'illumination' in s.entity_id and (s.state | lower) == 'dark' -%}{%- set dk.v = true -%}{%- endif -%}"
@@ -489,7 +551,7 @@ _T_OFFM = ("{%- set om = namespace(v=off_minutes | float(5)) -%}"
            "{%- for l in labels(area) -%}{%- set mm = (l ~ ' ' ~ (label_name(l) or '')) | lower | regex_findall('" + OFF_AFTER_RE + "') -%}"
            "{%- if mm %}{% set om.v = mm[0] | float(5) %}{% endif -%}{%- endfor -%}{%- set off_m = om.v -%}")
 _T_LONG = ("{%- set lo = namespace(l=[]) -%}"
-           "{%- set sdark = (state_attr('sun.sun', 'elevation') | float(90)) < (sun_elevation | float(3)) -%}"   # step 556
+           "{%- set sdark = (state_attr('sun.sun', 'elevation') | float(90)) < " + _T_ELEV + " -%}"   # step 556
            "{%- for l in lamps if l.state == 'on' and (l.last_changed < now() - timedelta(minutes=off_m)"
            " or (as_timestamp(now()) - last >= 2 * off_m * 60 and l.context.user_id is none and l.entity_id in label_entities('Reconnecting lamp'))) -%}"   # 2026-11-25: only a lamp with the label 'Reconnecting lamp' (its connection drops and returns, so it looks just switched on) is put off this early; any other lamp switched on outside Home Assistant keeps its room's delay
            "{%- set lo.l = lo.l + [l] -%}{%- endfor -%}{%- set long_on = lo.l -%}")
@@ -540,7 +602,7 @@ def automation_config(area_id, area_name, off_minutes=DEFAULT_OFF, pause_minutes
         "description": (
             "Made by JARVIS (Settings > Optional pages > Presence lighting, step 601) for %s; yours to edit. Someone comes in and every lamp "
             "is off: the room comes back exactly as it was left (JARVIS's light memory), otherwise the lamps go on when it is dark "
-            "(sun below sun_elevation degrees, or a room light sensor under lux_below lx or saying Dark). A lamp switched by hand "
+            "(sun below the helper 'Lights: dark below sun elevation', or a room light sensor under lux_below lx or saying Dark). A lamp switched by hand "
             "holds the room until it has been empty for off_minutes (step 601). Empty for off_minutes: the lamps that were on that "
             "long are remembered and switched off (also lamps with the label 'Stays on when dark'). "
             "Nothing happens in night mode (an input_boolean in this room with the label '%s' is on, or between night_from and "
@@ -623,7 +685,7 @@ def automation_config(area_id, area_name, off_minutes=DEFAULT_OFF, pause_minutes
                       "data": {"area_id": "{{ area }}", "pause_minutes": "{{ pause_minutes }}", "keep_hours": "{{ keep_hours }}",
                                "room_keep_hours": "{{ room_keep_hours | default(1) }}",
                                "hand_until_empty": "{{ hand_until_empty | default(false) }}",
-                               "dark_only": True, "sun_elevation": "{{ sun_elevation }}", "lux_below": "{{ lux_below }}"},   # step 604
+                               "dark_only": True, "sun_elevation": "{{ " + _T_ELEV + " }}", "lux_below": "{{ lux_below }}"},   # step 604
                       "response_variable": "memory"},
                      {"alias": "No memory: the lamps go on when it is dark and no lamp was switched by hand lately",
                       "if": [{"condition": "template",
@@ -664,7 +726,7 @@ _T_STAY = ("{%- set sq = namespace(l=[]) -%}"
            "{%- endfor -%}{%- set stay = sq.l -%}")
 _T_STAY_HOME = ("{%- set hrs = states.person | rejectattr('entity_id', 'in', label_entities(not_resident_label | default('Not resident'))) | list -%}"
                 "{%- set someone = hrs | count == 0 or hrs | selectattr('state', 'eq', 'home') | list | count > 0 -%}")
-_T_STAY_DARK = "{%- set sdark = (state_attr('sun.sun', 'elevation') | float(90)) < (sun_elevation | float(3)) -%}"
+_T_STAY_DARK = "{%- set sdark = (state_attr('sun.sun', 'elevation') | float(90)) < " + _T_ELEV + " -%}"
 TPL_STAY_HOME = _T_STAY_HOME + "{{ someone }}"
 TPL_STAY_DARK = _T_STAY_DARK + "{{ sdark }}"
 TPL_STAY_OK = _T_STAY + _T_STAY_HOME + _T_STAY_DARK + "{{ sdark and someone and stay | count > 0 }}"
@@ -678,7 +740,7 @@ def stay_config() -> dict:
         "alias": "Lamps that stay on when dark",
         "description": (
             "Made by JARVIS (Presence lighting); yours to edit. Lamps with the label '%s' go on when it gets dark (the sun below "
-            "sun_elevation degrees) while someone is home, and when someone comes home or Home Assistant starts in the dark, but "
+            "the helper 'Lights: dark below sun elevation') while someone is home, and when someone comes home or Home Assistant starts in the dark, but "
             "only in a room where someone is (or a room without presence sensors), never in a night room (step 602). An empty "
             "room wins: its lights controller switches them off after the room's off delay. Switched off by hand: off until the next dusk or homecoming. Give the label to "
             "any lamp in Settings > Entities > the lamp > Labels. People with the label 'Not resident' do not count as someone "
@@ -880,6 +942,7 @@ async def _sync(hass) -> dict:
         mem["disabled"] = []
         await _save(hass)
     home = read_home(hass)
+    await _dark_helper(hass, mem)
     await _upgrade(hass, home, mem)
     existing = await ka.existing_ids(hass)
     if not mem.get("stay_made"):   # step 556: once; deleted by the user = not made again until the option is switched off and on
@@ -1224,7 +1287,7 @@ async def _svc_restore(hass, call):
         except (TypeError, ValueError):
             return default
     return await restore_memory(hass, d.get("area_id"), num("pause_minutes", DEFAULT_PAUSE), num("keep_hours", KEEP_HOURS),
-                                bool(d.get("only_dark", False)), d.get("source") or None, num("sun_elevation", SUN_ELEVATION),
+                                bool(d.get("only_dark", False)), d.get("source") or None, num("sun_elevation", dark_threshold(hass)),
                                 num("lux_below", LUX_BELOW), context=_child(call),
                                 room_keep_hours=num("room_keep_hours", ROOM_KEEP_HOURS),
                                 hand_until_empty=flag(d.get("hand_until_empty", False)),

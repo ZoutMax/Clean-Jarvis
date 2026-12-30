@@ -43,7 +43,8 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dis
 _LOGGER = logging.getLogger(__name__)
 _REG = "jarvis_virtual_ai_registered"
 SIGNAL = "jarvis_virtual_ai_log"   # argument: the login whose turns changed, None for anybody's
-LIMIT = 40        # conversations shown at most
+LIMIT = 40        # conversations of one assistant shown at most
+DEEP = 5          # step 749: how much further back the store is read, for the assistants that are asked less
 VOICE = "ch:voice:"
 PANEL = "ch:panel"   # JARVIS's own thread with a login: this tab, Home Assistant's Assist, the former Chat tab
 KEPT = "jarvis_chat"   # the user data that the Chat tab kept its messages in; now only {"cleared": when}
@@ -67,6 +68,8 @@ MOOD_PROMPT = ("You choose the facial expressions for a voice assistant that say
                "not work. concerned: a problem, worry, care for the listener. surprised: something unexpected. thinking: doubt, a guess. "
                "serious: a warning, danger, an alarm. curious: a question back, interest. neutral: everything else, such as plain facts "
                "and a finished task.")
+# step 749: and its conversation entity, so the page finds the rows of an assistant after a rename (older rows have the name only)
+ENGINES = "CREATE TABLE IF NOT EXISTS virtual_ai_engines (id INTEGER PRIMARY KEY, engine TEXT NOT NULL)"
 ASKED = "\n[New message, answer this one]\n"   # household_chat (step 514) puts the chat's last lines before a follow-up: not shown here
 
 
@@ -139,6 +142,16 @@ async def cleared_at(hass, viewer: str) -> str:
         return stamp if stamp and datetime.fromisoformat(stamp) else ""
     except Exception:  # noqa: BLE001 - never cleaned, or not readable
         return ""
+
+
+async def cleared_by(hass, viewer: str) -> dict:
+    """{whose turns: when this login cleaned them} (step 749)."""
+    try:
+        from homeassistant.components.frontend.storage import async_user_store
+        kept = (await async_user_store(hass, viewer)).data.get(KEPT)
+        return {str(k): str(v) for k, v in ((kept or {}).get("by") or {}).items()}
+    except Exception:  # noqa: BLE001 - never cleaned, or not readable
+        return {}
 
 
 def _when(stamp: str) -> datetime:
@@ -234,11 +247,19 @@ async def async_mood(hass, key: str, answer: str) -> list:
     return [] if task.cancelled() or task.exception() else task.result() or []
 
 
-def _own_rows(viewer: str) -> tuple:
-    """This login's own thread with JARVIS: (its ids, what is in it as (role, text))."""
+def _own_rows(viewer: str, other: tuple | None = None, own: bool = False) -> tuple:
+    """This login's own thread with JARVIS: (its ids, what is in it as (role, text)). Step 749: own = JARVIS's turns only; other =
+    (conversation entity, name): only the turns that were handed over from that assistant."""
     from . import database
     with database._connect() as conn:
         rows = conn.execute("SELECT id, role, content FROM conversations WHERE user_id = ? AND device_id = ?", (viewer, PANEL)).fetchall()
+    if own or other:
+        names = _speakers([r["id"] for r in rows])   # by the id of the answer; the question is the row before it
+        engines = _engines(list(names))
+        if other:
+            names = {i: n for i, n in names.items() if (engines[i] == other[0] if i in engines else n == other[1])}
+        theirs = set(names) | {i - 1 for i in names}
+        rows = [r for r in rows if (r["id"] in theirs) == bool(other)]
     return [r["id"] for r in rows], [(r["role"], r["content"]) for r in rows]
 
 
@@ -289,7 +310,7 @@ def _drop_memory(viewer: str, said: list) -> None:
             conn.close()
 
 
-def store_turn(viewer: str, q: str, a: str, name: str) -> None:
+def store_turn(viewer: str, q: str, a: str, name: str, engine: str = "") -> None:
     """One turn of another assistant into the caller's own panel thread, with its name."""
     from . import database
     with database._connect() as conn:
@@ -298,7 +319,36 @@ def store_turn(viewer: str, q: str, a: str, name: str) -> None:
             row = conn.execute("INSERT INTO conversations (timestamp, device_id, role, content, user_id) VALUES (?,?,?,?,?)",
                                (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), PANEL, role, content, viewer))
         conn.execute("INSERT INTO virtual_ai_speakers (id, name) VALUES (?, ?)", (row.lastrowid, name))
+        if engine:
+            conn.execute(ENGINES)
+            conn.execute("INSERT INTO virtual_ai_engines (id, engine) VALUES (?, ?)", (row.lastrowid, engine))
     database.jh_tell(viewer)
+
+
+def _engines(ids: list) -> dict:
+    """{row id: conversation entity of the assistant that answered} of these rows, as far as it was kept."""
+    from . import database
+    if not ids:
+        return {}
+    with database._connect() as conn:
+        conn.execute(ENGINES)
+        return {r[0]: r[1] for r in conn.execute("SELECT id, engine FROM virtual_ai_engines WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)}
+
+
+def _whose(entry: dict) -> str:
+    """Whose turn it is (step 749): another assistant's by its conversation entity, an older one by its name, else JARVIS's."""
+    return entry.get("agent") or ("name:%s" % entry["by"] if entry.get("by") else "jarvis")
+
+
+def newest_of_each(entries: list, limit: int) -> list:
+    """The newest `limit` entries of every assistant: the page shows one assistant's at a time (step 749)."""
+    seen, out = Counter(), []
+    for e in reversed(entries):
+        key = _whose(e)
+        seen[key] += 1
+        if seen[key] <= limit:
+            out.append(e)
+    return out[::-1]
 
 
 def _speakers(ids: list) -> dict:
@@ -315,33 +365,40 @@ async def async_entries(hass, viewer: str, limit: int = LIMIT) -> tuple:
     """(the log, when this login pressed CLEAN last)."""
     from . import optional_extras as oe
     rooms = satellites(hass)
-    rows = await hass.async_add_executor_job(read_rows, viewer, set(rooms), limit)
-    pairs = oe.chat_pairs(rows)[-limit:]
+    rows = await hass.async_add_executor_job(read_rows, viewer, set(rooms), limit * DEEP)   # one assistant's many turns do not push out another's
+    pairs = oe.chat_pairs(rows)
     await hass.async_add_executor_job(oe._chat_answers, pairs)   # an answer beyond the page edge; same login and device only
     out = [{"id": "c:%s" % p["id"], "t": _utc(p["t"]), "where": place(p["source"], rooms), "own": p["user_id"] == viewer,
             "q": str(p["q"]).rpartition(ASKED)[2], "a": p["a"]} for p in pairs]
     names = await hass.async_add_executor_job(_speakers, [i for p in pairs for i in p["ids"]])
+    engines = await hass.async_add_executor_job(_engines, [i for p in pairs for i in p["ids"]])
     for e, p in zip(out, pairs):
         by = next((names[i] for i in p["ids"] if i in names), None)
         if by:
             e["by"] = by
+        agent = next((engines[i] for i in p["ids"] if i in engines), None)
+        if agent:
+            e["agent"] = agent
     handed = [(e["q"].strip(), _when(e["t"])) for e in out if e.get("by")]   # the recording of the other assistants has these too
     for t in await oe._assist_rows(hass, viewer):   # a private assistant's turns are already left out
         if viewer and str(t.get("user") or "") == viewer:
             if any(q == str(t.get("q", "")).strip()[:TEXT] and abs((_when(_utc(t.get("t"))) - at).total_seconds()) < MOOD_FRESH for q, at in handed):
                 continue
-            out.append({"id": str(t.get("id")), "t": _utc(t.get("t")), "where": t.get("agent_name") or "Assist", "own": True, "q": t.get("q", ""), "a": t.get("a", ""), "by": t.get("agent_name") or "Another assistant"})
+            out.append({"id": str(t.get("id")), "t": _utc(t.get("t")), "where": t.get("agent_name") or "Assist", "own": True, "q": t.get("q", ""), "a": t.get("a", ""), "by": t.get("agent_name") or "Another assistant", "agent": t.get("agent") or ""})
     out.sort(key=lambda e: e["t"])
     after = await cleared_at(hass, viewer)
     if after:
         out = [e for e in out if _when(e["t"]) > _when(after)]
+    gone = await cleared_by(hass, viewer)   # step 749: CLEAN of one assistant
+    if gone:
+        out = [e for e in out if _whose(e) not in gone or _when(e["t"]) > _when(gone[_whose(e)])]
     kept = hass.data.get(_MOOD) or {}
     for e in out:
         words = kept.get(_key(e))
         e["mood"] = None
         if isinstance(words, list):
             e["mood"], e["moods"] = overall(words), words
-    return out[-limit:], after
+    return newest_of_each(out, limit), after
 
 
 def _key(entry: dict) -> str:
@@ -376,7 +433,7 @@ async def ws_virtual_ai_subscribe(hass, connection, msg) -> None:
 
     async def read():
         try:
-            return await async_entries(hass, viewer)
+            return (*await async_entries(hass, viewer), await cleared_by(hass, viewer))
         except Exception as exc:  # noqa: BLE001 - no text of a conversation in the log
             _LOGGER.warning("JARVIS: the Virtual AI log could not be read: %s", type(exc).__name__)
             return None
@@ -394,7 +451,7 @@ async def ws_virtual_ai_subscribe(hass, connection, msg) -> None:
         if got is None:
             send({"error": True})
             return
-        send({"entries": got[0], "cleared": got[1], "now": datetime.now(timezone.utc).isoformat(),   # now: the page's clock may be off
+        send({"entries": got[0], "cleared": got[1], "cleared_by": got[2], "now": datetime.now(timezone.utc).isoformat(),   # now: the page's clock may be off
               "head_light": head_light(hass)})   # step 733: only which light; its state the page has from Home Assistant
         e = unrated(got[0])
         if e and _key(e) not in rating:
@@ -449,28 +506,42 @@ async def ws_virtual_ai_subscribe(hass, connection, msg) -> None:
     await follow()
 
 
-@websocket_api.websocket_command({vol.Required("type"): "jarvis/virtual_ai_clear"})
+@websocket_api.websocket_command({vol.Required("type"): "jarvis/virtual_ai_clear", vol.Optional("pipeline"): str})
 @websocket_api.async_response
 async def ws_virtual_ai_clear(hass, connection, msg) -> None:
-    """CLEAN: only ever the login of the connection that asks."""
+    """CLEAN: only ever the login of the connection that asks. With a pipeline (step 749) only the turns of its assistant."""
     from . import optional_extras as oe
     viewer = oe._viewer(connection)
     try:
         if not viewer:
             raise ValueError("no login")
         from .conversation import jh_forget_login
-        hass.data.setdefault(CLEANED, {})[viewer] = time.monotonic()   # first: a reply still being made is not written afterwards
+        other, keys = None, []
+        if msg.get("pipeline"):
+            from homeassistant.components.assist_pipeline import async_get_pipeline
+            from homeassistant.helpers import entity_registry as er
+            pipeline = async_get_pipeline(hass, msg["pipeline"])
+            engine = pipeline.conversation_engine
+            if getattr(er.async_get(hass).async_get(engine), "platform", None) == "jarvis":
+                keys = ["jarvis"]
+            else:
+                other = (engine, str(pipeline.name or "another assistant"))
+                keys = [engine, "name:%s" % other[1]]
+        if not other:
+            hass.data.setdefault(CLEANED, {})[viewer] = time.monotonic()   # first: a reply still being made is not written afterwards
         cleared = datetime.now(timezone.utc).isoformat()   # before the read: what another device stores from here on is kept and shown
-        ids, said = await hass.async_add_executor_job(_own_rows, viewer)
-        # the memory first: when it fails the rows stay, and the next CLEAN still knows the words
-        await hass.async_add_executor_job(_drop_memory, viewer, said)
+        ids, said = await hass.async_add_executor_job(_own_rows, viewer, other, bool(keys) and not other)
+        if not other:
+            # the memory first: when it fails the rows stay, and the next CLEAN still knows the words
+            await hass.async_add_executor_job(_drop_memory, viewer, said)
         await hass.async_add_executor_job(_drop_rows, ids)
-        jh_forget_login(viewer)
+        if not other:
+            jh_forget_login(viewer)
     except Exception as exc:  # noqa: BLE001 - no text of a conversation in the log
         _LOGGER.warning("JARVIS: a conversation could not be deleted: %s", type(exc).__name__)
         connection.send_error(msg["id"], "not_deleted", "JARVIS could not delete everything; try again")
         return
-    connection.send_result(msg["id"], {"cleared": cleared})
+    connection.send_result(msg["id"], {"cleared": cleared, **({"keys": keys} if keys else {})})
 
 
 async def async_newest_turn(hass, user: str, engine):
@@ -512,7 +583,7 @@ async def ws_virtual_ai_turn(hass, connection, msg) -> None:
         keep = bool(user) and not own and agent_owners(hass, engine) is None   # fails closed: not stored
         turn = await async_newest_turn(hass, user, engine) if keep else None
         if turn:
-            await hass.async_add_executor_job(store_turn, user, turn[0][:TEXT], turn[1][:TEXT], str(pipeline.name or "another assistant"))
+            await hass.async_add_executor_job(store_turn, user, turn[0][:TEXT], turn[1][:TEXT], str(pipeline.name or "another assistant"), engine)
     except Exception as exc:  # noqa: BLE001 - no text of a conversation in the log
         _LOGGER.warning("JARVIS: a turn could not be stored: %s", type(exc).__name__)
         connection.send_error(msg["id"], "not_stored", "This turn could not be stored")
