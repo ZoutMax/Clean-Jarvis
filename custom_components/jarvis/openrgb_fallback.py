@@ -2,8 +2,17 @@
 
 Home Assistant's OpenRGB integration switches a light without an "Off" mode off by writing black in the device's "Direct" mode, and
 shows a steady colour there too. Some devices take every other mode over the OpenRGB SDK server but never apply "Direct": nothing
-happens and no error is raised. So a few seconds after a light call on such a light the state is compared with what was asked; only
-when it did not take, the same is applied once in the device's "Static" mode through the SDK.
+happens and no error is raised. So after a light call on such a light the state is compared with what was asked; only when it did
+not take, the same is applied once in the device's "Static" mode through the SDK.
+
+The look comes the moment the light's own turn_on or turn_off ends (step 736: the entity's two methods are wrapped at the first call
+on it), succeeded or not; DELAY seconds after the call it comes anyway, for a light whose entity object cannot be reached. The
+integration writes no state after a command the device ignored, so nothing else tells when it is done.
+
+A light that once needed the help is served directly from then on (step 737): off and steady colours go to its "Static" mode at
+once and the integration's own attempt, which showed a wrong colour for a second while it waited for the device to confirm "Direct",
+is skipped; the integration is then asked to read the device again, so its state follows. Effects and a plain "on" still go through
+the integration. Learned per run: the first such call after a restart still goes the long way once.
 
 Nothing is configured: the lights are those of the entity registry's "openrgb" platform, the server is the one of their config entry.
 """
@@ -18,11 +27,12 @@ _LOGGER = logging.getLogger(__name__)
 
 PLATFORM = "openrgb"
 SERVICES = ("turn_off", "turn_on", "toggle")
-DELAY = 4         # seconds: the integration reads the device again right after its own command
+DELAY = 4         # seconds: the look of last resort, well after the integration's own command and readback
 TIMEOUT = 10      # seconds for the SDK
 TOLERANCE = 10    # per channel, of two colours at full brightness
 CLIENT = "JARVIS"
 _NO_STATIC: set = set()   # devices already told about
+_SERVED: set = set()      # entity ids whose device was seen to ignore "Direct": served in Static from then on (step 737)
 
 
 def _list(value) -> list:
@@ -86,9 +96,19 @@ def request(service: str, data: dict, was_on: bool):
     return ("colour", rgb, brightness)
 
 
+def colour_of(asked: tuple, state) -> tuple:
+    """What was asked as the device shows it: black for off, else the colour at the brightness asked, the state's, or full."""
+    kind, rgb, brightness = asked
+    if kind == "off":
+        return (0, 0, 0)
+    if brightness is None:
+        brightness = (state.attributes.get("brightness") if state is not None else None) or 255
+    return tuple(int(c * brightness / 255) for c in rgb)
+
+
 def wanted_colour(asked: tuple, state):
     """The colour to write when the state does not show what was asked, else None."""
-    kind, rgb, brightness = asked
+    kind, rgb, _brightness = asked
     if state is None or state.state not in ("on", "off"):   # gone or not reachable: nothing to write to
         return None
     if kind == "off":
@@ -96,9 +116,7 @@ def wanted_colour(asked: tuple, state):
     shown = state.attributes.get("rgb_color")
     if state.state == "on" and shown and all(abs(a - b) <= TOLERANCE for a, b in zip(_full(shown), _full(rgb))):
         return None
-    if brightness is None:
-        brightness = state.attributes.get("brightness") or 255
-    return tuple(int(c * brightness / 255) for c in rgb)
+    return colour_of(asked, state)
 
 
 def _pick(devices: list, name):
@@ -166,8 +184,48 @@ def own_colour(mode, colour) -> None:
         mode.brightness = top
 
 
+def light_entity(hass, entity_id: str):
+    """The light's entity object, when the light platform has it."""
+    try:
+        return hass.data["entity_components"]["light"].get_entity(entity_id)
+    except (KeyError, AttributeError, TypeError):
+        return None
+
+
+def wrap(hass, entry, entity, pending: dict) -> list:
+    """The entity's turn_on and turn_off looked at the moment they end (step 736): the integration's own command is done then,
+    succeeded or not, so the look comes as soon as it can instead of DELAY seconds later. Returns what undoes it."""
+    undo = []
+    for name, service in (("async_turn_on", "turn_on"), ("async_turn_off", "turn_off")):
+        original = getattr(entity, name, None)
+        if original is None or getattr(original, "_jh_orgb736", False):
+            continue
+
+        async def wrapped(*args, _original=original, _service=service, **kwargs):
+            state = hass.states.get(entry.entity_id)   # before the command, which "toggle" became
+            # What the CALL asked (from the bus, kept by on_call), not what reached the method: Home Assistant drops the colour
+            # from the arguments while the light is in an effect, which is just when the device needs the help.
+            cancel, asked = pending.pop(entry.entity_id, (None, None))
+            if cancel:
+                cancel()
+            if asked is None:
+                asked = request(_service, kwargs, state is not None and state.state == "on")
+            if asked and entry.entity_id in _SERVED and await async_serve(hass, entry, entity, asked, state):
+                return None   # step 737: done in Static at once, the integration's own attempt skipped
+            try:
+                return await _original(*args, **kwargs)
+            finally:
+                if asked:
+                    hass.async_create_task(async_check(hass, entry, asked))
+
+        wrapped._jh_orgb736 = True   # type: ignore[attr-defined]
+        setattr(entity, name, wrapped)
+        undo.append(lambda e=entity, n=name, o=original: setattr(e, n, o))
+    return undo
+
+
 async def async_check(hass, entry, asked: tuple) -> None:
-    """One look at one light, DELAY seconds after the call."""
+    """One look at one light, once the call is over."""
     try:
         colour = wanted_colour(asked, hass.states.get(entry.entity_id))
         if colour is None:
@@ -181,16 +239,46 @@ async def async_check(hass, entry, asked: tuple) -> None:
         done = await asyncio.wait_for(hass.async_add_executor_job(
             apply_static, config.data["host"], config.data["port"], getattr(device, "name", None), colour), TIMEOUT)
         if done:
+            _SERVED.add(entry.entity_id)   # from now on served in Static at once (step 737)
             _LOGGER.info("JARVIS: %s did not take the call, applied %s in its Static mode", entry.entity_id,
                          "off" if asked[0] == "off" else "the colour")
     except Exception as exc:  # noqa: BLE001 - the light stays as Home Assistant left it
         _LOGGER.debug("JARVIS: OpenRGB fallback for %s not done: %s", entry.entity_id, type(exc).__name__)
 
 
+async def async_serve(hass, entry, entity, asked: tuple, state) -> bool:
+    """Step 737: off or a steady colour written in the device's Static mode instead of the integration's attempt, then the
+    integration asked to read the device again. False when it could not be done, so the integration's own method runs."""
+    try:
+        config = hass.config_entries.async_get_entry(entry.config_entry_id)
+        if config is None:
+            return False
+        from homeassistant.helpers import device_registry as dr
+        device = dr.async_get(hass).async_get(entry.device_id) if entry.device_id else None
+        done = await asyncio.wait_for(hass.async_add_executor_job(
+            apply_static, config.data["host"], config.data["port"], getattr(device, "name", None), colour_of(asked, state)),
+            TIMEOUT)
+    except Exception as exc:  # noqa: BLE001 - then the integration does its own thing
+        _LOGGER.debug("JARVIS: OpenRGB light %s not served: %s", entry.entity_id, type(exc).__name__)
+        return False
+    if not done:
+        return False
+    try:   # the integration's state follows its own readback of the device
+        refresh = getattr(getattr(entity, "coordinator", None), "async_refresh", None)
+        if refresh is not None:
+            await refresh()
+        else:
+            await entity.async_update_ha_state(True)
+    except Exception as exc:  # noqa: BLE001 - the device is right; the state catches up at the next poll
+        _LOGGER.debug("JARVIS: OpenRGB light %s served, readback not done: %s", entry.entity_id, type(exc).__name__)
+    return True
+
+
 def register(hass):
     """Listen to the light calls. Returns what ends it, for the entry's unload."""
     from homeassistant.helpers.event import async_call_later
-    pending: dict = {}   # entity id -> cancel of its waiting check; a newer call replaces it
+    pending: dict = {}   # entity id -> (cancel of its waiting look of last resort, what was asked); the call's end or a newer
+    unwrap: list = []    # call replaces it. unwrap: what puts the wrapped entity methods back.
 
     def later(entry, asked):
         async def check(_now):
@@ -198,7 +286,7 @@ def register(hass):
             await async_check(hass, entry, asked)
         return async_call_later(hass, DELAY, check)
 
-    @callback   # runs as the call is made: the state is still the one before it, which "toggle" needs
+    @callback   # runs as the call is made, before the light handles it: the state is still the one before it, which "toggle" needs
     def on_call(event) -> None:
         try:
             call = event.data
@@ -206,13 +294,16 @@ def register(hass):
                 return
             data = call.get("service_data") or {}
             for entry in targets(hass, data):
-                cancel = pending.pop(entry.entity_id, None)
+                cancel, _asked = pending.pop(entry.entity_id, (None, None))
                 if cancel:
                     cancel()
+                entity = light_entity(hass, entry.entity_id)
+                if entity is not None:
+                    unwrap.extend(wrap(hass, entry, entity, pending))   # from this call on, the look comes as the command ends
                 state = hass.states.get(entry.entity_id)
                 asked = request(call["service"], data, state is not None and state.state == "on")
                 if asked:
-                    pending[entry.entity_id] = later(entry, asked)
+                    pending[entry.entity_id] = (later(entry, asked), asked)
         except Exception as exc:  # noqa: BLE001 - never in the way of a light call
             _LOGGER.debug("JARVIS: OpenRGB fallback skipped a call: %s", type(exc).__name__)
 
@@ -221,6 +312,8 @@ def register(hass):
     def stop() -> None:
         unlisten()
         while pending:
-            pending.popitem()[1]()
+            pending.popitem()[1][0]()
+        while unwrap:
+            unwrap.pop()()
 
     return stop

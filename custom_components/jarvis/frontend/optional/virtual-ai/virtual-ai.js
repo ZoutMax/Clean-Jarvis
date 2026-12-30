@@ -4,12 +4,14 @@
 //   head      a 3D head (head.bin), drawn with three.js r128 (three.min.js), both in this folder; nothing from the internet.
 //             Seen from the front: the left half a net of points, the right half a dark face with landmarks, whose links slowly rewire.
 //             It follows this tab's own question first, else the most active assist_satellite of the home (whatever satellites there are)
-//   face      a rig of expression units (RIG): the state or the mood of the answer gives the expression (FACES), the voice moves the mouth
-//   log       jarvis/virtual_ai_subscribe (virtual_ai.py decides who sees what, sends each change, and after it the mood of an answer, from
+//   face      a rig of expression units (RIG): the state or the mood of the answer gives the expression (FACES), the voice moves the mouth.
+//             While he talks the face follows each sentence (step 738): first a hint from its words (HINTS), then the model's word; the time
+//             of a sentence comes from the length of the voice, else from a speaking rate. Nods, brows, eyes and a slight tilt go with it
+//   log       jarvis/virtual_ai_subscribe (virtual_ai.py decides who sees what, sends each change, and after it the moods of an answer, from
 //             JARVIS's model), newest at the top, plus this visit's own questions. CLEAN deletes this login's conversation (jarvis/virtual_ai_clear)
 //   command   text, pictures, microphone and INTERRUPT, through Home Assistant's Assist pipeline (always JARVIS's own assistant); spoken
 //             answers on or off, Hey JARVIS (the panel's own _wake functions), and Say something: a text for the speakers
-// With "reduce motion" the head stands still and only its label, brightness and expression follow. While the tab is not shown the
+// With "reduce motion" the head stands still and only its label, brightness and expression (sentence by sentence too) follow. While the tab is not shown the
 // recording, the voice and the 3D picture stop. While the face is scrolled out of view or the window is hidden no picture is drawn.
 (() => {
   if (customElements.get("jh-virtual-ai")) return;
@@ -37,20 +39,56 @@
   const RIG = ["jaw", "smile", "frown", "upper", "lower", "pucker", "round", "wide", "press", "grin", "browDown", "browLeft", "browRight", "browIn", "closed", "open", "squint"];
   const MOST = 1.6;   // a unit never goes further than this
   const SEEN = 0.01;  // a smaller change of a unit is not worth working the face out again
-  // every expression is a blend of those units; the server answers with one of the first six words (virtual_ai.py MOODS)
+  // every expression is a blend of those units; the server answers with the first nine words (virtual_ai.py MOODS)
   const FACES = {
     neutral: {},
     happy: { smile: 0.95, grin: 0.2, squint: 0.55, browLeft: 0.45, browRight: 0.45 },
+    amused: { smile: 0.85, grin: 0.8, squint: 0.75, browLeft: 0.6, browRight: 0.3 },
     sorry: { frown: 1.0, browIn: 1.6, closed: 0.14, press: 0.15 },
+    concerned: { browIn: 1.1, browDown: 0.5, frown: 0.45, press: 0.35, squint: 0.2 },
     surprised: { browLeft: 1.6, browRight: 1.6, browIn: 0.7, open: 1.5, jaw: 0.2, round: 0.2 },
     thinking: { browDown: 0.45, browRight: 1.5, squint: 0.4, press: 0.55, frown: 0.15 },
     serious: { browDown: 1.6, squint: 0.65, press: 0.7, frown: 0.25 },
+    curious: { browLeft: 0.35, browRight: 1.15, browIn: 0.2, open: 0.6, smile: 0.15 },
     listening: { browLeft: 0.7, browRight: 0.7, browIn: 0.3, open: 0.5 },
   };
   const isFace = (word) => Object.prototype.hasOwnProperty.call(FACES, word);
   const GLOW = { idle: 0.08, listening: 0.4, thinking: 0.5, speaking: 0.45 };
   const BREATH = { idle: [0.52, 0.34, 3.5], listening: [0.72, 0.28, 2.7], thinking: [0.72, 0.28, 2.4], speaking: [0.90, 0.10, 2.8] };   // the red eye: middle, depth, seconds
   const THINKING_LOOK = [0.022, 0.016];   // where the eyes go while he thinks
+
+  // ------------------------------------------------------------------------------------------ what he says, sentence by sentence (step 738)
+  const RATE = 15, PAUSE = 6;   // characters spoken in a second when no voice tells the length; the pause after a sentence, in characters
+  const SENTENCES = 12, SENTENCE = 200;   // as virtual_ai.py gives them to the model
+  const ATTACK = 0.1, RELEASE = 0.36, SMILE_RELEASE = 0.6;   // seconds: a unit is nearly there after 2.5 of them; nothing snaps
+  const NOD = 0.035, TILT = 0.025, ONSET = 0.12, ROOM_FRESH = 45000;   // rad; the rise of the voice that is a stressed syllable; ms: a room's stored answer may be this much older than its voice
+  // a few words per feeling, as whole words or phrases, then what is found anywhere (Thai has no spaces; emoji). The first that fits counts,
+  // so "no problem" is happy before "problem" is a concern
+  const HINTS = [
+    ["serious", "warning|danger|dangerous|alarm|emergency|smoke|attention|alerte|urgence|fumée|warnung|gefahr|achtung|notfall|waarschuwing|gevaar|let op|noodgeval|advertencia|peligro|alerta|emergencia|attenzione|pericolo|allarme|emergenza", ["\u26a0", "🚨", "อันตราย", "คำเตือน", "ระวัง", "ฉุกเฉิน"]],
+    ["sorry", "sorry|unfortunately|apologies|failed|i cannot|i could not|désolé|désolée|malheureusement|pardon|échoué|leider|entschuldigung|tut mir leid|helaas|het spijt me|lo siento|lamentablemente|desafortunadamente|perdón|mi dispiace|purtroppo|scusa", ["😢", "😞", "ขอโทษ", "ขออภัย", "เสียใจ", "น่าเสียดาย"]],
+    ["amused", "haha|hahaha|hihi|lol|funny|joke|mdr|blague|drôle|lustig|witz|grappig|jaja|jajaja|chiste|gracioso|ahah|barzelletta|divertente", ["😂", "🤣", "😄", "😆", "ฮ่าฮ่า", "ตลก"]],
+    ["happy", "thanks|thank you|great|congratulations|wonderful|excellent|glad|happy|no problem|welcome|merci|super|génial|félicitations|bravo|avec plaisir|pas de problème|danke|toll|prima|glückwunsch|gerne|kein problem|dankjewel|bedankt|geweldig|gefeliciteerd|graag gedaan|geen probleem|gracias|genial|felicidades|estupendo|ningún problema|grazie|ottimo|complimenti|fantastico|nessun problema", ["🎉", "😊", "🙂", "👍", "ขอบคุณ", "ยินดี", "เยี่ยม", "ดีมาก"]],
+    ["concerned", "problem|worried|worry|careful|leak|problème|inquiet|prudence|souci|sorge|vorsicht|probleem|zorgen|voorzichtig|problema|preocupado|cuidado|preoccupato", ["ปัญหา", "เป็นห่วง", "กังวล"]],
+    ["surprised", "wow|surprisingly|amazing|unbelievable|incroyable|surprenant|unglaublich|überraschend|ongelooflijk|verrassend|increíble|sorprendente|incredibile", ["😮", "😲", "ว้าว", "ไม่น่าเชื่อ"]],
+    ["thinking", "maybe|perhaps|probably|i think|let me see|peut être|probablement|je pense|vielleicht|wahrscheinlich|misschien|waarschijnlijk|quizá|quizás|tal vez|probablemente|forse|probabilmente", ["🤔", "อาจจะ", "น่าจะ"]],
+  ].map(([word, words, any]) => [word, words.split("|"), any]);
+  // cut at new lines and after . ! ? or an ellipsis followed by a space: exactly as virtual_ai.py sentences(), or its words would miss
+  const pieces = (text) => String(text || "").replace(/([.!?\u2026]+)[ \t\r\u00a0]+/g, "$1\n").split("\n").map((s) => s.trim()).filter(Boolean);
+  const sentences = (text) => pieces(text).slice(0, SENTENCES).map((s) => s.slice(0, SENTENCE));
+  const hint = (sentence) => {   // word "" when nothing tells
+    const low = String(sentence).toLowerCase().normalize("NFC"), line = " " + (low.match(/[\p{L}\p{M}]+/gu) || []).join(" ") + " ";
+    const found = HINTS.find(([, words, any]) => words.some((w) => line.includes(" " + w + " ")) || any.some((x) => low.includes(x)));
+    const ask = /\?["'\u00bb\u201d)\s]*$/.test(low);
+    return { word: found ? found[0] : ask ? "curious" : "", strength: low.includes("!") ? 1.25 : 1, ask };
+  };
+  const planOf = (text) => pieces(text).map((s) => Object.assign({ chars: s.length }, hint(s)));   // all of them: the voice says them all
+  // when each sentence ends, in seconds: the voice's length shared by their characters and a pause each, else at the speaking rate
+  const timeline = (chars, seconds) => {
+    const all = chars.reduce((a, n) => a + n + PAUSE, 0), each = seconds > 0 ? seconds / all : 1 / RATE;
+    let at = 0;
+    return chars.map((n) => (at += n + PAUSE) * each);
+  };
   let mesh = null;
   const loadMesh = () => mesh || (mesh = (async () => {
     const r = await fetch(url("head.bin"));
@@ -567,13 +605,13 @@
       else { l.setHSL(hue, 1, 0.5); r.setHSL((hue + 0.3) % 1, 1, 0.5); }
       l.multiplyScalar(level); r.multiplyScalar(level);
     }
-    draw(glow, scan, aim, turn, nod, look, red, iris) {   // red: the light of the mechanical eye, 0 to 1; iris: 0 open, 1 small
+    draw(glow, scan, aim, turn, nod, look, red, iris, tilt = 0) {   // red: the light of the mechanical eye, 0 to 1; iris: 0 open, 1 small
       const u = this.uniforms;
       u.red.value = red; u.iris.value = iris; this.ember.intensity = 0.1 + 1.15 * u.red.value;
       this.machine.rotation.set(look ? -9 * look[1] : 0, look ? 9 * look[0] : 0, 0);
       u.glow.value = glow; u.scan.value = scan; u.aim.value = aim;
       u.look.value.set(-0.0043 - turn * 0.1 + (look ? look[0] : 0), -0.0142 + nod * 0.1 + (look ? look[1] : 0));   // the look stays with you
-      this.group.rotation.set(nod, turn, 0);
+      this.group.rotation.set(nod, turn, tilt);
       this.renderer.render(this.scene, this.camera);
     }
     gone() {
@@ -790,6 +828,8 @@
       this._level = 0; this._mouth = 0; this._glow = 0; this._aim = 0;
       this._face = {}; this._now = {}; this._look = [0, 0]; this._part = [0, 0, 0]; this._wide = 0; this._round = 0; this._blink = 0; this._gaze = { x: 0, y: 0, to: [0, 0], next: 0 };
       this._mood = "";        // the word for the newest answer, one of FACES
+      this._talk = null;      // what he is saying: its sentences, their words and which one is now
+      this._move = { nod: 0, tilt: 0, side: 1 }; this._nodAt = -9; this._lift = -9; this._slow = 0;
       this._stick = true;
       this.$(".ask").addEventListener("submit", (e) => { e.preventDefault(); this._send(); });
       this.$(".aloud").addEventListener("submit", (e) => { e.preventDefault(); this._announce(); });
@@ -921,6 +961,9 @@
       if (s !== this._state) {
         if (this._state === "speaking") this._moodEnd = performance.now() / 1000 + 2.5;
         this._state = s;
+        this._gaze.next = 0;   // the eyes find their place for this state at once
+        if (s === "speaking") this._talkStart();
+        else if (s !== "idle") this._talk = null;
         const el = this.$(".state");
         el.dataset.s = s; el.textContent = STATES[s];
       }
@@ -980,7 +1023,7 @@
     }
 
     _wake() { if (this._on && !this._away && !this._frame) this._frame = requestAnimationFrame((t) => this._tick(t)); }
-    _rest() { cancelAnimationFrame(this._frame); this._frame = 0; }
+    _rest() { cancelAnimationFrame(this._frame); this._frame = 0; clearTimeout(this._step); }
 
     _tick(ms) {
       this._frame = 0;
@@ -1020,18 +1063,75 @@
         this._head.pose(this._express(t, past, calm));
         this._head.rewire(past, calm);
         this._head.lamps(calm ? 0 : t, this._lamps);
-        this._head.draw(this._glow, scan, 0.42 + this._aim * (calm ? 0.58 : 0.5 + 0.08 * Math.sin(t * 6)), calm ? 0 : 0.07 * Math.sin(t * 0.45), calm ? 0 : 0.015 * Math.sin(t * 0.31), this._look, this._breath(t, past, calm), this._iris);
+        this._head.draw(this._glow, scan, 0.42 + this._aim * (calm ? 0.58 : 0.5 + 0.08 * Math.sin(t * 6)), calm ? 0 : 0.07 * Math.sin(t * 0.45), calm ? 0 : 0.015 * Math.sin(t * 0.31) + this._move.nod, this._look, this._breath(t, past, calm), this._iris, this._move.tilt);
       }
       this._drawWave(t, calm);
       if (!calm && !document.hidden) this._wake();
     }
 
-    // the face of this moment: the expression of the state or of the answer's mood, the mouth on the voice, blinking and small movements
+    // ------------------------------------------------------------------------------------------------ what he is saying (step 738)
+    static sentences(text) { return sentences(text); }
+    static hint(sentence) { return hint(sentence); }
+    static timeline(chars, seconds) { return timeline(chars, seconds); }
+
+    // he begins to speak: this tab's own answer is known, a room's answer comes from the log (_retell)
+    _talkStart(text) {
+      const run = this._run, own = !!(run && run.playing), said = String(text || (own && (run.said || run.own.a)) || "").trim();
+      this._talk = { own, run: own ? run : null, quiet: !!text, text: said, plan: planOf(said), cur: 0, started: false, t0: performance.now() / 1000, since: Date.now() - this._skew };
+      this._retell();
+    }
+
+    // the log changed: the text of a room's answer, and the model's words in the place of the hints; a sentence already said stays
+    _retell() {
+      const talk = this._talk, all = this._entries || [], last = all[all.length - 1];
+      if (!talk) return;
+      if (!talk.text && !talk.own && last && last.a && Date.parse(last.t) > talk.since - ROOM_FRESH) { talk.text = last.a.trim(); talk.plan = planOf(talk.text); }
+      const e = all.slice().reverse().find((x) => x.moods && x.moods.length && (x.a || "").trim() === talk.text);
+      if (e) e.moods.forEach((word, i) => { const p = talk.plan[i]; if (p && i >= talk.cur && isFace(word)) p.word = word; });
+      this._wake();
+    }
+
+    // the sentence of this moment; a new one raises the brows, turns the tilt and often blinks at the end of the one before
+    _sentence(t) {
+      const talk = this._talk;
+      if (!talk || !talk.plan.length) return null;
+      if (this._state === "speaking" || talk.quiet) {
+        const a = talk.run && talk.run === this._run && talk.run.audio, pos = a ? a.currentTime : t - talk.t0;
+        const ends = timeline(talk.plan.map((p) => p.chars), a && Number.isFinite(a.duration) ? a.duration : 0);
+        let i = ends.findIndex((end) => pos < end);
+        if (i < 0) i = ends.length - 1;
+        if (i !== talk.cur || !talk.started) {
+          if (i && Math.random() < 0.7) this._blink = t + 0.001;
+          talk.cur = i; talk.started = true; this._lift = t; this._move.side = -this._move.side;
+        }
+        talk.left = ends[i] - pos;
+      }
+      return talk.plan[talk.cur];
+    }
+
+    // the face of this moment: the expression of the state or of the sentence he says, the mouth on the voice, blinking and small movements
     _express(t, past, calm) {
-      const s = this._state, word = s === "listening" || s === "thinking" ? s : s === "speaking" || t < (this._moodEnd || 0) ? this._mood : "", want = FACES[word] || FACES.neutral, now = this._now;
-      const k = calm ? 1 : 1 - Math.exp(-past / 0.13), g = this._gaze;   // from one face to the next in about 400 ms
-      for (const u of RIG) now[u] = this._face[u] = (this._face[u] || 0) + ((want[u] || 0) - (this._face[u] || 0)) * k;
-      if (calm) { g.x = g.y = 0; return now; }
+      const s = this._state, held = s === "speaking" || t < (this._moodEnd || 0), p = held ? this._sentence(t) : null;
+      const word = s === "listening" || s === "thinking" ? s : held ? (p && p.word) || this._mood : "", want = FACES[word] || FACES.neutral, now = this._now;
+      const much = p ? p.strength : 1, g = this._gaze, move = this._move;
+      for (const u of RIG) {
+        const from = this._face[u] || 0, to = (want[u] || 0) * much, tau = to > from ? ATTACK : u === "smile" ? SMILE_RELEASE : RELEASE;
+        now[u] = this._face[u] = from + (to - from) * (calm ? 1 : 1 - Math.exp(-past / tau));
+      }
+      if (p && p.ask && s === "speaking") { now.browLeft += 0.3; now.browRight += 0.3; }
+      if (calm) {
+        g.x = g.y = move.nod = move.tilt = 0;
+        clearTimeout(this._step);   // nothing is drawn by itself: woken for the next sentence
+        if (p && (s === "speaking" || this._talk.quiet) && this._talk.cur < this._talk.plan.length - 1) this._step = setTimeout(() => this._wake(), Math.max(0, this._talk.left) * 1000 + 30);
+        return now;
+      }
+      const rise = (t - this._lift) / 0.6;
+      if (p && rise >= 0 && rise < 1) { const up = 0.35 * much * Math.sin(Math.PI * rise); now.browLeft += up; now.browRight += up; }
+      this._slow += (this._level - this._slow) * (1 - Math.exp(-past / 0.25));
+      if (s === "speaking" && this._level - this._slow > ONSET && t - this._nodAt > 0.5) this._nodAt = t;   // at most two nods a second
+      const down = (t - this._nodAt) / 0.35;
+      move.nod = down >= 0 && down < 1 ? NOD * much * Math.sin(Math.PI * down) : 0;
+      move.tilt += ((p && s === "speaking" ? TILT * move.side : 0) - move.tilt) * (1 - Math.exp(-past / 0.35));
       if (s === "speaking" && !(this._run && this._run.heard)) { this._wide = 0.5 + 0.5 * Math.sin(t * 7.1); this._round = 0.5 + 0.5 * Math.sin(t * 5.3 + 1); }
       const m = this._mouth;
       now.jaw += 0.62 * m; now.lower += 0.42 * m; now.upper += 0.2 * m; now.wide += 0.5 * m * this._wide; now.round += 0.6 * m * this._round; now.pucker += 0.3 * m * this._round;
@@ -1040,8 +1140,11 @@
       if (x >= 1) this._blink = t + 3 + 3 * Math.random(); else if (x > 0) now.closed = Math.max(now.closed, Math.sin(Math.PI * x));
       const lift = 0.06 * (1 + Math.sin(t * 0.8) * Math.sin(t * 0.37));
       now.browLeft += lift; now.browRight += lift;
-      if (t > g.next) { g.next = t + 0.8 + 2.5 * Math.random(); g.to = [0.014 * (Math.random() - 0.5), 0.01 * (Math.random() - 0.5)]; }
-      if (s === "thinking") g.to = THINKING_LOOK;
+      if (t > g.next) {   // speaking: at the viewer, in small quick jumps
+        const near = s === "speaking" ? 0.5 : 1;
+        g.next = t + (0.8 + 2.5 * Math.random()) * near; g.to = [0.014 * near * (Math.random() - 0.5), 0.01 * near * (Math.random() - 0.5)];
+      }
+      if (s === "thinking" || (s === "speaking" && p && p.word === "thinking" && t - this._lift < 0.8)) g.to = THINKING_LOOK;
       g.x += (g.to[0] - g.x) * Math.min(1, past * 18); g.y += (g.to[1] - g.y) * Math.min(1, past * 18);
       return now;
     }
@@ -1103,7 +1206,7 @@
     _logged(r) {
       if (r.mood) {
         const e = (this._entries || []).find((x) => x.id === r.mood.id);
-        if (e) { e.mood = r.mood.mood; this._feel(); }
+        if (e) { e.mood = r.mood.mood; e.moods = r.mood.moods; this._feel(); this._retell(); }
         return;
       }
       this._logBad = !!r.error;
@@ -1119,6 +1222,7 @@
           this._conversation = null;
         }
         this._feel();
+        this._retell();
       }
       this._paint();
     }
@@ -1128,7 +1232,11 @@
       const e = this._entries[this._entries.length - 1], run = this._run;
       if (e && isFace(e.mood) && Date.now() - this._skew - Date.parse(e.t) < SAME && (!run || (run.own && run.own.q.trim() === (e.q || "").trim()))) {
         this._mood = e.mood;
-        if (this._moodOf !== e.id && this._state === "idle" && this._moodOf !== undefined) this._moodEnd = performance.now() / 1000 + 5;   // no voice: the face alone shows it
+        if (this._moodOf !== e.id && this._state === "idle" && this._moodOf !== undefined) {   // no voice: the face alone shows it, sentence by sentence
+          this._talkStart(e.a);
+          this._moodEnd = performance.now() / 1000 + Math.max(5, timeline(this._talk.plan.map((p) => p.chars)).pop() || 0);
+          this._wake();
+        }
         this._moodOf = e.id;
       } else if (this._moodOf === undefined) this._moodOf = "";
     }
@@ -1160,6 +1268,7 @@
         this._own = this._own.filter((o) => !gone.has(o));
         this._entries = (this._entries || []).filter((e) => Date.parse(e.t) > Date.parse(r.cleared));   // both are times of Home Assistant
         this._mood = "";
+        this._talk = null;
         this._paint();
       } catch (e) {
         this._conversation = this._conversation || talk;
@@ -1335,6 +1444,7 @@
         const p = said.length && !this._muted ? await this._pipeline() : null;
         if (!mine()) return;
         if (!p || !p.tts_engine) { this._finish(run); return; }
+        run.said = said.join("\n");   // the voice says every picture's answer
         await this._listen(run, { type: "assist_pipeline/run", pipeline: p.id, start_stage: "tts", end_stage: "tts", input: { text: said.join("\n") } });
       } catch (e) { if (mine()) this._finish(run); }
     }

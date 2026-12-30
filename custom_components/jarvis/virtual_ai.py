@@ -5,10 +5,11 @@ Assist pipeline. jarvis/virtual_ai_subscribe sends what JARVIS heard and answere
 is stored or deleted (SIGNAL) or this login's CLEAN moment changes. Nothing is stored here; it reads JARVIS's conversation store
 (database.py) and, while the Chat history page is on, the other assistants' recorded turns (assist_log.py).
 
-Mood: the newest answer, when JARVIS gave it a moment ago, also gets one word (MOODS) for the face. His own model is asked,
-once per answer: the classifier model when one is set, else the model he talks with (the same call as suggestion_advice.py). The log never
-waits for it: the word follows as a small message of its own. A failure or another word: neutral. The words of a private or other assistant
-are never given to a model here, and old entries are never rated.
+Mood: the newest answer, when JARVIS gave it a moment ago, also gets one word (MOODS) per sentence for the face (step 738; the page
+splits the answer the same way, so the numbers match). His own model is asked, once per answer: the classifier model when one is set, else
+the model he talks with (the same call as suggestion_advice.py). The log never waits for it: the words follow as a small message of their
+own, with the overall word of the answer. Another word: neutral; a failure: no words, neutral overall. The words of a private or other
+assistant are never given to a model here, and old entries are never rated.
 
 CLEAN (jarvis/virtual_ai_clear): this login's own conversation with JARVIS outside the household Chat is deleted from the store, from the
 long-term memory and from the conversation that is running. The browser keeps the moment of it with the login (user data jarvis_chat), and
@@ -22,6 +23,7 @@ Who sees what, decided here and never in the browser:
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from datetime import datetime, timezone
 import json
 import logging
@@ -40,19 +42,21 @@ LIMIT = 40        # conversations shown at most
 VOICE = "ch:voice:"
 PANEL = "ch:panel"   # JARVIS's own thread with a login: this tab, Home Assistant's Assist, the former Chat tab
 KEPT = "jarvis_chat"   # the user data that the Chat tab kept its messages in; now only {"cleared": when}
-MOODS = ("neutral", "happy", "sorry", "surprised", "thinking", "serious")   # FACES in virtual-ai.js
+MOODS = ("neutral", "happy", "amused", "sorry", "concerned", "surprised", "thinking", "serious", "curious")   # FACES in virtual-ai.js
 MOOD_FRESH = 120     # seconds: an older answer is not rated any more
-MOOD_TEXT = 600      # characters of the answer
-MOOD_KEEP = 100      # words kept
-MOOD_CALL = 8        # seconds the model gets for one word
+SENTENCES, SENTENCE = 12, 200   # sentences of an answer the model is given, characters of each
+MOOD_KEEP = 100      # answers whose words are kept
+MOOD_CALL = 12       # seconds the model gets for the words of one answer
 MOOD_WAIT = 30       # seconds a question waits for the ones before it
 _MOOD = "jarvis_virtual_ai_mood"
 CLEANED = "jarvis_virtual_ai_cleaned"   # {login: the moment of its last CLEAN}; conversation.py reads it
-MOOD_PROMPT = ("You choose the facial expression for a voice assistant that says the text below. The text can be in any language. "
-               "Reply with exactly one of these words and nothing else: neutral, happy, sorry, surprised, thinking, serious.\n"
-               "happy: good news, a joke, a greeting, a wish. sorry: bad news, an apology, something did not work. surprised: something "
-               "unexpected. thinking: doubt, a guess, a question back. serious: a warning, danger, an alarm. neutral: everything else, "
-               "such as plain facts and a finished task.")
+MOOD_PROMPT = ("You choose the facial expressions for a voice assistant that says the numbered sentences below. They can be in any "
+               "language. For every sentence reply with its number and exactly one of these words, such as \"1 happy 2 neutral\", and "
+               "nothing else: " + ", ".join(MOODS) + ".\n"
+               "happy: good news, a greeting, a wish, thanks. amused: a joke, something funny. sorry: bad news, an apology, something did "
+               "not work. concerned: a problem, worry, care for the listener. surprised: something unexpected. thinking: doubt, a guess. "
+               "serious: a warning, danger, an alarm. curious: a question back, interest. neutral: everything else, such as plain facts "
+               "and a finished task.")
 ASKED = "\n[New message, answer this one]\n"   # household_chat (step 514) puts the chat's last lines before a follow-up: not shown here
 
 
@@ -135,9 +139,30 @@ def _when(stamp: str) -> datetime:
         return datetime.min.replace(tzinfo=timezone.utc)
 
 
-def parse_mood(text) -> str:
-    """The first known word in what the model said."""
-    return next((w for w in re.findall(r"[a-z]+", str(text or "").lower()) if w in MOODS), "neutral")
+def sentences(text) -> list:
+    """An answer in sentences: cut at new lines and after . ! ? or an ellipsis followed by a space, so "3.5" stays whole. The page does
+    the same (pieces in virtual-ai.js): the words are matched to its sentences by their number."""
+    cut = re.sub("([.!?\u2026]+)[ \t\r\u00a0]+", "\\1\n", str(text or "")).split("\n")
+    return [s.strip()[:SENTENCE] for s in cut if s.strip()][:SENTENCES]
+
+
+def parse_moods(text, n: int) -> list:
+    """The model's word for each of n sentences: by the numbers it wrote, else in the order of its known words; a sentence without one is
+    neutral. No known word at all: []."""
+    said = str(text or "").lower()
+    by = {}
+    for i, word in re.findall(r"(\d+)[^a-z0-9\n]*([a-z]+)", said):
+        if word in MOODS and 0 < int(i) <= n:
+            by.setdefault(int(i), word)
+    if not by:
+        by = dict(enumerate([w for w in re.findall(r"[a-z]+", said) if w in MOODS][:n], 1))
+    return [by.get(i, "neutral") for i in range(1, n + 1)] if by else []
+
+
+def overall(words: list) -> str:
+    """One word for the whole answer: the most frequent one that is not neutral."""
+    found = Counter(w for w in words if w != "neutral").most_common(1)
+    return found[0][0] if found else "neutral"
 
 
 def _model(hass):
@@ -153,14 +178,15 @@ def _model(hass):
     return _resolve_llm_client(hass)
 
 
-async def async_mood(hass, key: str, answer: str) -> str:
-    """The word for one answer. Asked once: a second reader waits for the same call. One question at a time (JARVIS's own answers go
-    first), the next one waits its turn. A question that got no turn, took too long or was cancelled keeps nothing: a later read asks again."""
+async def async_mood(hass, key: str, answer: str) -> list:
+    """The words for one answer, one per sentence, [] without them. Asked once: a second reader waits for the same call. One question at a
+    time (JARVIS's own answers go first), the next one waits its turn. A question that got no turn, took too long or was cancelled keeps
+    nothing: a later read asks again."""
     kept = hass.data.setdefault(_MOOD, {})
     if key not in kept:
-        client = _model(hass)
-        if client is None:
-            return "neutral"
+        client, said = _model(hass), sentences(answer)
+        if client is None or not said:
+            return []
         lock = hass.data.setdefault(_MOOD + "_lock", asyncio.Lock())
 
         async def ask():
@@ -170,31 +196,32 @@ async def async_mood(hass, key: str, answer: str) -> str:
             except asyncio.TimeoutError:
                 return None
             try:   # the limit ends the waiting, not the thread that is in the model
-                return parse_mood(await asyncio.wait_for(hass.async_add_executor_job(_chat, client, [
-                    {"role": "system", "content": MOOD_PROMPT}, {"role": "user", "content": answer[:MOOD_TEXT]}]), MOOD_CALL))
+                return parse_moods(await asyncio.wait_for(hass.async_add_executor_job(_chat, client, [
+                    {"role": "system", "content": MOOD_PROMPT},
+                    {"role": "user", "content": "\n".join("%d. %s" % (i, s) for i, s in enumerate(said, 1))}]), MOOD_CALL), len(said))
             except asyncio.TimeoutError:
                 return None
             except Exception as exc:  # noqa: BLE001 - no word of the conversation in the log
                 _LOGGER.debug("JARVIS: no mood for an answer: %s", type(exc).__name__)
-                return "neutral"
+                return []
             finally:
                 lock.release()
 
         def done(task) -> None:   # also for a task cancelled before it ever ran
-            word = None if task.cancelled() or task.exception() else task.result()
-            if word is None:
+            words = None if task.cancelled() or task.exception() else task.result()
+            if words is None:
                 kept.pop(key, None)
                 return
-            kept[key] = word
-            for old in [k for k, v in kept.items() if isinstance(v, str)][:-MOOD_KEEP]:
+            kept[key] = words
+            for old in [k for k, v in kept.items() if isinstance(v, list)][:-MOOD_KEEP]:
                 del kept[old]
         kept[key] = hass.async_create_background_task(ask(), "jarvis virtual ai mood")
         kept[key].add_done_callback(done)
     task = kept[key]
-    if isinstance(task, str):
+    if isinstance(task, list):
         return task
     await asyncio.wait({task})   # wait(): a page that closes meanwhile does not cancel the question
-    return "neutral" if task.cancelled() or task.exception() else task.result() or "neutral"
+    return [] if task.cancelled() or task.exception() else task.result() or []
 
 
 def _own_rows(viewer: str) -> tuple:
@@ -270,8 +297,10 @@ async def async_entries(hass, viewer: str, limit: int = LIMIT) -> tuple:
         out = [e for e in out if _when(e["t"]) > _when(after)]
     kept = hass.data.get(_MOOD) or {}
     for e in out:
-        word = kept.get(_key(e))
-        e["mood"] = word if isinstance(word, str) else None
+        words = kept.get(_key(e))
+        e["mood"] = None
+        if isinstance(words, list):
+            e["mood"], e["moods"] = overall(words), words
     return out[-limit:], after
 
 
@@ -290,7 +319,7 @@ def unrated(entries: list):
 @websocket_api.websocket_command({vol.Required("type"): "jarvis/virtual_ai_subscribe"})
 @websocket_api.async_response
 async def ws_virtual_ai_subscribe(hass, connection, msg) -> None:
-    """The log of the connection's own login, as long as its page is open: {entries, cleared, now, head_light}, later {mood: {id, mood}}."""
+    """The log of the connection's own login, as long as its page is open: {entries, cleared, now, head_light}, later {mood: {id, mood, moods}}."""
     from . import optional_extras as oe
     viewer = oe._viewer(connection)
     now = {"closed": False, "busy": True, "again": False}
@@ -314,7 +343,8 @@ async def ws_virtual_ai_subscribe(hass, connection, msg) -> None:
 
     async def rate(entry: dict) -> None:
         try:
-            send({"mood": {"id": entry["id"], "mood": await async_mood(hass, _key(entry), entry["a"])}})
+            words = await async_mood(hass, _key(entry), entry["a"])
+            send({"mood": {"id": entry["id"], "mood": overall(words), "moods": words}})
         finally:   # a question that ended without a word: a later read asks again
             rating.discard(_key(entry))
 

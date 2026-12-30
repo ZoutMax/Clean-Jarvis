@@ -145,7 +145,13 @@ def space_dir(space) -> tuple:
     """(folder, container SID) of a space; made with its own rights the first time."""
     if not isinstance(space, str) or not SPACE.fullmatch(space):
         raise Refused("bad space")
-    sid, path = sandbox.container_sid("jarvis-coder-" + space), os.path.join(CONF["workspace"], space)
+    # the id is 16 hex digits, so the folder is always right under the workspace; the normalised path is checked once more so that
+    # every later use of it (the folder, its size, the sandbox's working directory) starts from a path proven to be inside
+    base = os.path.normpath(CONF["workspace"])
+    path = os.path.normpath(os.path.join(base, space))
+    if not path.startswith(base + os.sep):
+        raise Refused("bad space")
+    sid = sandbox.container_sid("jarvis-coder-" + space)
     with _guard:
         if space not in _ready or not os.path.isdir(path):
             os.makedirs(path, exist_ok=True)
