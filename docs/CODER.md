@@ -29,6 +29,32 @@ You need Windows 11 and Python 3.12 or newer, installed for all users, and Git f
    changes; without a choice every administrator does.
 5. Settings > Voice assistants > your assistant > Control Home Assistant: tick **Coder**. The model must be able to call tools.
 
+## Virtual machines (optional, off by default)
+
+On a PC with Hyper-V the assistant can also look after virtual machines. Name them, exactly as in Hyper-V Manager, in `coder.json` next to
+`coder_service.py`, and restart the service:
+
+    "machines": [{"name": "Home", "home_assistant": true}, {"name": "Test"}]
+
+Only these machines are seen or touched. Without this line there are none. Set `"home_assistant": true` for the machine Home Assistant runs in.
+
+- **Free:** reading the state (running or not, uptime, processors, memory, heartbeat, network, checkpoints).
+- **Only after Approve in the Chat:** start, shut down, restart, turn off, save, make / go back to / remove a checkpoint, change processors
+  or memory. The message says in the PC's own words what happens; the assistant's reason stands apart from it. `coder.log` keeps what was
+  done and who approved it.
+- **The trap:** the assistant runs inside Home Assistant. When the machine of Home Assistant goes off, the assistant goes with it and cannot
+  start it again. For that machine only reading, restart and making or removing a checkpoint are allowed. Shut down, turn off, save, going
+  back to a checkpoint and a change of processors or memory are refused, even with an approval: change its size by hand in Hyper-V.
+- Every action is one call to Hyper-V, made once. Nothing is retried or put back, and nothing goes on in the background. The Chat then says
+  what Hyper-V answered and how the machine is. When no answer came it says that it is not known: look at the list of machines first.
+- **Restart:** the system inside is asked to restart itself; Hyper-V never turns the machine off for it. When the system inside does not take
+  requests from Hyper-V (its shutdown service is off or not ready), a restart is refused. **Shut down** is a request too (open programs inside are closed, work in them that is not saved is lost): the machine goes
+  off when the system inside is done.
+- **Processors and memory** are changed only while the machine is off: shut down, change, start, each with its own approval.
+- What runs is what was approved: when the machine changed after the proposal, or after a day, nothing is done and you ask again.
+- The programs of the assistant get no rights on Hyper-V. The service does the action itself, one at a time on the whole PC.
+  Reading stays free.
+
 ## Good to know
 
 - One command runs 60 seconds, at most 300 when the assistant asks for it. Memory, processor, output and disk space have limits
@@ -37,7 +63,9 @@ You need Windows 11 and Python 3.12 or newer, installed for all users, and Git f
   that. The assistant is told to do much in each call and, when a job is not finished, to say what is done and ask for **continue**. The
   workspace files, installed packages and proposals are kept, so it goes on where it stopped. If it stops without saying so, write
   "continue".
-- PowerShell does not start in the closed workspace. `cmd`, Python, git and Node.js do.
+- `cmd`, PowerShell, Python, git and Node.js run in the closed workspace. Call a program by its name (`powershell -Command ...`): `cmd`
+  refuses a full path (`C:\...`) because the top of the drive is closed. PowerShell has no more rights than the rest: services, WMI/CIM,
+  Hyper-V and files outside the workspace stay closed.
 - The next update of JARVIS replaces its own files. Approved changes of them are therefore kept, one JSON file each, in
   `<config>/jarvis/coder_applied`. At every start each kept change is compared with the file as it is now: a file that has the change is
   left alone; a file that was replaced (an update, a re-installed kit, a hand edit) gets the change back if every part of it still fits

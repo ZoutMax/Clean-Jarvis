@@ -53,6 +53,7 @@ if ($Remove) {
     if (Get-LocalUser -Name $User -ErrorAction SilentlyContinue) {
         $sid = (Get-LocalUser -Name $User).SID.Value
         foreach ($p in @(Get-Parents) + (Join-Path $Root 'workspace')) { if (Test-Path $p) { Set-Attributes $p @($sid, 'S-1-15-2-1') $false } }
+        Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" | Remove-CimInstance -ErrorAction SilentlyContinue   # stays while it is loaded
         Remove-LocalUser -Name $User
     }
     Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
@@ -98,7 +99,9 @@ $conf = [ordered]@{
     port = $Port; bind = '0.0.0.0'; allow_from = @(@('127.0.0.1') + $HomeAssistant | Select-Object -Unique); key_file = $keyFile
     workspace = (Join-Path $Root 'workspace'); user = $User; user_password_file = $pwFile; log_file = (Join-Path $Root 'coder.log'); path = $path
 }
-[IO.File]::WriteAllText((Join-Path $Root 'coder.json'), ($conf | ConvertTo-Json))
+$confFile = Join-Path $Root 'coder.json'   # what you added yourself stays: "limits" and "machines"
+if (Test-Path $confFile) { $was = [IO.File]::ReadAllText($confFile) | ConvertFrom-Json; foreach ($k in 'limits', 'machines') { if ($null -ne $was.$k) { $conf[$k] = $was.$k } } }
+[IO.File]::WriteAllText($confFile, ($conf | ConvertTo-Json -Depth 5))
 
 # 4 the firewall: only Home Assistant may connect
 Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule

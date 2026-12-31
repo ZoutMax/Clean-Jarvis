@@ -10,6 +10,8 @@
 //             of a sentence comes from the length of the voice, else from a speaking rate. Nods, brows, eyes and a slight tilt go with it
 //   eyes      left a machine with a red light, right a human eye: a blue iris painted on a canvas, its pupil follows the state (step 741)
 //   me        the button ME (step 750): the whole head as the dark face of the right half, mirrored, without net, dots and lines; per login
+//   breath    he breathes (step 751), in both views: the head rises a little and leans back with the inhale; the pattern follows his expression
+//             (AIR), and while he speaks he breathes in between the sentences
 //   log       jarvis/virtual_ai_subscribe (virtual_ai.py decides who sees what, sends each change, and after it the moods of an answer, from
 //             JARVIS's model), newest at the top, plus this visit's own questions. CLEAN deletes this login's conversation (jarvis/virtual_ai_clear)
 //   command   text, pictures, microphone and INTERRUPT, through Home Assistant's Assist pipeline (JARVIS's own assistant, or the one this
@@ -60,6 +62,24 @@
   const isFace = (word) => Object.prototype.hasOwnProperty.call(FACES, word);
   const GLOW = { idle: 0.08, listening: 0.4, thinking: 0.5, speaking: 0.45 };
   const BREATH = { idle: [0.52, 0.34, 3.5], listening: [0.72, 0.28, 2.7], thinking: [0.72, 0.28, 2.4], speaking: [0.90, 0.10, 2.8] };   // the red eye: middle, depth, seconds
+  // how he breathes (step 751): with every expression [breaths a minute, the inhale's share of inhale and exhale, held in, rest after the
+  // exhale (shares of the whole breath), depth]. While he speaks (SPOKEN) the expression still gives the rate and the depth, but he breathes
+  // in quickly, in the pause after a sentence, and out over the words. RISE and LEAN: how far the head goes up (1 is half a face) and
+  // back (rad) at depth 1; AIR_EASE: seconds, a change of pattern is there after about two of them
+  const AIR = {
+    neutral: [13.5, 0.40, 0, 0.12, 1],
+    listening: [13, 0.42, 0.10, 0.10, 0.7],
+    thinking: [10, 0.40, 0, 0.26, 0.9],
+    happy: [16, 0.42, 0, 0.05, 1.2],
+    amused: [18, 0.36, 0, 0.04, 1.25],
+    curious: [14.5, 0.42, 0.08, 0.06, 0.95],
+    surprised: [17, 0.28, 0.12, 0.04, 1.3],
+    concerned: [16, 0.45, 0, 0.05, 0.8],
+    serious: [18, 0.33, 0, 0.03, 1.2],
+    sorry: [10, 0.30, 0, 0.10, 1.15],
+  };
+  const SPOKEN = [12, 0.12, 0, 0.02], RISE = 0.026, LEAN = 0.011, AIR_EASE = 1.5;
+  const soft = (x) => x * x * (3 - 2 * x), chance = (n) => { const x = Math.sin(n * 12.9898 + 4.1) * 43758.5453; return 2 * (x - Math.floor(x)) - 1; };   // chance: -1 to 1, the same for the same n
   const THINKING_LOOK = [0.022, 0.016];   // where the eyes go while he thinks
   // the light of the mechanical eye (steps 740 and 743), one colour per assistant: JARVIS's own red; another one by a word in its
   // conversation entity's id or else in its pipeline's name; any other the next colour of spare, by its place among those. The white
@@ -259,6 +279,7 @@
   // the eye: the centre of the mechanical one (the human eye is its mirror image) and the radius of the socket; RIM: the middle of the
   // glowing rim and of the frame around the right eye
   const EYE = { x: 0.3372, y: 0.1761, z: 0.8493, r: 0.1565 }, RIM = [0.347, 0.18];
+  const AHEAD = 0.0116;   // the plain face (step 750): how far from its ball's middle, away from the nose, each iris is in the middle of its eye opening, looking at the viewer
   const HUE = `
     uniform vec3 eyeCol; vec3 hue(vec3 c) { return c + max(0.0, c.r - c.g) * (eyeCol - vec3(1.0, 0.0, 0.0)); }
 `;   // moves what is red to the eye's colour
@@ -266,18 +287,18 @@
     vec3 violet(vec3 p) { float v = smoothstep(0.62, 1.0, p.y) + smoothstep(-0.42, -0.78, p.y) + exp(-pow((p.x + 0.13) * 11.0, 2.0) - pow((p.y + 0.28) * 7.0, 2.0)); return mix(vec3(0.22, 0.33, 1.0), vec3(0.60, 0.24, 1.0), clamp(v, 0.0, 1.0)); }
     uniform float red; float ember(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / vec2(0.165, 0.125); return red * exp(-dot(d, d)); }
     bool orbit(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / ${EYE.r}; return dot(d, d) < 0.97 && p.z < ${EYE.z} + 0.146 * sqrt(1.0 - dot(d, d)); }   // the red eye's light on the skin and the net around it`;
-  // me (step 750): 1 shows the right half's skin on both halves, the left one lit as its mirror image, without the printed dots and the coloured lamps
+  // me (step 750): 1 shows the right half's skin on both halves, the left one lit as its mirror image, without the printed dots
   const SKIN_V = `
     uniform float me;
-    attribute vec3 open; attribute vec3 bend; attribute float light; varying vec3 vO; varying vec3 vN; varying vec3 vV; varying float vL;
-    void main() { vec4 v = modelViewMatrix * vec4(position + open, 1.0); vO = position; vL = light; vec3 b = normal + bend; if (me > 0.5 && position.x < 0.0) b.x = -b.x; vN = normalMatrix * b; vV = -v.xyz; gl_Position = projectionMatrix * v; }`;
+    attribute vec3 open; attribute vec3 bend; attribute float light; varying vec3 vO; varying vec3 vN; varying vec3 vT; varying vec3 vV; varying float vL;   // vT: the normal as it is, for the edge
+    void main() { vec4 v = modelViewMatrix * vec4(position + open, 1.0); vO = position; vL = light; vec3 b = normal + bend; vT = normalMatrix * b; if (me > 0.5 && position.x < 0.0) b.x = -b.x; vN = normalMatrix * b; vV = -v.xyz; gl_Position = projectionMatrix * v; }`;
   const SKIN_F = LIGHT + `
-    uniform float me; uniform float glow; uniform float scan; uniform float unit; uniform vec3 lampL; uniform vec3 lampR; varying vec3 vO; varying vec3 vN; varying vec3 vV; varying float vL;
+    uniform float me; uniform float glow; uniform float scan; uniform float unit; uniform vec3 lampL; uniform vec3 lampR; varying vec3 vO; varying vec3 vN; varying vec3 vT; varying vec3 vV; varying float vL;
     float spot(vec2 p, vec2 c, vec2 s) { vec2 d = (p - c) / s; return exp(-dot(d, d)); }
     void main() {
       if (me < 0.5 && orbit(vO)) discard;   // inside the socket there is only the machine
-      vec3 n = normalize(vN), e = normalize(vV), h = normalize(vec3(-0.45, 0.42, 0.8) + e);
-      float rim = 1.0 - clamp(dot(n, e), 0.0, 1.0), open = smoothstep(0.25, 0.95, vL), shade = open * (0.35 + 0.65 * open);
+      vec3 n = normalize(vN), e = normalize(vV), h = normalize(vec3(-0.45, 0.42, 0.8) + (me > 0.5 && vO.x < 0.0 ? vec3(-e.x, e.yz) : e));
+      float rim = 1.0 - clamp(dot(normalize(vT), e), 0.0, 1.0), open = smoothstep(0.25, 0.95, vL), shade = open * (0.35 + 0.65 * open);
       vec3 c;
       if (me < 0.5 && -vV.x < 0.0) {   // the left half: deep blue under the net, lighter where the face comes forward
         float lit = pow(max(0.0, dot(n, normalize(vec3(0.42, 0.18, 0.9)))), 5.0);
@@ -291,7 +312,7 @@
         vec2 p = vO.xy, g = p * 88.0; g.x += step(1.0, mod(g.y, 2.0)) * 0.5;   // fine printed dots on forehead, nose, cheek and chin
         float dots = smoothstep(0.34, 0.2, length(fract(g) - 0.5)) * min(1.0, unit * 0.8), where = spot(p, vec2(0.06, 0.55), vec2(0.17, 0.16)) + spot(p, vec2(0.1, -0.83), vec2(0.13, 0.09)) + spot(p, vec2(0.52, -0.42), vec2(0.07, 0.14)) + spot(p, vec2(0.03, -0.02), vec2(0.05, 0.12));
         c += vec3(0.12, 0.30, 0.33) * dots * min(1.0, where) * 0.55 * (1.0 - me);
-        c += lampR * (0.26 * pow(max(0.0, dot(n, normalize(vec3(0.85, 0.4, 0.35)))), 2.0) * (0.3 + 0.7 * shade) + 0.14 * rim * rim) * (1.0 - me);   // the plain face keeps its grey
+        c += mix(lampR, lampL, me * smoothstep(0.0, -0.25, vO.x)) * (0.26 * pow(max(0.0, dot(n, normalize(vec3(0.85, 0.4, 0.35)))), 2.0) * (0.3 + 0.7 * shade) + 0.14 * rim * rim);   // the plain face: each lamp on its own side, the two meet softly left of the middle
       }
       c += mix(vec3(0.35, 0.3, 1.0), vec3(0.1, 0.9, 0.7), step(0.0, -vV.x)) * exp(-pow((vO.y - scan) * 11.0, 2.0)) * 0.22;
       gl_FragColor = vec4(c, smoothstep(-1.22, -1.0, vO.y) * smoothstep(0.75, 0.6, abs(vO.x) - max(0.0, vO.y + 0.9) * 3.0));
@@ -511,7 +532,7 @@
       const eye = add(new T.Mesh(new T.SphereGeometry(1, 40, 28), part(EYE_V, EYE_F, {}, { depthWrite: true, transparent: false, blending: T.NoBlending })), 0);
       eye.position.set(EYE.x, EYE.y, EYE.z); eye.scale.set(EYE.r, EYE.r, 0.148);
       this._machine(part, add);
-      this._lookL = new T.Vector2();   // the left eye of the plain face (step 750), the mirror image of the right one; it looks the same way
+      this._lookL = new T.Vector2();   // the left eye of the plain face (step 750), at the place of the machine; it looks the same way as the right one
       const twin = add(new T.Mesh(eye.geometry, part(EYE_V, EYE_F, { look: { value: this._lookL } }, { depthWrite: true, transparent: false, blending: T.NoBlending })), 0);
       twin.position.set(-EYE.x, EYE.y, EYE.z); twin.scale.copy(eye.scale); twin.visible = false;
 
@@ -749,14 +770,17 @@
       else { l.setHSL(hue, 1, 0.5); r.setHSL((hue + 0.3) % 1, 1, 0.5); }
       l.multiplyScalar(level); r.multiplyScalar(level);
     }
-    draw(glow, scan, aim, turn, nod, look, red, iris, tilt = 0) {   // red: the light of the mechanical eye, 0 to 1; iris: 0 open, 1 small
+    draw(glow, scan, aim, turn, nod, look, red, iris, tilt = 0, air = 0) {   // red: the light of the mechanical eye, 0 to 1; iris: 0 open, 1 small; air: how full his lungs are (step 751)
       const u = this.uniforms;
       u.red.value = red; u.iris.value = iris; this.ember.intensity = 0.1 + 1.15 * u.red.value;
       this.machine.rotation.set(look ? -9 * look[1] : 0, look ? 9 * look[0] : 0, 0);
       u.glow.value = glow; u.scan.value = this.plain ? 9 : scan; u.aim.value = aim;
       u.look.value.set(-0.0043 - turn * 0.1 + (look ? look[0] : 0), -0.0142 + nod * 0.1 + (look ? look[1] : 0));   // the look stays with you
-      this._lookL.set(u.look.value.x + 0.0086, u.look.value.y);
-      this.group.rotation.set(nod, turn, tilt);
+      if (this.plain) {   // both eyes ahead, at the viewer, and to the same side when they move
+        const x = u.look.value.x + 0.0043;
+        this._lookL.set(x - AHEAD, u.look.value.y); u.look.value.x = x + AHEAD;
+      }
+      this.group.rotation.set(nod - LEAN * air, turn, tilt); this.group.position.y = RISE * air;
       this.renderer.render(this.scene, this.camera);
     }
     gone() {
@@ -1269,7 +1293,7 @@
         this._head.lamps(calm ? 0 : t, this._lamps);
         this._head.eye(this._eyeNow(past, calm));
         this._head.uniforms.pupil.value = this._widen(t, past, calm);
-        this._head.draw(this._glow, scan, 0.42 + this._aim * (calm ? 0.58 : 0.5 + 0.08 * Math.sin(t * 6)), calm ? 0 : 0.07 * Math.sin(t * 0.45), calm ? 0 : 0.015 * Math.sin(t * 0.31) + this._move.nod, this._look, this._breath(t, past, calm), this._iris, this._move.tilt);
+        this._head.draw(this._glow, scan, 0.42 + this._aim * (calm ? 0.58 : 0.5 + 0.08 * Math.sin(t * 6)), calm ? 0 : 0.07 * Math.sin(t * 0.45), calm ? 0 : 0.015 * Math.sin(t * 0.31) + this._move.nod, this._look, this._breath(t, past, calm), this._iris, this._move.tilt, this._air(past, calm));
       }
       this._drawWave(t, calm);
       if ((!calm || this._moving) && !document.hidden) this._wake();   // with reduce motion only the mouth goes on
@@ -1325,6 +1349,7 @@
       const s = this._state, held = s === "speaking" || t < (this._moodEnd || 0), p = held ? this._sentence(t) : null;
       const word = s === "listening" || s === "thinking" ? s : held ? (p && p.word) || this._mood : "", want = FACES[word] || FACES.neutral, now = this._now;
       const much = p ? p.strength : 1, g = this._gaze, move = this._move;
+      this._worn = word;   // his breath follows it (_air)
       for (const u of RIG) {
         const from = this._face[u] || 0, to = (want[u] || 0) * much, tau = to > from ? ATTACK : u === "smile" ? SMILE_RELEASE : RELEASE;
         now[u] = this._face[u] = from + (to - from) * (calm ? 1 : 1 - Math.exp(-past / tau));
@@ -1401,6 +1426,28 @@
       const x = (t - b.next) / 2.6;
       if (x >= 1) b.next = t + 5 + 7 * Math.random(); else if (x > 0) this._iris = Math.sin(Math.PI * x) ** 2;
       return b.mid - b.wide * Math.cos(2 * Math.PI * b.at);
+    }
+
+    // how full his lungs are (step 751): 0 after the exhale, about 1 at the top of a calm breath. No two breaths are quite the same. The
+    // pattern of a new expression comes softly, and the breath he is in goes on from where it is
+    _air(past, calm) {
+      if (calm) return 0;
+      const speaks = this._state === "speaking", mine = AIR[this._worn] || AIR.neutral;
+      const want = speaks ? [SPOKEN[0] * mine[0] / AIR.neutral[0], ...SPOKEN.slice(1), mine[4]] : mine;
+      const b = this._chest || (this._chest = { now: want.slice(), at: 0, n: 0, from: 0, level: 0, spoke: false, after: null }), k = 1 - Math.exp(-past / AIR_EASE);
+      want.forEach((x, i) => { b.now[i] += (x - b.now[i]) * k; });
+      const [rate, share, hold, rest, depth] = b.now, up = share * (1 - hold - rest), deep = () => depth * (1 + 0.1 * chance(b.n + 0.5));
+      const talk = speaks && this._talk && this._talk.speech ? this._talk : null, said = talk && talk.pos > talk.from + talk.speech ? talk.plan[talk.cur] : null;   // said: the sentence whose pause it is
+      const now = speaks && (!b.spoke || (said && said !== b.after));   // he begins to speak, or a sentence is over: time to breathe in
+      b.spoke = speaks; if (said) b.after = said;
+      if (now && b.at > up + hold && b.level < 0.6 * depth) { b.n++; b.at = 0; b.from = b.level / deep(); }
+      b.at += past * rate / 60 * (1 + 0.07 * chance(b.n));
+      if (b.at >= 1) {
+        if (talk && !said && talk.left < 1.6) b.at = 1;   // the sentence is nearly over: he waits for its end
+        else { b.at %= 1; b.n++; b.from = 0; }
+      }
+      const x = b.at, out = (x - up - hold) / (1 - rest - up - hold);
+      return b.level = deep() * (x < up ? b.from + (1 - b.from) * soft(x / up) : out <= 0 ? 1 : out < 1 ? 1 - soft(out ** 0.7) : 0);   // the exhale: quick at first, then slower
     }
 
     // the pupil of the human eye (step 741), as a share of its iris: wider while he listens or thinks, narrower while he speaks, at rest

@@ -118,9 +118,9 @@ const T = {
     search: "Search", searchPlaceholder: "Search in this chat", searchHint: "Type to find messages in this chat.", noHits: "No messages found.",
     fullscreen: "Full screen", close: "Close", forward: "Forward", forwarded: "Forwarded", forwardTo: "Forward to", forwardDone: "Forwarded", forwardFailed: "Could not forward to some chats.",
     info: "Info", infoTitle: "Message info", delivered: "Delivered", readBy: "Read", notYet: "Not yet", yes: "Yes", noOthers: "Nobody else can see this message.",
-    propHead: "Change for approval", propNew: "new file", propShow: "Show the change", propHide: "Hide the change", propYes: "Approve", propNo: "Reject",
-    propAsk: "Make this change now? The old files are kept as a backup.", propNoAsk: "Reject this change?", propGone: "This proposal is no longer in the list.",
-    propState: { waiting: "Waiting for approval", applying: "Being made and checked\u2026", applied: "Approved and made", rejected: "Rejected", undone: "Undone: the check found errors", failed: "Not made" },
+    propHead: "Change for approval", propWords: "The assistant's reason:", propNew: "new file", propShow: "Show the change", propHide: "Hide the change", propYes: "Approve", propNo: "Reject",
+    propAsk: "Make this change now? The old files are kept as a backup.", propAskM: "Do this on the computer now?", propNoAsk: "Reject this change?", propGone: "This proposal is no longer in the list.",
+    propState: { waiting: "Waiting for approval", applying: "Being made and checked\u2026", applied: "Approved and made", rejected: "Rejected", undone: "Undone: the check found errors", failed: "Not made", unknown: "Not known how it went" },
     emojiGroups: { recent: "Recent", smileys: "Smileys", people: "People", nature: "Animals & nature", food: "Food & drink",
       activity: "Activities & travel", objects: "Objects", symbols: "Symbols & flags" },
   },
@@ -149,9 +149,9 @@ const T = {
     search: "Zoeken", searchPlaceholder: "Zoek in deze chat", searchHint: "Typ om berichten in deze chat te vinden.", noHits: "Geen berichten gevonden.",
     fullscreen: "Volledig scherm", close: "Sluiten", forward: "Doorsturen", forwarded: "Doorgestuurd", forwardTo: "Doorsturen naar", forwardDone: "Doorgestuurd", forwardFailed: "Doorsturen naar sommige chats lukte niet.",
     info: "Info", infoTitle: "Berichtinfo", delivered: "Afgeleverd", readBy: "Gelezen", notYet: "Nog niet", yes: "Ja", noOthers: "Niemand anders kan dit bericht zien.",
-    propHead: "Wijziging ter goedkeuring", propNew: "nieuw bestand", propShow: "Toon de wijziging", propHide: "Verberg de wijziging", propYes: "Goedkeuren", propNo: "Afwijzen",
-    propAsk: "Deze wijziging nu uitvoeren? De oude bestanden worden bewaard.", propNoAsk: "Deze wijziging afwijzen?", propGone: "Dit voorstel staat niet meer in de lijst.",
-    propState: { waiting: "Wacht op goedkeuring", applying: "Wordt uitgevoerd en gecontroleerd\u2026", applied: "Goedgekeurd en uitgevoerd", rejected: "Afgewezen", undone: "Teruggedraaid: de controle vond fouten", failed: "Niet uitgevoerd" },
+    propHead: "Wijziging ter goedkeuring", propWords: "De reden van de assistent:", propNew: "nieuw bestand", propShow: "Toon de wijziging", propHide: "Verberg de wijziging", propYes: "Goedkeuren", propNo: "Afwijzen",
+    propAsk: "Deze wijziging nu uitvoeren? De oude bestanden worden bewaard.", propAskM: "Dit nu op de computer uitvoeren?", propNoAsk: "Deze wijziging afwijzen?", propGone: "Dit voorstel staat niet meer in de lijst.",
+    propState: { waiting: "Wacht op goedkeuring", applying: "Wordt uitgevoerd en gecontroleerd\u2026", applied: "Goedgekeurd en uitgevoerd", rejected: "Afgewezen", undone: "Teruggedraaid: de controle vond fouten", failed: "Niet uitgevoerd", unknown: "Niet bekend hoe het ging" },
     emojiGroups: { recent: "Recent", smileys: "Smileys", people: "Mensen", nature: "Dieren en natuur", food: "Eten en drinken",
       activity: "Activiteiten en reizen", objects: "Voorwerpen", symbols: "Symbolen en vlaggen" },
   },
@@ -388,6 +388,8 @@ header .av .dot { width:11px; height:11px; border-color:var(--app-header-backgro
 .prop .ph { font-size:12.5px; color:var(--secondary-text-color); padding-right:26px; }
 .prop .pt2 { font-weight:500; margin:2px 0 4px; overflow-wrap:anywhere; }
 .prop .pr { white-space:pre-wrap; overflow-wrap:anywhere; }
+.prop .pw { margin-top:8px; padding:4px 10px; border-left:3px solid var(--divider-color); font-size:13px; font-style:italic; color:var(--secondary-text-color); overflow-wrap:anywhere; }
+.prop .pwl { font-style:normal; font-weight:500; }
 .prop .pf { display:flex; justify-content:space-between; gap:10px; font-size:13px; margin-top:6px; }
 .prop .pf span:first-child { overflow-wrap:anywhere; min-width:0; }
 .prop .pf span:last-child { white-space:nowrap; color:var(--secondary-text-color); }
@@ -1783,6 +1785,12 @@ class HouseholdChatPanel extends HTMLElement {
     b.appendChild(el("div", "ph", this.t.propHead));
     b.appendChild(el("div", "pt2", p.title));
     b.appendChild(el("div", "pr", p.reason));
+    if (p.words) {   // an action on a machine: above is what the PC says it does, this is only what the assistant wrote
+      const w = el("div", "pw");
+      w.appendChild(el("div", "pwl", this.t.propWords));
+      w.appendChild(el("div", "", p.words));
+      b.appendChild(w);
+    }
     for (const f of p.files) {
       const row = el("div", "pf");
       row.appendChild(el("span", "", f.path));
@@ -1811,7 +1819,7 @@ class HouseholdChatPanel extends HTMLElement {
     button("show", open ? this.t.propHide : this.t.propShow, () => { open ? this._propOpen.delete(m.ref) : this._propOpen.add(m.ref); this._renderMessages("keep"); })
       .setAttribute("aria-expanded", String(open));
     if (p.can_decide) {
-      const decide = (approve) => this._confirm(approve ? this.t.propAsk : this.t.propNoAsk, () => {
+      const decide = (approve) => this._confirm(approve ? (p.words ? this.t.propAskM : this.t.propAsk) : this.t.propNoAsk, () => {
         for (const x of bar.querySelectorAll("button")) x.disabled = true;
         this._hass.callWS({ type: "jarvis/coder_decide", proposal: m.ref, approve }).then((r) => this._props.set(m.ref, r), (err) => {
           this._props.delete(m.ref);

@@ -46,6 +46,11 @@ class _Proc(ctypes.Structure):
     _fields_ = [("hProcess", w.HANDLE), ("hThread", w.HANDLE), ("dwProcessId", w.DWORD), ("dwThreadId", w.DWORD)]
 
 
+class _Profile(ctypes.Structure):
+    _fields_ = [("dwSize", w.DWORD), ("dwFlags", w.DWORD), ("lpUserName", w.LPWSTR), ("lpProfilePath", w.LPWSTR), ("lpDefaultPath", w.LPWSTR),
+                ("lpServerName", w.LPWSTR), ("lpPolicyPath", w.LPWSTR), ("hProfile", w.HANDLE)]
+
+
 class _Security(ctypes.Structure):
     _fields_ = [("nLength", w.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", w.BOOL)]
 
@@ -83,6 +88,7 @@ for lib, name, res, args in (
         (advapi, "ConvertStringSecurityDescriptorToSecurityDescriptorW", B, [w.LPCWSTR, w.DWORD, P, P]),
         (user32, "CreateWindowStationW", H, [w.LPCWSTR, w.DWORD, w.DWORD, P]), (user32, "GetProcessWindowStation", H, []),
         (user32, "SetProcessWindowStation", B, [H]), (user32, "CreateDesktopW", H, [w.LPCWSTR, P, P, w.DWORD, w.DWORD, P]),
+        (userenv, "LoadUserProfileW", B, [H, P]),
         (userenv, "DeriveAppContainerSidFromAppContainerName", ctypes.c_long, [w.LPCWSTR, P])):
     fn = getattr(lib, name)
     fn.restype, fn.argtypes = res, args
@@ -116,6 +122,14 @@ def logon(user: str, password: str):
     finally:
         kernel.CloseHandle(tok)
     return prim
+
+
+def load_profile(token, user: str):
+    """Loads the user's own Windows profile (made the first time) and returns its handle. Without it the user's registry is the shared
+    default one, which a container cannot read, and PowerShell does not start. The profile's folder stays closed for the container."""
+    info = _Profile(dwSize=ctypes.sizeof(_Profile), dwFlags=1, lpUserName=user)   # 1: no messages on a screen
+    _need(userenv.LoadUserProfileW(token, ctypes.byref(info)), "LoadUserProfile")
+    return info.hProfile
 
 
 _desk = {}

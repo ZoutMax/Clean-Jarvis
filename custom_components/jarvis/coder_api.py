@@ -9,6 +9,8 @@ ticked for anyone. It needs the PC service of patches/pc/coder; its address and 
   changes    A file of JARVIS or Home Assistant is never written by the assistant. It can only PROPOSE a change: the full difference and
              the reason go to the approvers' household Chat with Approve / Reject. On Approve the kit makes a backup, writes the files and
              runs Home Assistant's configuration check; new errors put the old files back. A restart is only mentioned, never done.
+  machines   The virtual machines the PC's owner named in the PC service's coder.json (none by default). Their state can be read; every action
+             on one is a proposal like a change of a file, and the PC carries it out only after the click on Approve.
   approvers  the logins an administrator ticks in the card; none ticked = the active administrators. An assistant's own login never is.
              Approving is a click of a signed-in person in the Chat: no tool and no AI request reaches it (step 313 stays as it is).
   privacy    a login that is no administrator reads only JARVIS's own program files (they are public) and sees only its own proposals.
@@ -32,6 +34,7 @@ import os
 import re
 import shutil
 import time
+import unicodedata
 import uuid
 
 import voluptuous as vol
@@ -54,6 +57,8 @@ MAX_FILE = 6 * 1024 * 1024
 MAX_FILES = 10
 CHECK_S = 20                         # seconds for the check of a script; the call waits 90 more, so it can queue on the PC
 MAX_WAITING = 5                      # proposals of one login that wait
+MACHINE_DO, MACHINE_ASK, MACHINE_POLL = 300, 90, 5   # an action on a virtual machine: seconds the PC may take in all, how long it is asked again when its answer is lost, how often
+MACHINE_DAY = 86400                  # an action on a machine can be approved this long after it was proposed
 KEEP = 60                            # decided proposals that stay in the list
 READ_TYPES = frozenset((".py", ".js", ".json", ".yaml", ".yml", ".css", ".html", ".md", ".txt", ".svg", ".jinja", ".j2"))
 CLOSED = re.compile(r"secret|token|credential|passw|private_?key|api_?key|\.bak|known_devices|ip_bans", re.I)
@@ -66,6 +71,9 @@ PROMPT = (
     "To fix or change JARVIS or Home Assistant itself: look with list_jarvis_files and read_jarvis_file, then use propose_jarvis_change. That only "
     "asks: a person reads the change in the household Chat and approves or rejects it. Never say a change is made, approved or active before "
     "list_proposals says so, and never promise a restart: people do that themselves.\n"
+    "Virtual machines of that computer: list_machines shows the ones you may see; propose_machine_action asks a person to approve an action. You cannot "
+    "reach them in any other way, not with PowerShell either. Home Assistant, and so you, runs in one of them (home_assistant: true): it can be "
+    "restarted, never shut down or turned off by you, because then nobody here could start it again.\n"
     "You can use tools only about ten rounds for one question. Do a lot in each call: write a whole file at once, run several steps in one command or one "
     "Python script. When a job is not finished after about eight rounds, stop calling tools, say plainly what is done and what is left, and ask the person "
     "to say \"continue\". Files, installed packages and proposals are kept: on \"continue\" look at them and go on where you stopped.")
@@ -80,7 +88,11 @@ TEXT = {
            "redone": "After the update of JARVIS these approved changes were put back. Restart Home Assistant when it suits.\n%s",
            "attention": "These approved changes could not be put back after the update of JARVIS; the files are as the update left them. "
                         "Ask for a new proposal, or remove them in Settings > Home & Extras > Coder.\n%s", "backup": "Backup: %s",
-           "stopped": "Home Assistant stopped while it was busy. Compare the files with the backup.", "write": "A file could not be written; the old files are back."},
+           "stopped": "Home Assistant stopped while it was busy. Compare the files with the backup.", "write": "A file could not be written; the old files are back.",
+           "machine": "What happens: %s", "words": "The assistant's reason: \"%s\"",
+           "machine_old": "This was proposed more than a day ago, so it is not done any more. Ask again.", "machine_done": "Done: %(title)s.\n%(why)s", "machine_failed": "Not done as asked: %(title)s.\n%(why)s",
+           "machine_unknown": "Not known: %(title)s.\n%(why)s",
+           "machine_lost": "It is not known how it went: the PC gave no answer. Look at the list of machines before you ask again."},
     "fr": {"ask": "Modification \u00e0 approuver : %(title)s\n%(reason)s\n%(files)s", "applied": "La modification \u00ab %(title)s \u00bb est faite.", "rejected": "La modification \u00ab %(title)s \u00bb a \u00e9t\u00e9 refus\u00e9e. Rien n'a chang\u00e9.",
            "undone": "La modification \u00ab %(title)s \u00bb a \u00e9t\u00e9 annul\u00e9e : la v\u00e9rification de la configuration a trouv\u00e9 de nouvelles erreurs, les anciens fichiers sont remis.\n%(why)s",
            "failed": "La modification \u00ab %(title)s \u00bb n'a pas \u00e9t\u00e9 faite.\n%(why)s", "stale": "Un fichier a chang\u00e9 depuis la proposition. Demandez-en une nouvelle.",
@@ -90,12 +102,20 @@ TEXT = {
            "redone": "Apr\u00e8s la mise \u00e0 jour de JARVIS, ces modifications approuv\u00e9es ont \u00e9t\u00e9 remises. Red\u00e9marrez Home Assistant quand cela vous convient.\n%s",
            "attention": "Ces modifications approuv\u00e9es n'ont pas pu \u00eatre remises apr\u00e8s la mise \u00e0 jour de JARVIS ; les fichiers sont ceux de la mise \u00e0 jour. "
                         "Demandez une nouvelle proposition, ou retirez-les dans Param\u00e8tres > Home & Extras > Coder.\n%s", "backup": "Sauvegarde : %s",
-           "stopped": "Home Assistant s'est arr\u00eat\u00e9 pendant l'op\u00e9ration. Comparez les fichiers avec la sauvegarde.", "write": "Un fichier n'a pas pu \u00eatre \u00e9crit ; les anciens fichiers sont remis."},
+           "stopped": "Home Assistant s'est arr\u00eat\u00e9 pendant l'op\u00e9ration. Comparez les fichiers avec la sauvegarde.", "write": "Un fichier n'a pas pu \u00eatre \u00e9crit ; les anciens fichiers sont remis.",
+           "machine": "Ce qui se passe : %s", "words": "La raison de l'assistant : \"%s\"",
+           "machine_old": "Cette proposition date de plus d'un jour : elle n'est plus ex\u00e9cut\u00e9e. Demandez-en une nouvelle.", "machine_done": "Fait : %(title)s.\n%(why)s", "machine_failed": "Pas fait comme demand\u00e9 : %(title)s.\n%(why)s",
+           "machine_unknown": "R\u00e9sultat inconnu : %(title)s.\n%(why)s",
+           "machine_lost": "Le r\u00e9sultat n'est pas connu : le PC n'a pas r\u00e9pondu. Regardez la liste des machines avant de redemander."},
 }
 
 
 class Refused(Exception):
     """Not done; the text goes back to the assistant or the page."""
+
+
+class NoAnswer(Refused):
+    """The PC was asked and no answer came back: it can have been done."""
 
 
 def _lang(hass) -> dict:
@@ -435,6 +455,7 @@ class Coder:
     def __init__(self, hass, store):
         self.hass, self.store = hass, store
         self.settings, self.proposals = {"url": "", "key": "", "approvers": []}, []
+        self.followed = set()   # ids of the approved actions on a machine that a task here follows: never two for one
         self.lock, self.work, self._loading = asyncio.Lock(), asyncio.Lock(), None   # one decision, one change at a time
         self._unread = True   # until the store was read once: nothing is used or saved before that (need), and it is read only once
 
@@ -464,7 +485,8 @@ class Coder:
             rows = data.get("proposals") if isinstance(data.get("proposals"), list) else []
             self.proposals = [p for p in map(whole, rows) if p]
         self._unread = False
-        cut = [p for p in self.proposals if p["status"] == "applying"]   # Home Assistant stopped in the middle: say so, try nothing by itself
+        # an action on a machine goes on without Home Assistant (it can be the restart of its own machine): resume() asks how it went
+        cut = [p for p in self.proposals if p["status"] == "applying" and p.get("kind") != "machine"]   # Home Assistant stopped in the middle: say so, try nothing by itself
         for p in cut:
             p.update(status="failed", result=_lang(self.hass)["stopped"] + ("\n" + _lang(self.hass)["backup"] % p["backup"] if p.get("backup") else ""))
         if cut:
@@ -473,6 +495,26 @@ class Coder:
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.warning("Coder: the proposals could not be saved (%s)", type(exc).__name__)
         return True
+
+    async def resume(self) -> None:
+        """At a start or reload of JARVIS: hear how the action on a machine went that nobody here follows (Home Assistant was away)."""
+        for _ in range(60):
+            await self.ready()
+            if not self._unread:
+                break
+            await asyncio.sleep(MACHINE_POLL)
+        for p in list(self.proposals):
+            if p["status"] == "applying" and p.get("kind") == "machine" and p["id"] not in self.followed:
+                self._follow(p, True)
+
+    def _follow(self, p: dict, again: bool) -> None:
+        """An action on a machine in the background: it can take long, and Home Assistant must not wait for it when it starts or stops."""
+        self.followed.add(p["id"])
+        work = getattr(self.hass, "async_create_background_task", None)
+        if work:
+            work(self._carry_machine(p, again), "jarvis coder machine")
+        else:
+            self.hass.async_create_task(self._carry_machine(p, again))
 
     async def save(self) -> None:
         self.need()
@@ -561,10 +603,10 @@ class Coder:
                 data = await r.json(content_type=None)
                 status = r.status
         except asyncio.TimeoutError:
-            raise Refused("The computer took too long to answer.") from None
+            raise NoAnswer("The computer took too long to answer.") from None
         except Exception as exc:  # noqa: BLE001
             _LOGGER.warning("Coder: the PC service did not answer: %s", type(exc).__name__)
-            raise Refused("The computer with the workspace did not answer.") from None
+            raise NoAnswer("The computer with the workspace did not answer.") from None
         if not isinstance(data, dict) or status != 200:
             raise Refused("The computer refused: %s" % ((data or {}).get("error") if isinstance(data, dict) else status))
         if data.get("error"):
@@ -574,13 +616,14 @@ class Coder:
     # ---- proposals
     def view(self, p: dict, user, deciders) -> dict:
         names = {f["path"]: f for f in p["files"]}
-        return {"id": p["id"], "title": p["title"], "reason": p["reason"], "status": p["status"], "result": p.get("result") or "", "ts": p["ts"],
+        return {"id": p["id"], "title": p["title"], "reason": p["reason"], "words": p.get("words") or "", "status": p["status"], "result": p.get("result") or "", "ts": p["ts"],
                 "files": [{k: f[k] for k in ("path", "new", "added", "removed")} for f in names.values()], "diff": p["diff"],
-                "by": p.get("by_name") or "", "can_decide": p["status"] == "waiting" and user.id in deciders}
+                "by": p.get("by_name") or "", "can_decide": p["status"] == "waiting" and not too_old(p) and user.id in deciders}
 
     async def visible(self, user) -> list:
         """An administrator: every proposal. An approver: also those sent to them. Everyone else: their own."""
         self.need()
+        self.expire()
         deciders = await self.approvers()
         return [p for p in self.proposals if user.is_admin or p["user"] == user.id or user.id in deciders]
 
@@ -590,6 +633,41 @@ class Coder:
                 return p
         raise Refused("No such proposal.")
 
+    def expire(self) -> None:
+        """One nobody decided in time is over, and says so, wherever it is shown or counted."""
+        for p in self.proposals:
+            if p["status"] == "waiting" and too_old(p):
+                p.update(status="failed", result=_lang(self.hass)["machine_old"])
+
+    async def _may_ask(self, user) -> tuple:
+        """(the Chat, the approvers), or Refused when a proposal could not be decided now."""
+        self.expire()
+        hub = self.hass.data.get(CHAT)
+        if hub is None:
+            raise Refused("The household Chat is off, so nobody could approve a change.")
+        who = await self.approvers()
+        if not who:
+            raise Refused("No approver is set (JARVIS: Settings > Home & Extras > Coder).")
+        self._room(user.id)
+        return hub, who
+
+    def _room(self, user_id: str) -> None:
+        if sum(p["status"] == "waiting" and p["user"] == user_id for p in self.proposals) >= MAX_WAITING:
+            raise Refused("%d proposals are waiting already. They must be approved or rejected first." % MAX_WAITING)
+
+    async def propose_machine(self, user, a: dict) -> dict:
+        """An action on a virtual machine. The title and what happens are the PC's own words, so the approver never reads only the assistant's."""
+        self.need()
+        reason = plain_words(a.get("reason"))
+        if not reason:
+            raise Refused("Give the reason.")
+        hub, who = await self._may_ask(user)
+        job = {k: a[k] for k in ("machine", "action", "checkpoint", "name", "cpus", "memory_mb") if a.get(k) is not None}
+        plan = await self.pc("machine_plan", user.id, **job)
+        return await self._ask(hub, who, {
+            "id": uuid.uuid4().hex[:12], "ts": time.time(), "user": user.id, "title": str(plan["title"])[:80], "status": "waiting", "posts": [], "files": [],
+            "reason": _lang(self.hass)["machine"] % plan["effect"], "words": reason, "diff": str(plan["detail"]), "kind": "machine", "plan": plan}, "")
+
     async def propose(self, user, title, reason, changes) -> dict:
         self.need()
         title, reason = " ".join(str(title or "").split())[:80], str(reason or "").strip()[:1000]
@@ -597,14 +675,7 @@ class Coder:
             raise Refused("Give a title and the reason.")
         if isinstance(changes, dict):
             changes = [changes]
-        hub = self.hass.data.get(CHAT)
-        if hub is None:
-            raise Refused("The household Chat is off, so nobody could approve a change.")
-        who = await self.approvers()
-        if not who:
-            raise Refused("No approver is set (JARVIS: Settings > Home & Extras > Coder).")
-        if sum(p["status"] == "waiting" and p["user"] == user.id for p in self.proposals) >= MAX_WAITING:
-            raise Refused("%d proposals are waiting already. They must be approved or rejected first." % MAX_WAITING)
+        hub, who = await self._may_ask(user)
         taken = {}
         for c in changes if isinstance(changes, list) else []:
             src = c.get("from_workspace") if isinstance(c, dict) else None
@@ -622,8 +693,19 @@ class Coder:
         await self.hass.async_add_executor_job(keep)
         p = {"id": pid, "ts": time.time(), "user": user.id, "title": title, "reason": reason, "status": "waiting", "posts": [],
              "diff": "\n".join(f["diff"] for f in files), "files": [{k: f[k] for k in ("path", "new", "added", "removed", "before_sha", "after_sha")} for f in files]}
+        return await self._ask(hub, who, p, "\n".join("%s +%d -%d" % (f["path"], f["added"], f["removed"]) for f in files))
+
+    async def _ask(self, hub, who, p: dict, files: str) -> dict:
+        """The proposal goes to every approver's chat, and into the list when at least one of them has it."""
+        pid = p["id"]
+        try:
+            self._room(p["user"])   # again: others can have come in while this one was made. Nothing may wait between this and the next line
+        except Refused:
+            await self._drop(pid)
+            raise
         self.proposals.append(p)
-        t = _lang(self.hass)["ask"] % {"title": title, "reason": reason, "files": "\n".join("%s +%d -%d" % (f["path"], f["added"], f["removed"]) for f in files)}
+        words = "\n" + _lang(self.hass)["words"] % p["words"] if p.get("words") else ""
+        t = (_lang(self.hass)["ask"] % {"title": p["title"], "reason": p["reason"] + words, "files": files}).rstrip()
         contact = await self._contact(hub)
         for uid in who:
             try:
@@ -678,12 +760,24 @@ class Coder:
             p = await self.proposal_for(pid, user)
             if user.id not in await self.approvers():
                 raise Refused("You are not an approver.")
-            if p["status"] != "waiting":
-                raise Refused("This was decided already.")
+            if p["status"] != "waiting":   # one that got too old was decided by nobody: the click hears why it is over
+                raise Refused(p["result"] if too_old(p) and not p.get("by") and p.get("result") else "This was decided already.")
+            machine = approve and p.get("kind") == "machine"
+            if machine:   # from here on it is followed by this click: a reload meanwhile must not do it too
+                self.followed.add(pid)
+            before = dict(p)
             p.update(status="applying" if approve else "rejected", by=user.id, by_name=user.name or "", decided=time.time())
-            await self.save()
+            try:
+                await self.save()
+            except BaseException:   # not written down, so not decided: it waits again
+                p.clear()
+                p.update(before)
+                self.followed.discard(pid)
+                raise
         _LOGGER.info("Coder: proposal %s %s", pid, "approved" if approve else "rejected")
-        if approve:
+        if machine:   # touches no file here, so it holds no other change up; the PC does one at a time itself
+            self._follow(p, False)
+        elif approve:
             self.hass.async_create_task(self._in_turn(p))
         else:
             await self._drop(pid)
@@ -700,6 +794,44 @@ class Coder:
     async def _in_turn(self, p: dict) -> None:
         async with self.work:
             await self._carry_out(p)
+
+    async def _carry_machine(self, p: dict, again: bool) -> None:
+        """Hand an approved action to the PC, with the plan that was approved, and wait for the result. When that does not arrive the PC is
+        asked for a while how it went, and else the person hears that it is not known. again = Home Assistant was away meanwhile: only ask how it went, never
+        ask for the action a second time (the PC would not do it twice either)."""
+        try:
+            await self._carry_machine_on(p, again)
+        finally:
+            self.followed.discard(p["id"])
+
+    async def _carry_machine_on(self, p: dict, again: bool) -> None:
+        t, got = _lang(self.hass), {}
+        try:
+            if not again:
+                try:
+                    got = await self.pc("machine_do", p["user"], wait=MACHINE_DO, proposal=p["id"], by=p.get("by_name") or p.get("by"), plan=p["plan"])
+                except NoAnswer:
+                    pass          # it can be done all the same, or be on its way: the PC is asked below
+                except Refused as exc:
+                    got = {"status": "failed", "text": str(exc)}
+            end = time.monotonic() + MACHINE_ASK
+            last = end + MACHINE_DO
+            while got.get("status") not in ("done", "failed", "lost") and time.monotonic() < (last if got.get("status") == "running" else end):
+                await asyncio.sleep(MACHINE_POLL)
+                try:
+                    got = await self.pc("machine_job", p["user"], wait=20, proposal=p["id"])
+                except Refused:
+                    got = {}
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.warning("Coder: the action of proposal %s could not be followed (%s)", p["id"], type(exc).__name__)
+        status, key = {"done": ("applied", "machine_done"), "failed": ("failed", "machine_failed")}.get(got.get("status"), ("unknown", "machine_unknown"))
+        p.update(status=status)
+        text = t[key] % {"title": p["title"], "why": got["text"] if got.get("text") and got.get("status") in ("done", "failed", "lost") else t["machine_lost"]}
+        for _ in range(60 if again else 0):   # just after a start the Chat can still be on its way
+            if CHAT in self.hass.data:
+                break
+            await asyncio.sleep(MACHINE_POLL)
+        await self._finish(p, text)
 
     async def _carry_out(self, p: dict) -> None:
         t, config = _lang(self.hass), self.hass.config.config_dir
@@ -779,6 +911,9 @@ class Coder:
                     why = t["stopped"] + "\n" + t["backup"] % p["backup"]
             p.update(status="failed")
             text = t["failed"] % {"title": p["title"], "why": why}
+        await self._finish(p, text)
+
+    async def _finish(self, p: dict, text: str) -> None:
         p["result"] = text
         await self._drop(p["id"])
         done = [x for x in self.proposals if x["status"] not in ("waiting", "applying")]
@@ -820,9 +955,40 @@ def whole(p):
     row = {"path": str, "new": bool, "added": int, "removed": int, "before_sha": str, "after_sha": str}
     out["files"] = [f for f in out["files"] if isinstance(f, dict) and all(isinstance(f.get(k), t) for k, t in row.items())]
     out["posts"] = [x for x in out["posts"] if isinstance(x, dict) and x.get("conv") and x.get("user")]
-    if out["status"] == "waiting" and (out != p or not out["files"]):
+    if not isinstance(out.get("words", ""), str):
+        del out["words"]
+    plan = out.get("plan") if out.get("kind") == "machine" else None
+    job = isinstance(plan, dict) and isinstance(plan.get("request"), dict) and all(isinstance(plan.get(k), str) for k in ("title", "effect", "detail", "state"))
+    if out.get("kind") == "machine" and not job and out["status"] in ("waiting", "applying"):
+        out["status"] = "failed"
+    if out["status"] == "waiting" and (out != p or not (out["files"] or job)):
         out["status"] = "failed"
     return out
+
+
+BLANK = "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0"   # they look like nothing, but count as letters, marks or signs
+QUOTES = re.compile("[\"'`\u00b4\u00ab\u00bb\u02b9-\u02bf\u02c8\u02ca\u02cb\u02dd\u02ee\u02f5\u02f6\u030b\u030e\u05f3\u05f4\u2018-\u201f\u2032-\u2037\u2039\u203a\u2057\u275b-\u275e\u2760\u276e\u276f\u2e42\u3003\u301d-\u301f]+")
+
+
+def plain_words(text, most: int = 300) -> str:
+    """The assistant's own words as one plain line: nothing that looks blank, turns the direction, breaks the line, ends its quotes or
+    piles up over other lines. It can then not look like the PC's text."""
+    out, marks = [], 0
+    for ch in unicodedata.normalize("NFKC", str(text or "")):
+        kind = unicodedata.category(ch)
+        if ch.isspace():
+            ch = " "
+        elif kind[0] == "C" or ch in BLANK or "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
+            continue
+        marks = marks + 1 if kind[0] == "M" else 0
+        if marks <= 3:
+            out.append(ch)
+    return " ".join(QUOTES.sub("'", "".join(out)).split())[:most].rstrip()
+
+
+def too_old(p: dict) -> bool:
+    """An action on a machine is approved within a day or not at all: it was meant for that moment."""
+    return p.get("kind") == "machine" and not 0 <= time.time() - p["ts"] + 300 <= MACHINE_DAY + 300
 
 
 def has_tools(hass, agent: str) -> bool:
@@ -889,8 +1055,15 @@ def _tools() -> list:
     async def propose(c, user, a):
         return await c.propose(user, a["title"], a["reason"], a["changes"])
 
+    async def vms(c, user, a):
+        return {"machines": (await c.pc("machines", user.id))["machines"]}
+
+    async def vm_do(c, user, a):
+        return await c.propose_machine(user, a)
+
     async def proposals(c, user, a):
         c.need()
+        c.expire()
         mine = [p for p in c.proposals if user.is_admin or p["user"] == user.id]
         return {"proposals": [{"id": p["id"], "title": p["title"], "status": p["status"], "files": [f["path"] for f in p["files"]], "result": p.get("result") or ""}
                               for p in mine[-15:]]}
@@ -912,7 +1085,14 @@ def _tools() -> list:
         ("propose_jarvis_change", "Ask a person to approve a change of JARVIS's or Home Assistant's files. Nothing changes until they approve. Each change: path, and find + replace "
          "(find is copied exactly from the file and is there once), or content (the whole new file), or from_workspace (a file of your workspace with the new text).",
          {req("title"): str, req("reason"): str, req("changes"): [change]}, propose),
-        ("list_proposals", "The changes you proposed and whether they were approved.", {}, proposals)]
+        ("list_machines", "The virtual machines of the computer that you may see: state, uptime, processors, memory, heartbeat, network, checkpoints.", {}, vms),
+        ("propose_machine_action", "Ask a person to approve an action on a virtual machine. Nothing happens until they approve. action: start, shut_down (the system inside "
+         "shuts down), restart, turn_off (cuts the power), save, checkpoint_create (name), checkpoint_apply or checkpoint_remove (checkpoint = its id from "
+         "list_machines), change (cpus and/or memory_mb; only while the machine is off, so first shut_down, then change, then start, each approved by itself). Every action is tried once: read list_machines afterwards. One action at a time. You run inside the machine with home_assistant: true. When it "
+         "goes off you go off with it and cannot start it again, so for that one shut_down, turn_off, save, checkpoint_apply and change are refused. restart "
+         "works: the system inside restarts itself. Its processors and memory are changed by its owner, by hand in Hyper-V.",
+         {req("machine"): str, req("action"): str, req("reason"): str, opt("checkpoint"): str, opt("name"): str, opt("cpus"): int, opt("memory_mb"): int}, vm_do),
+        ("list_proposals", "The changes and actions you proposed and whether they were approved.", {}, proposals)]
 
 
 def _register_api(hass, coder) -> None:
@@ -963,6 +1143,7 @@ def _register_api(hass, coder) -> None:
 async def card_view(c) -> dict:
     """What the card in the settings shows; the key never leaves this file."""
     c.need()
+    c.expire()
     bots = await c.assistants()
     people = [u for u in await c.hass.auth.async_get_users() if u.is_active and not u.system_generated and u.id not in bots]
     changes = await c.hass.async_add_executor_job(kept, c.hass.config.config_dir)
@@ -1062,6 +1243,7 @@ def register(hass) -> None:
             websocket_api.async_register_command(hass, cmd)
         _register_api(hass, coder)
         hass.async_create_task(coder.reapply())   # step 721
+        hass.async_create_task(coder.resume())    # an action on a machine that Home Assistant's own restart cut off
     except Exception as exc:  # noqa: BLE001
         _LOGGER.warning("The Coder tool set is not offered: %s", exc)
 

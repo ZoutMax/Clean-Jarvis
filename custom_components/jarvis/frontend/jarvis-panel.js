@@ -3086,9 +3086,9 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         if (run && run.legs && !run.over) this._wakeFan(conn, run, pcm);
         else if (run && run.hid !== null && !run.over) {
           this._micSend(conn, run.hid, pcm);
-          if (run.past) { run.at += pcm.length; run.past.push([run.at, pcm]); if (run.past.length > 40) run.past.shift(); }
+          if (run.past) this._wakeKeep(run, pcm, this._wakeMic.ctx.sampleRate);
           this._wakeLevel(conn, run, pcm);
-        } else if (run && run.early && run.early.length < 100) run.early.push(pcm);   // the command begins while its run is asked for
+        } else if (run && run.hold && !run.over) this._wakeListen(run, pcm);
       }) };
     } catch (err) {
       stream.getTracks().forEach((t) => t.stop());
@@ -3216,7 +3216,14 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       if (run.over) return;
       if (ev.type === "run-start") {
         run.hid = ev.data?.runner_data?.stt_binary_handler_id ?? null;
-        if (run.hid !== null && run.early) { run.early.forEach((pcm) => this._micSend(conn, run.hid, pcm)); run.early = null; }
+        if (run.hid !== null && run.hold) {
+          if (run.asking) run.since = run.spoke = run.loud = Date.now();   // the wait for this run was no silence
+          for (let i = 0; i < run.hold.length; i += 4096) this._micSend(conn, run.hid, run.hold.slice(i, i + 4096));
+          run.past = [];
+          run.at = 0;
+          this._wakeKeep(run, run.hold, this._wakeMic.ctx.sampleRate);
+          run.hold = null;
+        }
       }
       else if (ev.type === "wake_word-end") {
         if (!Object.keys(ev.data?.wake_word_output || {}).length) return;   // the audio ended and nothing was heard
@@ -3224,33 +3231,49 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         run.hotAt = Date.now();
         this._wakeMark(true);
         this._wakeBeep();
-        run.dog = setTimeout(() => this._wakeAgain(run), this._wakeDog ?? 30000);   // no answer from speech-to-text
+        run.word = ev.data.wake_word_output.wake_word_id;
+        run.dog = setTimeout(() => this._wakeAgain(run), this._wakeDog ?? 30000);   // no answer from speech-to-text, or never a command
         if (then) {   // the word was heard: a run of its own hears the command
-          const first = run.unsub;
-          run.unsub = null;
+          const rate = this._wakeMic.ctx.sampleRate;
+          run.deaf = () => { asked++; const u = run.unsub; run.unsub = null; if (u) Promise.resolve().then(u).catch(() => {}); };
+          run.ask = () => {
+            listen({ type: "assist_pipeline/run", pipeline: then.id, start_stage: "stt", end_stage: "stt",
+              input: { sample_rate: Math.round(rate), ...this._jhAudio(rate) } })
+              .catch((err) => { if (!run.over) this._wakeError(run, err?.code, err?.message || String(err)); });
+          };
+          run.deaf();   // the wake run is done
           run.hid = null;
-          const from = (ev.data.wake_word_output.timestamp ?? Infinity) * this._wakeMic.ctx.sampleRate / 1000;
-          run.early = (run.past || []).filter((x) => x[0] > from).map((x) => x[1]);   // a command said in the same breath
-          run.past = null;
-          if (first) Promise.resolve().then(first).catch(() => {});
-          listen({ type: "assist_pipeline/run", pipeline: then.id, start_stage: "stt", end_stage: "stt",
-            input: { sample_rate: Math.round(this._wakeMic.ctx.sampleRate), ...this._jhAudio(this._wakeMic.ctx.sampleRate) } })
-            .catch((err) => { if (!run.over) this._wakeError(run, err?.code, err?.message || String(err)); });
+          this._wakeAfter(run, ev.data.wake_word_output.timestamp ?? Infinity, rate);
+          this._wakeListen(run);   // the command may be said already
         }
       } else if (ev.type === "stt-vad-end") {
-        if (run.hid !== null) { try { conn.socket.send(new Uint8Array([run.hid])); } catch (e) {} }
+        if (run.hid !== null) {
+          try { conn.socket.send(new Uint8Array([run.hid])); } catch (e) {}
+          if (run.asking) {   // what is said since that end counts when this is no command
+            const [all, at] = this._wakeSent(run, ev.data?.timestamp ?? Infinity, this._wakeMic.ctx.sampleRate);
+            run.hold = all.slice(at);
+            run.past = null;
+          }
+        }
         run.hid = null;
       } else if (ev.type === "stt-end") {
-        const text = (ev.data?.stt_output?.text || "").trim();
+        const said = (ev.data?.stt_output?.text || "").trim(), text = this._wakeStrip(said, run.word);
         // Speech-to-text invents a short word such as "Okay." from silence: a lone filler word is not a command.
-        if (!text || /^(ok(ay)?|thank you|thanks|you|bye|yeah|hmm+|uh+|um+)[.!?]*$/i.test(text)) { this._wakeAgain(run); return; }
+        // The same for the closing words of films and videos it was trained on.
+        if (!/[\p{L}\p{N}]/u.test(text) || /^(ok(ay)?|thank you|thanks|you|bye|yeah|hmm+|uh+|um+)[.!?]*$/i.test(text)
+            || /^(merci d.avoir regardé( (cette|la) vidéo)?|(thanks|thank you)( so much| very much)? for watching( this video)?)[\s.!?]*$/i.test(text)
+            || /^(sous-titr\S* (réalisés |faits )?(par|by) (?!défaut)|sous-titrage (st\W*\d|société radio-canada)|subtitles by (?!default))|amara\.org/i.test(text)) {
+          if (run.asking) this._wakeMore(run, said !== text && !text); else this._wakeAgain(run);
+          return;
+        }
         run.end();
         this._wakeRun = null;
         this._wakeFails = 0;
         this._wakeWarned = false;
         this._wakeMark(false);
         this._chatSpoken(text);
-      } else if (ev.type === "error") this._wakeError(run, ev.data?.code, ev.data?.message);
+      } else if (ev.type === "error" && run.asking && ev.data?.code === "stt-no-text-recognized") this._wakeMore(run);
+      else if (ev.type === "error") this._wakeError(run, ev.data?.code, ev.data?.message);
       else if (ev.type === "run-end") { run.hid = null; this._wakeAgain(run); }
     };
     let asked = 0;   // only the events of the newest run count
@@ -3300,9 +3323,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     for (const leg of run.legs) {
       if (leg.hid === null) continue;
       this._micSend(conn, leg.hid, pcm);
-      leg.at += pcm.length;
-      leg.past.push([leg.at, pcm]);
-      if (leg.past.length > 40) leg.past.shift();
+      this._wakeKeep(leg, pcm, this._wakeMic.ctx.sampleRate);
     }
     this._wakeLevel(conn, run, pcm);   // before the word it only follows the room's noise
   }
@@ -3344,6 +3365,104 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     }));
   }
 
+  // jh-wake-after-744: the command is what is said after the wake call
+  _wakeJoin(parts) {
+    const all = new Int16Array(parts.reduce((n, x) => n + x.length, 0));
+    let at = 0;
+    for (const x of parts) { all.set(x, at); at += x.length; }
+    return all;
+  }
+  _wakeLoud(pcm, at, n) {
+    let sum = 0;
+    for (let i = at; i < at + n; i++) sum += pcm[i] * pcm[i];
+    return Math.sqrt(sum / n);
+  }
+  _wakeKeep(x, pcm, rate) {   // 15 s of what was sent, each piece with the number of samples up to its end: the wake word can be told late
+    x.at += pcm.length;
+    x.past.push([x.at, pcm]);
+    while (x.past.length > 1 && x.at - x.past[0][0] > 15 * rate) x.past.shift();
+  }
+  _wakeSent(run, ms, rate) {   // [what is kept of the sound sent, the place in it of ms after the start]
+    const all = this._wakeJoin((run.past || []).map((x) => x[1]));
+    return [all, Math.max(0, Math.min(all.length, Math.round(ms * rate / 1000) - ((run.at || 0) - all.length)))];
+  }
+  _wakeAfter(run, ms, rate) {   // the call was heard ms after the start of the sound: keep what follows it, and learn how loud this voice is
+    const [all, at] = this._wakeSent(run, ms, rate), n = Math.round(rate / 50), noise = this._wakeNoise || 0;
+    const loud = [];   // 20 ms each, up to the call
+    for (let i = at % n; i + n <= at; i += n) loud.push(this._wakeLoud(all, i, n));
+    const part = (list, p) => [...list].sort((a, b) => a - b)[Math.floor(list.length * p)] || 0;
+    const room = part(loud, 0.2), voice = part(loud.slice(-40), 0.8);
+    run.gate = voice > 20 && voice > room * 1.3   // between the room and this voice, however close they are; else the call tells nothing
+      ? Math.max(Math.sqrt(room * voice), Math.min(voice / 2, Math.max(room * 2.5, 60))) : Math.max(this._wakeGate ?? 700, noise * 3, room * 1.25);
+    // the moment can be a little early or late: begin at the last quiet point around it
+    const from = Math.max(0, at - 13 * n), near = [];
+    for (let i = from; i + n <= all.length && i < at + 2 * n; i += n) near.push([i, this._wakeLoud(all, i, n)]);
+    const calm = Math.max(Math.min(...near.map((x) => x[1])) * 1.5, run.gate / 2);
+    run.hold = all.slice(near.length ? near.filter((x) => x[1] <= calm).pop()[0] : at);
+    run.past = null;
+    run.scan = { at: 0, from: 0, loud: 0, quiet: 0 };
+  }
+  _wakeListen(run, pcm) {   // after the call: wait until somebody speaks, then have the command heard
+    if (pcm) run.hold = this._wakeJoin([run.hold, pcm]);
+    if (run.asking) return;   // kept for the run being asked for, or for after an answer that is no command
+    const n = Math.round(this._wakeMic.ctx.sampleRate / 50), s = run.scan;
+    // the time counts up to the moment somebody began to speak, also when that is looked at later (the answer before it was slow)
+    const late = () => Date.now() - (s.loud ? run.hold.length / n - s.from : 0) * 20 - run.hotAt > (this._wakeWait ?? 7000);
+    for (; (s.at + 1) * n <= run.hold.length; s.at++) {
+      if (this._wakeLoud(run.hold, s.at * n, n) > run.gate) { if (!s.loud++) s.from = s.at; s.quiet = 0; }
+      else if (s.loud && ++s.quiet > 15) s.loud = s.quiet = 0;   // a click, the soft tone, the end of the call
+      if (s.loud < 10) continue;   // 0.2 s of voice: "stop" is hardly longer, the last syllable of the call mostly shorter
+      if (late()) break;   // a steady sound would be asked for ever
+      run.hold = run.hold.slice(Math.max(0, s.from - 15) * n);
+      run.asking = true;
+      run.since = run.spoke = run.loud = Date.now();
+      run.ask();
+      return;
+    }
+    if (late()) this._wakeAgain(run);
+  }
+  _wakeMore(run, again) {   // what was heard is no command: listen on, after a second call for the whole time (run.dog ends it all)
+    if (again) run.hotAt = Date.now();
+    run.deaf();
+    run.hid = null;
+    run.asking = false;
+    run.hold = run.hold || new Int16Array(0);
+    run.scan = { at: 0, from: 0, loud: 0, quiet: 0 };
+    this._wakeListen(run);
+  }
+  _wakeStrip(text, word) {   // the text without the wake call at its start, also when it is written a little differently
+    const plain = (t) => t.normalize("NFD").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+    const hey = (t) => /^(hey|he|hi|hay|eh)$/.test(plain(t)), ok = (t) => /^(ok|okay)$/.test(plain(t));   // said or not, written or not: the name counts
+    const call = this._wakeName(word).split(" "), okay = call.length > 1 && ok(call[0]);
+    const named = okay || (call.length > 1 && hey(call[0])) ? call.slice(1) : call, name = plain(named.join(""));
+    const far = (a, b) => {   // how many letters differ
+      let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+      for (let i = 1; i <= a.length; i++) row = b.split("").reduce((next, c, j) => { next.push(Math.min(next[j] + 1, row[j + 1] + 1, row[j] + (a[i - 1] === c ? 0 : 1))); return next; }, [i]);
+      return row[b.length];
+    };
+    for (let round = 0; name && round < 3; round++) {
+      const words = [...text.matchAll(/[\p{L}\p{M}\p{N}'’]+/gu)];
+      let best = null, skip = 0, near = false;   // near: after a hey, or an ok that is part of the call, the name can be written a little differently
+      for (let w; (w = words[skip]?.[0]); skip++) {
+        if (hey(w)) near = true;
+        else if (/^o$/i.test(w) && /^k$/i.test(words[skip + 1]?.[0] || "")) { skip++; near = near || okay; }
+        else if (ok(w)) near = near || okay;
+        else if (plain(w) !== "et") break;   // "et ..." and "okay, ..." also begin a question: only the exact name after them
+      }
+      if (words.length && ["hey", "ok", "okay"].some((x) => plain(words[0][0]) === x + name)) best = [0, words[0]];   // written as one word
+      for (let k = Math.max(1, named.length - 1); k <= named.length + 1 && skip + k <= words.length; k++) {
+        const d = far(plain(words.slice(skip, skip + k).map((w) => w[0]).join("")), name);
+        // the bare name, and one the sentence goes on after, only as it is ("compute" is not "computer"); before a pause a letter may
+        // differ, two when the sentence ends there
+        const last = words[skip + k - 1], next = text.slice(last.index + last[0].length), alone = /^\s*([.!?]|$)/.test(next), pause = alone || /^\s*[,;:\u2026]/.test(next);
+        if (d <= (near && pause ? Math.floor(name.length / (alone ? 3 : 4)) : 0) && (!best || d < best[0])) best = [d, last];
+      }
+      if (!best) break;
+      text = text.slice(best[1].index + best[1][0].length).replace(/^[^\p{L}\p{N}]+/u, "");
+    }
+    return text;
+  }
+
   // A short soft tone when the wake word is heard (2026-11-07), made in the browser: no file, and it is over before the
   // first 0.5 s of speech that the end-of-speech check skips, so speech-to-text does not hear it.
   _wakeBeep() {
@@ -3375,14 +3494,15 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       if (rms < n * 4 + 200) this._wakeNoise = n * 0.9 + rms * 0.1;
       return;
     }
-    const since = now - run.hotAt;
+    const since = now - (run.since ?? run.hotAt);
     if (since < (this._wakeSkip ?? 500)) return;
-    if (rms > Math.max(this._wakeGate ?? 700, (this._wakeNoise || 0) * 3)) { run.spoke = run.spoke || now; run.loud = now; }
+    if (rms > (run.gate ?? Math.max(this._wakeGate ?? 700, (this._wakeNoise || 0) * 3))) { run.spoke = run.spoke || now; run.loud = now; }
     const finished = run.spoke && now - run.loud > (this._wakeQuiet ?? 1300);
     if (!finished && since < (run.spoke ? (this._wakeMax ?? 15000) : (this._wakeWait ?? 7000))) return;
     if (!run.spoke) { this._wakeAgain(run); return; }
     try { conn.socket.send(new Uint8Array([run.hid])); } catch (e) {}
     run.hid = null;
+    if (run.asking) run.hold = new Int16Array(0);   // as after Home Assistant's own end
   }
 
   // jh-other-mic-745: another microphone took the wake word first: the ear says so for a moment

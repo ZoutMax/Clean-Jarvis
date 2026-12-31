@@ -9,6 +9,7 @@ read another's. The assistant's files are touched only from inside that sandbox 
 
   GET  /health            {"ok": true}, no key
   POST /v1/<op>           header X-Jarvis-Key, JSON {"space": "<16 hex>", ...}; ops: info list read write delete run python pip git
+                          and for the virtual machines named in coder.json (machines.py): machines machine_plan machine_do machine_job
 Limits: LIMITS below, each can be set in coder.json. Every call is one line in the log."""
 import hmac
 import json
@@ -28,17 +29,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import machines  # noqa: E402
 import sandbox  # noqa: E402
 
 LIMITS = {"timeout_s": 60, "max_timeout_s": 300, "output_bytes": 60000, "file_bytes": 8 * 1048576, "space_mb": 5120, "min_free_mb": 20480,
           "memory_mb": 4096, "processes": 64, "cpu_percent": 50, "parallel": 2}
 CONF = {}
 LOG = logging.getLogger("coder")
+MACHINES = machines.Machines(None, LOG)   # none until coder.json names some
 SPACE = re.compile(r"[0-9a-f]{16}")
 PACKAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?((==|>=|<=|~=|!=|<|>)[A-Za-z0-9.*+!_-]+(,(==|>=|<=|~=|!=|<|>)[A-Za-z0-9.*+!_-]+)*)?")
 DEVICE = re.compile(r"(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?", re.I)
 OPS = ("info", "list", "read", "write", "delete", "run", "python", "pip", "git")
 _locks, _ready, _guard = {}, set(), threading.Lock()
+_profiles = {}   # user -> handle of the loaded profile, kept as long as the service runs (None: it could not be loaded)
 _slots = threading.BoundedSemaphore(2)
 
 # Python makes a "private" folder (mode 0o700, every tempfile.mkdtemp) with rights for the user only; the container is not in that list
@@ -183,8 +187,8 @@ def environment(path) -> dict:
     home, win = os.path.join(path, ".home"), os.environ.get("SystemRoot", r"C:\Windows")
     tools = [os.path.join(path, ".venv", "Scripts"), os.path.dirname(sys.executable)] + list(CONF.get("path", []))
     return {"SystemRoot": win, "windir": win, "SystemDrive": win[:2], "ComSpec": win + r"\System32\cmd.exe", "PATHEXT": ".COM;.EXE;.BAT;.CMD",
-            "PATH": os.pathsep.join(tools + [win + r"\System32", win]), "TEMP": home, "TMP": home, "HOME": home, "USERPROFILE": home, "APPDATA": home,
-            "LOCALAPPDATA": home, "OS": "Windows_NT", "NUMBER_OF_PROCESSORS": os.environ.get("NUMBER_OF_PROCESSORS", "2"),
+            "PATH": os.pathsep.join(tools + [win + r"\System32", win, win + r"\System32\WindowsPowerShell\v1.0"]), "TEMP": home, "TMP": home,
+            "HOME": home, "USERPROFILE": home, "APPDATA": home, "LOCALAPPDATA": home, "OS": "Windows_NT", "NUMBER_OF_PROCESSORS": os.environ.get("NUMBER_OF_PROCESSORS", "2"),
             "PROCESSOR_ARCHITECTURE": os.environ.get("PROCESSOR_ARCHITECTURE", "AMD64"), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1",
             "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_PAGER": "",
             "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "init.defaultBranch", "GIT_CONFIG_VALUE_0": "main",
@@ -194,6 +198,17 @@ def environment(path) -> dict:
 def _password():
     with open(CONF["user_password_file"], encoding="utf-8-sig") as f:
         return f.read().strip()
+
+
+def _profile(token, user):
+    """The user's Windows profile, loaded once. PowerShell needs it; everything else runs without, so a failure is only logged."""
+    with _guard:
+        if user not in _profiles:
+            try:
+                _profiles[user] = sandbox.load_profile(token, user)
+            except sandbox.SandboxError as exc:
+                _profiles[user] = None
+                LOG.warning("no profile, PowerShell will not start: %s", exc)
 
 
 def execute(space, cmdline, *, stdin=b"", timeout=None, max_output=None, sub=()) -> dict:
@@ -206,6 +221,8 @@ def execute(space, cmdline, *, stdin=b"", timeout=None, max_output=None, sub=())
     elif CONF.get("container_only") is not True:
         raise sandbox.SandboxError("no user is set up for the Coder: run setup.ps1")
     try:
+        if token is not None:
+            _profile(token, CONF["user"])
         return sandbox.run(cmdline, os.path.join(path, *sub), environment(path), sid, stdin=stdin, timeout=timeout or lim["timeout_s"], token=token,
                            max_output=max_output or lim["output_bytes"], memory_mb=lim["memory_mb"], processes=lim["processes"],
                            cpu_percent=lim["cpu_percent"], min_free_mb=lim["min_free_mb"])
@@ -333,7 +350,7 @@ def handle(op, body) -> dict:
 
 def _say(body) -> str:
     """What the log keeps of a call: the path or the start of the command, never file contents."""
-    what = body.get("path") or body.get("command") or body.get("packages") or body.get("args") or ""
+    what = body.get("machine") and "%s %s" % (body["machine"], body.get("action")) or body.get("proposal") or body.get("path") or body.get("command") or body.get("packages") or body.get("args") or ""
     if body.get("code"):
         what = "%d characters of Python" % len(str(body["code"]))
     return " ".join(str(what).split())[:200]
@@ -395,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
         op = self.path[4:] if self.path.startswith("/v1/") else ""
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            if op not in OPS:
+            if op not in OPS + machines.OPS:
                 return self._send(404, {"error": "unknown"})
             if not 0 < size <= 6 * CONF["limits"]["file_bytes"] + 100000:
                 return self._send(413, {"error": "too large"})
@@ -408,6 +425,9 @@ class Handler(BaseHTTPRequestHandler):
         with _guard:
             lock = _locks.setdefault(str(body.get("space"))[:16], threading.Lock()) if SPACE.fullmatch(str(body.get("space"))) else None
         try:
+            if op in machines.OPS:   # the PC's own fixed script, never a program of the assistant: it waits for no workspace. machines.py limits it
+                out = MACHINES.handle(op, body, who)
+                return self._done(t, op, body, 200, "ok", out)
             if lock is None:
                 raise Refused("bad space")
             until = t + may_wait(op, body)
@@ -426,16 +446,20 @@ class Handler(BaseHTTPRequestHandler):
                     slots.release()
             finally:
                 lock.release()
-        except Refused as exc:
+        except (Refused, machines.Refused) as exc:
             code, state, out = 200, "refused: %s" % exc, {"error": str(exc)}
         except sandbox.SandboxError as exc:
             code, state, out = 503, "sandbox: %s" % exc, {"error": "the sandbox is not working, nothing was run"}
         except Exception as exc:  # noqa: BLE001
             LOG.exception("error")
             code, state, out = 500, type(exc).__name__, {"error": "the PC service had an error"}
+        self._done(t, op, body, code, state, out)
+
+    def _done(self, t, op, body, code, state, out):
         if state == "ok" and "exit_code" in out:
             state = "exit %s%s" % (out["exit_code"], " (%s)" % out["stopped"] if out.get("stopped") else "")
-        LOG.info("%s %s %s -> %s, %d ms", str(body.get("space"))[:16], op, _say(body), state, (time.monotonic() - t) * 1000)
+        if op != "machine_job":   # asked again and again while an action runs
+            LOG.info("%s %s %s -> %s, %d ms", str(body.get("space"))[:16], op, _say(body), state, (time.monotonic() - t) * 1000)
         try:
             self._send(code, out)
         except OSError:
@@ -443,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def configure(conf: dict) -> None:
-    global _slots
+    global _slots, MACHINES
     CONF.clear()
     CONF.update(conf)
     CONF["limits"] = dict(LIMITS, **(conf.get("limits") or {}))
@@ -451,6 +475,7 @@ def configure(conf: dict) -> None:
     CONF.setdefault("allow_from", ["127.0.0.1"])
     _slots = threading.BoundedSemaphore(CONF["limits"]["parallel"])
     _ready.clear()
+    MACHINES = machines.Machines(conf.get("machines"), LOG)
 
 
 def main():
