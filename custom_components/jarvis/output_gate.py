@@ -56,6 +56,7 @@ def _load_mutes() -> None:
             _STATE.muted_entities |= {str(e) for e in data.get("entities", []) if e}
             _STATE.muted_categories |= {str(c) for c in data.get("categories", []) if c}
             _STATE.mute_all = bool(data.get("all", False))
+            _STATE.muted_at = {str(e): float(t) for e, t in (data.get("at") or {}).items()}   # jh-muterepeats-920
     except Exception as exc:
         _LOGGER.debug("output mutes load failed: %s", exc)
 
@@ -92,6 +93,7 @@ def _jh_save_mutes_sync() -> None:
                 "entities": sorted(_STATE.muted_entities),
                 "categories": sorted(_STATE.muted_categories),
                 "all": bool(_STATE.mute_all),
+                "at": dict(_STATE.muted_at),   # jh-muterepeats-920
             }, f)
         os.replace(tmp, MUTES_PATH)
     except Exception as exc:
@@ -124,6 +126,8 @@ class GateState:
     recent_messages: deque = field(default_factory=lambda: deque(maxlen=20))
     reservations: list[Announcement] = field(default_factory=list)
     mute_all: bool = False   # blanket kill switch set by shush(all=True)
+    pushed_alarm: tuple = (0.0, None)   # jh-pushedlast-920d: when a critical alarm last reached the phones, and which
+    muted_at: dict = field(default_factory=dict)   # jh-muterepeats-920: entity id, or "" for everything -> when it was muted last
 
 
 _STATE = GateState()
@@ -137,6 +141,12 @@ def _now() -> float:
 def _recent_within(history: deque, seconds: float) -> list[Announcement]:
     cutoff = _now() - seconds
     return [a for a in history if a.timestamp >= cutoff and a.was_spoken]
+
+
+def _jh_counted() -> list[Announcement]:
+    """jh-critbudget-920f: what counts for the hourly limit. Critical messages pass it, so they do not use it up either: an alarm that is
+    repeated would keep everything else quiet for an hour."""
+    return [a for a in _recent_within(_STATE.history, 3600) + _STATE.reservations if a.urgency != "critical"]
 
 
 # ─── Public gate API ────────────────────────────────────────────────────────
@@ -181,7 +191,7 @@ def _attention_shadow(*, category: str, urgency: str, reason: str,
         pri = (A.CRITICAL if urgency == "critical"
                else A.HIGH if urgency == "high" else A.NORMAL)
         eff_max = max(1, int(round(max_per_hour * budget_multiplier)))
-        recent = len(_recent_within(_STATE.history, 3600) + _STATE.reservations)
+        recent = len(_jh_counted())
         ctx = A.AttentionContext(
             budget_remaining=max(0.0, 1.0 - recent / eff_max),
             recent_interruptions=recent, max_recent=eff_max,
@@ -232,7 +242,7 @@ def _working_memory_signal(*, category: str, urgency: str,
         pri = (A.CRITICAL if urgency == "critical"
                else A.HIGH if urgency == "high" else A.NORMAL)
         eff_max = max(1, int(round(max_per_hour * budget_multiplier)))
-        recent = len(_recent_within(_STATE.history, 3600) + _STATE.reservations)
+        recent = len(_jh_counted())
         base_kwargs = dict(
             budget_remaining=max(0.0, 1.0 - recent / eff_max),
             recent_interruptions=recent, max_recent=eff_max,
@@ -374,17 +384,16 @@ def _gate_decision(
     """
     Decide whether this announcement can proceed.
 
-    Blanket mute (`_STATE.mute_all`) blocks EVERYTHING including critical.
-    Use sparingly. Cleared by unshush().
+    Critical urgency bypasses every gate check, the blanket mute too (jh-130-822a).
 
-    Otherwise critical urgency bypasses every gate check.
+    Blanket mute (`_STATE.mute_all`) blocks everything else. Cleared by unshush().
     """
     _load_mutes()
-    if _STATE.mute_all:
-        return False, "blanket shush active"
-
     if urgency == "critical":
         return True, "critical bypass"
+
+    if _STATE.mute_all:
+        return False, "blanket shush active"
 
     # Explicit mute check
     if entity_id in _STATE.muted_entities:
@@ -405,21 +414,23 @@ def _gate_decision(
     _STATE.reservations[:] = [
         a for a in _STATE.reservations if a.timestamp >= now - 3600
     ]
-    recent = _recent_within(_STATE.history, 3600) + _STATE.reservations
+    recent = _jh_counted()
     if len(recent) >= eff_max and urgency not in ("high",):
         return False, f"rate limit ({len(recent)}/{eff_max}/hour)"
 
     # Dedup: is this message (or a substring) close to something recent?
     dedup_cutoff = _now() - dedup_minutes * 60
     recent_messages = list(_STATE.recent_messages) + [
-        {"timestamp": a.timestamp, "message": a.message}
+        {"timestamp": a.timestamp, "message": a.message, "entity_id": a.entity_id}
         for a in _STATE.reservations
         if a.reservation_id != reservation_id
     ]
     for past in recent_messages:
-        if past["timestamp"] < dedup_cutoff:
+        if past["timestamp"] < dedup_cutoff or category == "safety":   # jh-safetyalarm-909: safety_alarms.py spaces these
             continue
-        if _messages_similar(past["message"], message):
+        # jh-130-803a: "front door opened" is not "back door opened": between two devices every word must match
+        other = bool(entity_id and past.get("entity_id") and past["entity_id"] != entity_id)
+        if _messages_similar(past["message"], message, 1.0 if other else 0.7):
             return False, "duplicate of recent message"
 
     return True, "ok"
@@ -533,6 +544,7 @@ def _record_announcement_state(
         _STATE.recent_messages.append({
             "timestamp": _now(),
             "message": message,
+            "entity_id": entity_id,
         })
 def _save_announcement_activity(
     *, entity_id: str, category: str, urgency: str, message: str,
@@ -598,7 +610,7 @@ def shush(
     Arguments:
       - entity_id: mute only this entity
       - category: mute only this category
-      - all: mute EVERYTHING — blanket kill switch until unshush is called
+      - all: mute everything except critical alerts, until unshush is called
       - (no args): mute the most recent announcement's entity (targeted)
     """
     _load_mutes()
@@ -606,10 +618,11 @@ def shush(
 
     if all:
         _STATE.mute_all = True
+        _STATE.muted_at[""] = _now()   # jh-muterepeats-920
         result["all"] = True
         _save_mutes()
         _LOGGER.warning(
-            "JARVIS BLANKET SHUSH engaged — all announcements suppressed "
+            "JARVIS BLANKET SHUSH engaged — all announcements except critical alerts suppressed "
             "until jarvis.unshush is called"
         )
         return result
@@ -621,9 +634,13 @@ def shush(
             last = spoken[-1]
             entity_id = last.entity_id
             _LOGGER.info("Shushing last announcement: %s (%s)", entity_id, last.category)
+        at, pushed = _STATE.pushed_alarm   # jh-pushedlast-920d: no speaker took it, or there is none
+        if pushed and (not spoken or at > spoken[-1].timestamp):
+            entity_id = pushed
 
     if entity_id:
         _STATE.muted_entities.add(entity_id)
+        _STATE.muted_at[entity_id] = _now()   # jh-muterepeats-920
         result["muted_entities"].append(entity_id)
     if category:
         _STATE.muted_categories.add(category)
@@ -643,6 +660,7 @@ def unshush(entity_id: Optional[str] = None, category: Optional[str] = None) -> 
         _STATE.muted_entities.clear()
         _STATE.muted_categories.clear()
         _STATE.mute_all = False
+        _STATE.muted_at.clear()   # jh-muterepeats-920
         _save_mutes()
         return {
             "cleared_entities": cleared_e,
@@ -653,12 +671,25 @@ def unshush(entity_id: Optional[str] = None, category: Optional[str] = None) -> 
     result = {"cleared_entities": [], "cleared_categories": []}
     if entity_id and entity_id in _STATE.muted_entities:
         _STATE.muted_entities.discard(entity_id)
+        _STATE.muted_at.pop(entity_id, None)   # jh-muterepeats-920
         result["cleared_entities"].append(entity_id)
     if category and category in _STATE.muted_categories:
         _STATE.muted_categories.discard(category)
         result["cleared_categories"].append(category)
     _save_mutes()
     return result
+
+
+def jh_note_pushed(entity_id: str) -> None:
+    """jh-pushedlast-920d: a critical alarm reached the phones; shush without arguments finds it."""
+    _STATE.pushed_alarm = (_now(), entity_id)
+
+
+def jh_muted_since(entity_id: str, since: float) -> bool:
+    """jh-muterepeats-920: was this sensor, or everything, muted at that time or later, and is it still? For the repeats of an alarm that
+    stays on; its first message is critical and passes every mute."""
+    _load_mutes()
+    return max(_STATE.muted_at.get(entity_id, 0), _STATE.muted_at.get("", 0)) >= since
 
 
 def current_mutes() -> dict:
@@ -696,6 +727,13 @@ def recent_announcements(n: int = 5) -> list[str]:
     """Return the last N spoken announcement messages — for reasoning dedup."""
     spoken = [a.message for a in _STATE.history if a.was_spoken]
     return spoken[-n:]
+
+
+def jh_fresh_only(messages, max_age_s: float = 300.0) -> list:
+    """jh-130-803a: messages without the ones this gate last spoke longer ago than max_age_s."""
+    now = _now()
+    spoken = {a.message: a.timestamp for a in _STATE.history if a.was_spoken}
+    return [m for m in messages or [] if now - spoken.get(m, now) <= max_age_s]
 
 
 # ─── Internal helpers ──────────────────────────────────────────────────────

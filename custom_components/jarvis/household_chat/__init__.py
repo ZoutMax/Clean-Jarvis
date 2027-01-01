@@ -1005,7 +1005,8 @@ class ChatHub:
     async def ai_autolink(self) -> None:
         """A login whose display name equals one conversation agent's name (see _ai_key) answers with that agent. Exact matches
         only; JARVIS's own login and the hidden group login never; two or more agents with the name = no link. Nothing is named
-        here: it follows the logins and agents Home Assistant has now. An existing link of the same login is left alone."""
+        here: it follows the logins and agents Home Assistant has now. A link that still has its agent is left alone, and so is a
+        login whose link an admin removed."""
         by_name: dict[str, list[str]] = {}
         for a in self.ai_agents():
             key = self._ai_key(a["name"])
@@ -1016,11 +1017,13 @@ class ChatHub:
         real = {u.id for u in await self.hass.auth.async_get_users() if u.is_active and not u.system_generated}
         jarvis = self.jarvis_login()
         links = await self.ai_links()
+        off = await self._db(self.store.ai_off)
+        agents = {a for ids in by_name.values() for a in ids}
         for p in await self.people():
-            if p["id"] not in real or p["id"] == jarvis:
+            if p["id"] not in real or p["id"] == jarvis or p["id"] in off or links.get(p["id"]) in agents:
                 continue
             found = by_name.get(self._ai_key(p["name"]), [])
-            if len(found) == 1 and links.get(p["id"]) != found[0]:
+            if len(found) == 1:
                 await self._ai_set(p["id"], found[0])
 
     async def _ai_set(self, user: str, agent: str | None) -> None:
@@ -1065,6 +1068,7 @@ class ChatHub:
                 raise ChatError("unknown_agent", "That conversation agent is not available")
             if target == user or target == self.jarvis_login() or target not in {p["id"] for p in await self.people()}:
                 raise ChatError("bad_user", "That login cannot be an AI contact")
+        await self._db(self.store.set_ai_off, target, not agent)
         await self._ai_set(target, agent or None)
         return await self.ai_view(user)
 

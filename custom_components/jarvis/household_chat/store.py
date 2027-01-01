@@ -233,6 +233,7 @@ class ChatStore:
             db.execute("CREATE TABLE IF NOT EXISTS joins(id INTEGER PRIMARY KEY AUTOINCREMENT, conv TEXT NOT NULL, "
                        "user TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS ai_contacts(user TEXT PRIMARY KEY, agent TEXT NOT NULL)")   # step 573
+            db.execute("CREATE TABLE IF NOT EXISTS ai_off(user TEXT PRIMARY KEY)")   # logins an admin unlinked: no name match
             if "phone_seen" not in {r[1] for r in db.execute("PRAGMA table_info(people)")}:
                 db.execute("ALTER TABLE people ADD COLUMN phone_seen REAL")
             if "call_seen" not in {r[1] for r in db.execute("PRAGMA table_info(people)")}:   # the last time a Chat page with calls opened
@@ -575,6 +576,14 @@ class ChatStore:
     # ---- step 573: AI contacts (a login linked to a conversation agent that answers for it)
     def ai_links(self) -> dict:
         return {r["user"]: r["agent"] for r in self._run(lambda db: db.execute("SELECT user, agent FROM ai_contacts").fetchall())}
+
+    def ai_off(self) -> set:
+        """Logins whose link an admin removed: they are not linked again by name."""
+        return {r["user"] for r in self._run(lambda db: db.execute("SELECT user FROM ai_off").fetchall())}
+
+    def set_ai_off(self, user: str, off: bool) -> None:
+        sql = "INSERT OR IGNORE INTO ai_off(user) VALUES(?)" if off else "DELETE FROM ai_off WHERE user = ?"
+        self._run(lambda db: db.execute(sql, (user,)) and None)
 
     def set_ai_link(self, user: str, agent: str | None) -> None:
         def go(db):

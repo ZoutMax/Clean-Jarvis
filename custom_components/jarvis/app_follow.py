@@ -15,7 +15,8 @@ current names and areas live and never freezes or overrides them.
          entity areas that only copied the device's old area follow the device;
        * the last value each integration gave is kept per device id (private store), so a change made while Home Assistant was
          off is followed at the next start. Devices of integrations with no app (Zigbee sensors, ...) never change by themselves.
-     Which integrations report rooms: those that set a suggested area for their devices, from their app or hub, for example
+     Home Assistant 2026.12 has no suggested_area on a device any more: there this rule finds nothing and does nothing.
+     Which integrations report rooms (older versions): those that set a suggested area for their devices, from their app or hub, for example
      Philips Hue, IKEA, SmartThings, Sonos, Google Nest, Z-Wave JS, HomeKit devices and Matter (where the device has a room),
      and the Tuya cloud-project login (apps_lead.py). Tuya / Smart Life (official login), TP-Link / Tapo and Tapo control
      report names only; ONVIF cameras report nothing (the apps lead reads Tapo aliases). An integration that reports nothing

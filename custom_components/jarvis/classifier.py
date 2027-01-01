@@ -67,6 +67,12 @@ def _rule_classify(
         return {"worth_considering": True, "urgency": "critical",
                 "category": "security", "rule": "safety"}
 
+    # jh-safetyalarm-909: "safety" is on when it is unsafe; no model has to answer first
+    if dc == "safety" and eid.startswith("binary_sensor."):
+        if new_state == "on":
+            return {"worth_considering": True, "urgency": "high", "category": "safety", "rule": "unsafe"}
+        return {"worth_considering": False, "rule": "safe_again"}
+
     # Doors/windows/garage
     if dc in ("door", "window", "garage_door"):
         if new_state == "on":
@@ -174,6 +180,11 @@ async def classify(
     now_hhmm: str = "", recent_activity_summary: str = "",
 ) -> dict:
     """Classify event. Rules first, LLM fallback for ambiguous."""
+    from .safety_alarms import detector_kind   # jh-safetyalarm-909: also a detector of the general class "safety"
+    if str(old_state).lower() != str(new_state).lower() in ("on", "off") and detector_kind(hass, entity_id, device_class):
+        if str(new_state).lower() == "off":
+            return {"worth_considering": False, "rule": "safe_again"}
+        return {"worth_considering": True, "urgency": "critical", "category": "security", "rule": "safety"}
     result = _rule_classify(entity_id, old_state, new_state,
                             friendly_name, device_class, now_hhmm)
     if result is not None:

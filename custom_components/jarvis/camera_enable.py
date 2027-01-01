@@ -2,7 +2,9 @@
 
 The Settings page used to build the whole "cameras JARVIS must not use" list from its own copy and save it whole: a second device (or a tab
 left open) with an older copy wrote the old list back over a camera somebody had just switched. This command changes only the cameras it is
-given, in the list stored on the server. Administrators only (it writes JARVIS settings)."""
+given, in the list stored on the server. Administrators only (it writes JARVIS settings).
+
+camera_enabled() is the one question every part of JARVIS asks before it takes or uses a picture of a camera (step 795)."""
 import asyncio
 import json
 import logging
@@ -29,6 +31,20 @@ def apply_change(raw, entity_ids, enabled: bool) -> list:
     if enabled:
         return [c for c in cur if c not in ids]
     return cur + [e for e in ids if e not in cur]
+
+
+def disabled_cameras() -> set:
+    """The entity ids switched off in Settings > Cameras, in lower case as Home Assistant writes them."""
+    try:
+        from . import jarvis_config
+        return {c.strip().lower() for c in apply_change(jarvis_config.get("disabled_cameras"), [], True)}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def camera_enabled(entity_id) -> bool:
+    """False for a camera switched off in Settings > Cameras: JARVIS takes no picture from it and sends none to a model."""
+    return str(entity_id).strip().lower() not in disabled_cameras()
 
 
 def register(hass) -> None:

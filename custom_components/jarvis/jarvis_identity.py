@@ -29,6 +29,7 @@ Nothing here names a person, a room or a device.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import logging
 import sys
@@ -178,6 +179,26 @@ _AI_REQUEST = contextvars.ContextVar("jarvis_ai_request", default=False)
 def mark_ai_request() -> None:
     """Step 313: the request being handled comes through JARVIS's conversation / AI path (called where the asker is set)."""
     _AI_REQUEST.set(True)
+
+
+# A voice without a login: somebody who speaks to a satellite or speaker that is nobody's own device. Marked where the request enters;
+# an automation, a script or JARVIS's own work has no device that listens and is never one.
+VOICE = contextvars.ContextVar("jarvis_voice_without_login", default=False)
+
+
+def mark_voice(user_input) -> None:
+    login = getattr(getattr(user_input, "context", None), "user_id", None)
+    VOICE.set(not login and bool(getattr(user_input, "device_id", None) or getattr(user_input, "satellite_id", None)))
+
+
+@contextlib.contextmanager
+def not_a_voice():
+    """For work that is not the voice's own but was started while one was answered."""
+    token = VOICE.set(False)
+    try:
+        yield
+    finally:
+        VOICE.reset(token)
 
 
 def in_ai_request() -> bool:

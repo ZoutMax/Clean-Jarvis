@@ -62,7 +62,7 @@ def _greeting_instruction(hass, honorific: str) -> str:
     if not lname:
         return f"Begin with '{greeting}, {honorific}.' "
     return (
-        f"Open by greeting {honorific} with the {lname} equivalent of "
+        f"Open by greeting {honorific or 'the household'} with the {lname} equivalent of "
         f"'{greeting}', then continue in {lname}. "
     )
 
@@ -521,7 +521,8 @@ async def async_briefing(
     try:
         from .proactive_briefing import get_snapshot_summary
         snap_summary = get_snapshot_summary(hours=overnight_hours)
-        if snap_summary and not _jh_facts_only:  # Jarvis Home patch: AI text, never read aloud as fact
+        # Jarvis Home patch: AI text, never read aloud as fact; jh-brief-cams-927: nor for a login that may not see the cameras
+        if snap_summary and not _jh_facts_only and call.data.get("include_cameras", True):
             context_lines.append(snap_summary)
     except Exception:
         pass
@@ -532,7 +533,7 @@ async def async_briefing(
     # Ask Groq to compose the briefing
     greeting = _time_greeting()
     task = (
-        f"You are delivering a spoken briefing to {honorific}. "
+        f"You are delivering a spoken briefing to {honorific or 'the household'}. "   # jh-honorific-793: it may be empty
         f"{_greeting_instruction(hass, honorific)}Then concisely cover the important items. "
         f"Under 120 words. Be efficient — do not list trivia. "
         f"If nothing is noteworthy, say so briefly. "
@@ -585,6 +586,8 @@ async def async_briefing(
             "line(s) instead", _empty_reason, len(context_lines or []))
         briefing_text = _speakable(_plain_briefing(greeting, honorific, context_lines))
 
+    from .text_tidy import tidy_address
+    briefing_text = tidy_address(briefing_text)
     await hass.async_add_executor_job(
         save_message, "assistant", f"[Briefing] {briefing_text}", "briefing"
     )
@@ -605,8 +608,7 @@ async def async_briefing(
                 "JARVIS briefing: no announcement speakers configured — choose "
                 "them in Settings \u2192 Announcement Speakers")
         else:
-            await async_announce(hass, briefing_text, tts_entity, speakers)
-            announced = True
+            announced = await async_announce(hass, briefing_text, tts_entity, speakers) is not False
 
     return {"success": True, "briefing": briefing_text, "context": context,
             "announced": announced}

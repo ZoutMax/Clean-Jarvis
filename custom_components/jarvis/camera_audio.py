@@ -272,8 +272,7 @@ async def _tts_audio_url(hass, entry, message: str) -> Optional[str]:
     if not tts_entity:
         return None
 
-    engine = tts_entity.split(".", 1)[1] if "." in tts_entity else tts_entity
-    uri = f"media-source://tts/{engine}?message={quote(message)}"
+    uri = f"media-source://tts/{tts_entity}?message={quote(message)}"   # jh-camtts-799: the full entity id, tts.<engine>
     try:
         from homeassistant.components import media_source
         from homeassistant.helpers.network import get_url

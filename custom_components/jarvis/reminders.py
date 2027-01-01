@@ -13,6 +13,7 @@ import logging
 import sqlite3
 from datetime import datetime, time, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Optional
 
 from homeassistant.core import HomeAssistant, ServiceCall, callback
@@ -33,6 +34,10 @@ _LOGGER = logging.getLogger(__name__)
 DB_PATH = config_path("jarvis", "reminders.db")
 QUIET_START = time(22, 0)
 QUIET_END   = time(7, 0)
+# jh-late-910: no longer spoken, but sent once as missed: an hour after the first attempt no speaker took, and in any case 12 hours after
+# its time (longer than the quiet hours, so a reminder of the evening is still spoken in the morning)
+LATE_TRYING = timedelta(hours=1)
+LATE_AT_ALL = timedelta(hours=12)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reminders (
@@ -56,11 +61,31 @@ def _connect():
     try:
         conn.row_factory = sqlite3.Row
         conn.executescript(SCHEMA)
+        have = {r[1] for r in conn.execute("PRAGMA table_info(reminders)")}
+        for column in ("user_id", "tried_at"):   # who asked (empty: not known); the first attempt that no speaker took
+            if column not in have:
+                try:
+                    conn.execute("ALTER TABLE reminders ADD COLUMN %s TEXT" % column)
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" not in str(exc).lower():
+                        raise
         conn.commit()
         return conn
     except Exception:
         conn.close()
         raise
+
+
+def _local(when: datetime) -> datetime:
+    """jh-reminder-794: a time with an offset as the home's wall-clock time, the form the reminders are kept in."""
+    if when.tzinfo is None:
+        return when
+    try:
+        from .const import jh_ha_zone
+        zone = jh_ha_zone()
+    except ImportError:   # a stubbed const (tests)
+        zone = None
+    return when.astimezone(zone).replace(tzinfo=None)
 
 
 def _in_quiet_hours(now: Optional[datetime] = None) -> bool:
@@ -77,16 +102,18 @@ def add_reminder(
     repeat: Optional[str] = None,
     require_home: bool = True,
     respect_quiet: bool = True,
+    user_id: str = "",
 ) -> int:
     """Insert a reminder. Returns the new row's id."""
+    trigger_at = _local(trigger_at)
     try:
         with _connect() as conn:
             cur = conn.execute(
                 """INSERT INTO reminders (created, label, trigger_at, repeat,
-                                          require_home, respect_quiet)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                                          require_home, respect_quiet, user_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), label, trigger_at.isoformat(),
-                 repeat, 1 if require_home else 0, 1 if respect_quiet else 0),
+                 repeat, 1 if require_home else 0, 1 if respect_quiet else 0, user_id or ""),
             )
             return cur.lastrowid
     except Exception as exc:
@@ -111,13 +138,18 @@ def get_due_reminders(now: Optional[datetime] = None) -> list[dict]:
     try:
         with _connect() as conn:
             rows = conn.execute(
-                """SELECT * FROM reminders
-                   WHERE trigger_at <= ?
-                     AND acknowledged = 0
-                     AND (last_fired IS NULL OR last_fired < trigger_at)""",
-                (now.isoformat(),),
+                "SELECT * FROM reminders WHERE acknowledged = 0 ORDER BY id"
             ).fetchall()
-        return [dict(r) for r in rows]
+        due = []
+        for r in rows:   # compared as times: an older row may hold an offset
+            try:
+                at = _local(datetime.fromisoformat(r["trigger_at"]))
+                fired = _local(datetime.fromisoformat(r["last_fired"])) if r["last_fired"] else None
+            except ValueError:
+                continue
+            if at <= now and (fired is None or fired < at):
+                due.append(dict(r))
+        return due
     except Exception as exc:
         _LOGGER.warning("JARVIS: reminder read error: %s", exc)
         return []
@@ -132,6 +164,29 @@ def mark_fired(reminder_id: int):
             )
     except Exception as exc:
         _LOGGER.debug("JARVIS: mark_fired error: %s", exc)
+
+
+def _note_tried(reminder_id: int) -> None:
+    """Remember the first attempt that no speaker took, also over a restart."""
+    try:
+        from .const import jh_stamp_epoch
+        with _connect() as conn:
+            conn.execute("UPDATE reminders SET tried_at = ? WHERE id = ? AND tried_at IS NULL",
+                         (datetime.fromtimestamp(jh_stamp_epoch(_jh_tz_now()), timezone.utc).isoformat(), reminder_id))   # jh-triedutc-919
+    except Exception as exc:
+        _LOGGER.debug("JARVIS: reminder attempt not noted: %s", exc)
+
+
+def _too_late(reminder: dict, now: Optional[datetime] = None) -> bool:
+    from .const import jh_stamp_epoch   # a time without a zone is the home's own clock (the trigger, an older attempt)
+    now = jh_stamp_epoch(now or _jh_tz_now())
+    for key, limit in (("trigger_at", LATE_AT_ALL), ("tried_at", LATE_TRYING)):
+        try:
+            if reminder.get(key) and now - jh_stamp_epoch(reminder[key]) >= limit.total_seconds():
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def _advance_repeating(reminder: dict) -> None:
@@ -156,7 +211,7 @@ def _advance_repeating(reminder: dict) -> None:
             next_time += step
         with _connect() as conn:
             conn.execute(
-                "UPDATE reminders SET trigger_at = ?, last_fired = NULL WHERE id = ?",
+                "UPDATE reminders SET trigger_at = ?, last_fired = NULL, tried_at = NULL WHERE id = ?",
                 (next_time.isoformat(), reminder["id"]),
             )
     except Exception as exc:
@@ -178,6 +233,8 @@ class ReminderWatcher:
         self._tts_getter = tts_getter
         self._speakers_getter = speakers_getter
         self._unsub = None
+        self._handed: set = set()   # sent as missed: once, also when the database cannot be written
+        self._retry_at: dict[int, float] = {}   # reminders no speaker took: when to try again
 
     async def async_start(self) -> None:
         self._unsub = async_track_time_interval(
@@ -210,15 +267,50 @@ class ReminderWatcher:
             if reminder.get("respect_quiet") and _in_quiet_hours():
                 _LOGGER.debug("JARVIS reminder '%s' deferred (quiet hours)", reminder["label"])
                 continue
+            if _too_late(reminder):
+                await self._missed(reminder)
+                self._retry_at.pop(reminder["id"], None)
+                await self.hass.async_add_executor_job(mark_fired, reminder["id"])
+                await self.hass.async_add_executor_job(_advance_repeating, reminder)
+                continue
             # Skip if require_home and nobody's home
             if reminder.get("require_home") and not presence.get("anyone_home"):
                 _LOGGER.debug("JARVIS reminder '%s' deferred (nobody home)", reminder["label"])
                 continue
 
+            rid = reminder["id"]
+            if monotonic() < self._retry_at.get(rid, 0):
+                continue
             text = f"{honorific}, reminder: {reminder['label']}."
-            await async_announce(self.hass, text, tts_entity, speakers)
+            if await async_announce(self.hass, text, tts_entity, speakers) is False:
+                if rid not in self._retry_at:
+                    _LOGGER.warning("JARVIS: reminder %s could not be spoken; it is tried again every 5 minutes", rid)
+                self._retry_at[rid] = monotonic() + 300
+                await self.hass.async_add_executor_job(_note_tried, rid)
+                continue
+            self._retry_at.pop(rid, None)
             await self.hass.async_add_executor_job(mark_fired, reminder["id"])
             await self.hass.async_add_executor_job(_advance_repeating, reminder)
+
+
+    async def _missed(self, reminder: dict) -> None:
+        """Too late to speak: to the phone of the person who asked for it, without one (or when nobody knows who) as household info."""
+        key = (reminder["id"], reminder["trigger_at"])
+        if key in self._handed:
+            return
+        self._handed.add(key)
+        at = _local(datetime.fromisoformat(reminder["trigger_at"]))
+        payload = {"title": "JARVIS", "message": f"Missed reminder: {reminder['label']} (it was due {at:%Y-%m-%d %H:%M})."}
+        tag = "reminder_%s" % reminder["id"]
+        try:
+            from . import notify_routing
+            if reminder.get("user_id") and await notify_routing.to_asker(self.hass, reminder["user_id"], payload):
+                return
+            # it was going to be spoken in the rooms, so the household may read it
+            if not await notify_routing.route_info(self.hass, payload, tag=tag):
+                await notify_routing.to_bell(self.hass, payload, tag)
+        except Exception as exc:
+            _LOGGER.warning("JARVIS: missed reminder %s could not be sent: %s", reminder["id"], type(exc).__name__)
 
 
 # Service handlers
@@ -243,7 +335,8 @@ async def async_add_reminder_service(
         return {"success": False, "error": "invalid_datetime"}
 
     rid = await hass.async_add_executor_job(
-        add_reminder, label, trigger_at, repeat, require_home, respect_quiet
+        add_reminder, label, trigger_at, repeat, require_home, respect_quiet,
+        getattr(getattr(call, "context", None), "user_id", None) or "",
     )
     if rid < 0:
         return {"success": False, "error": "db_error"}

@@ -1579,6 +1579,19 @@ def normalize_routing(provider_name: str, model: str,
     return p, base_url, None
 
 
+class UnavailableProvider(LLMProvider):
+    """jh-provider-766: the configured provider could not be made. Nothing is sent anywhere; every request fails with why."""
+
+    name = "unavailable"
+
+    def __init__(self, model: str, reason: str):
+        super().__init__("", model, None)
+        self.reason = reason
+
+    def chat(self, *args, **kwargs):
+        raise RuntimeError(self.reason)
+
+
 def create_provider(
     provider_name: str,
     api_key: str,
@@ -1597,12 +1610,10 @@ def create_provider(
     provider_name, base_url, note = normalize_routing(provider_name, model, base_url)
     if note:
         _LOGGER.warning("LLM routing corrected: %s", note)
-    cls = PROVIDERS.get(provider_name)
+    cls = PROVIDERS.get(provider_name or "groq")   # no name stored: the default
     if cls is None:
-        _LOGGER.warning(
-            "Unknown LLM provider '%s' — falling back to groq", provider_name
-        )
-        cls = GroqProvider
+        _LOGGER.error("Unknown LLM provider '%s': choose one in the settings", provider_name)
+        return UnavailableProvider(model, f"unknown model provider '{provider_name}'")
 
     # Default base URLs for provider-specific cases. The default lives in const
     # as the single source of truth, shared with the embeddings layer and the
@@ -1614,11 +1625,8 @@ def create_provider(
     try:
         return cls(api_key=api_key, model=model, base_url=base_url)
     except Exception as exc:
-        _LOGGER.error(
-            "Failed to create provider '%s' (%s). Falling back to Groq.",
-            provider_name, exc,
-        )
-        return GroqProvider(api_key=api_key, model=model, base_url=None)
+        _LOGGER.error("Failed to create provider '%s' (%s)", provider_name, exc)
+        return UnavailableProvider(model, f"model provider '{provider_name}' is unavailable: {exc}")
 
 
 def list_providers() -> list[str]:

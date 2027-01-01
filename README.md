@@ -9,8 +9,8 @@ It runs inside your own Home Assistant, works on a PC, a tablet and a phone, and
 
 <img src="docs/hero.png" alt="Clean Jarvis on a PC and a phone: the live 3D view of the home and the login screen" width="100%">
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom%20repository-41BDF5?logo=home-assistant&logoColor=white)](#install-in-three-steps)
-[![Version](https://img.shields.io/badge/version-1.0.29-00d9ff)](https://github.com/ZoutMax/Clean-Jarvis/releases)
+[![Open in your Home Assistant](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=ZoutMax&repository=Clean-Jarvis&category=integration)
+[![Version](https://img.shields.io/badge/version-1.0.30-00d9ff)](https://github.com/ZoutMax/Clean-Jarvis/releases)
 [![Built on JARVIS 9.190.0](https://img.shields.io/badge/built%20on-JARVIS%209.190.0-0b7285)](https://github.com/sam3gp8/jarvis-aio)
 
 </div>
@@ -44,7 +44,7 @@ The panel, the map, the camera pages and every card were reworked for phones, so
 **Privacy between people**
 - People marked "Not resident" (guests, a wall tablet) never count as someone being home.
 - A "where is everyone" view that respects each person's own privacy setting.
-- Cameras are for administrators unless you share them, and hidden tabs stop streaming.
+- Cameras in the JARVIS panel and on the Home overview are for administrators, unless an administrator switches on "Cameras for everyone" (Settings > Home & Extras > Optional pages > Home overview). The Rooms dashboard has its own switch. Hidden tabs stop streaming.
 - A private household chat, with JARVIS as one of the contacts.
 
 **A watchful front door**
@@ -67,15 +67,22 @@ The panel, the map, the camera pages and every card were reworked for phones, so
 
 <img src="docs/settings.png" alt="Clean Jarvis settings on a PC and a phone" width="100%">
 
-**Everything optional stays off until you want it**
+**Optional extras are switches**
 
-The login screen, the Rooms dashboard, the household chat, the lamp clean-up for Tuya Local and the other extras are switches in the JARVIS settings. All of them are off after installation, and switching one off puts things back.
+The login screen, the Rooms dashboard, the household chat, the lamp clean-up for Tuya Local and the other extras are switches in the JARVIS settings. They are off after installation, and switching one off puts things back. Two are on from the start:
+
+- **Apps lead names, rooms and devices:** the apps your devices come from decide their names and rooms, so JARVIS may rename devices, move them to rooms and create rooms that are missing. Switch it off to keep everything as it is from then on.
+- **Camera control pad:** arrows on the pictures of cameras that can move.
 
 ## Install in three steps
 
-1. In HACS, open **Custom repositories** and add `https://github.com/ZoutMax/Clean-Jarvis` with type **Integration**.
+[![Open in your Home Assistant](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=ZoutMax&repository=Clean-Jarvis&category=integration)
+
+1. Press the button above. It opens the Marketplace of your own Home Assistant with this repository filled in; confirm to add it. If Home Assistant asks you to connect GitHub first, do that once and press the button again.
 2. Download **JARVIS** and restart Home Assistant.
 3. Add the integration under **Settings → Devices & services**, or reload it if you already use JARVIS. Your existing JARVIS data and settings are kept.
+
+Without the button: in the Marketplace (HACS on older Home Assistant versions), open **Custom repositories** and add `https://github.com/ZoutMax/Clean-Jarvis` with type **Integration**.
 
 You need Home Assistant and one language model: a local Ollama server, or one of the cloud providers JARVIS supports. Cameras, voice hardware and a graphics card are optional.
 
@@ -87,4 +94,4 @@ You need Home Assistant and one language model: a local Ollama server, or one of
 
 ## License
 
-Same as upstream JARVIS.
+MIT, the same as upstream JARVIS. See [LICENSE](LICENSE).

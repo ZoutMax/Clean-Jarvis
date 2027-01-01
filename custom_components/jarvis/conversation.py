@@ -418,6 +418,26 @@ def jh_forget_login(uid: str) -> None:
             jh_forget_pending(cid)
 
 
+_JH_THREAD_IDLE_S = 86400
+_JH_THREADS_MAX = 200
+
+
+def _jh_prune_threads(agent, now: float, fresh_s: float = 0) -> None:
+    """jh-prune-769: drop the in-memory turns of conversations unused for a day, and all but the newest ones. The stored
+    history stays. The fixed keys of a login or of no login are few: they go only by number, so their quiet spell is kept."""
+    seen = agent.__dict__.get("_jh_last_turn") or {}
+    newest = sorted(seen, key=seen.get, reverse=True)
+    idle = max(_JH_THREAD_IDLE_S, fresh_s)
+    gone = newest[_JH_THREADS_MAX:] + [c for c in newest[:_JH_THREADS_MAX]
+                                       if now - seen[c] > idle and c != "default" and not str(c).startswith("user_")]
+    for cid in gone:
+        seen.pop(cid, None)
+        agent._histories.pop(cid, None)
+        agent._threaded.discard(cid)
+        _JH_KEY_OWNERS.pop(cid, None)
+        _JH_CHANNELS723.pop(cid, None)
+
+
 def _jh_history_key(hass, cid: str, uid: str, limited: bool) -> str:
     """The key this turn may use. A limited login asking for a key of someone else gets its own private key instead."""
     owner = _jh_key_owner(hass, cid)
@@ -1057,7 +1077,8 @@ class JarvisAgent(conversation.ConversationEntity):
             pass
 
         try:
-            presence = presence_context_string(self.hass, hidden=_jh_hidden)
+            _jh_rooms = not _JH_PERSONA_NOLOGIN.get()   # jh-norooms-907
+            presence = presence_context_string(self.hass, hidden=_jh_hidden, rooms=_jh_rooms)
             if presence:
                 ctx_parts.append(f"Presence: {presence}")
         except Exception as exc:
@@ -1107,6 +1128,9 @@ class JarvisAgent(conversation.ConversationEntity):
                 _LOGGER.debug("JARVIS: home question check: %s", exc)
                 _jh_home = True
             home_summary = get_home_summary(self.hass) if _jh_home else ""
+            if home_summary and _JH_PERSONA_NOLOGIN.get():   # jh-130-825c
+                from .home_state import without_people
+                home_summary = without_people(home_summary)
             if home_summary:
                 ctx_parts.append(f"\n## Home state snapshot\n{home_summary}")
         except Exception as exc:
@@ -1521,6 +1545,8 @@ class JarvisAgent(conversation.ConversationEntity):
             _jh_ask.set(_jh_uid)
             from .jarvis_identity import mark_ai_request as _jh_mark313   # jh-ai-request-313: the AI / voice path, login or not
             _jh_mark313()
+            from .jarvis_identity import mark_voice as _jh_mark907
+            _jh_mark907(user_input)
             _JH_CONV_TEXT.set(user_input.text or "")
         except Exception:
             pass
@@ -1541,9 +1567,11 @@ class JarvisAgent(conversation.ConversationEntity):
         except Exception:
             _jh_ptok = _JH_PERSONA_HIDDEN.set({s.entity_id: {str(s.attributes.get("friendly_name") or "").strip().lower()}
                                                for s in self.hass.states.async_all("person")})   # unreadable: everyone hidden
-        _jh_ntok = _JH_PERSONA_NOLOGIN.set(not _jh_uid)
+        from .jarvis_identity import VOICE as _jh_voice
+        _jh_ntok = _JH_PERSONA_NOLOGIN.set(_jh_voice.get())
         try:
             persona   = self._persona()
+            live_context = self._live_context(user_input.text or "")   # jh-home-gate-725, jh-whereis-765
         finally:
             self._jh_hon_now = None
             _JH_PERSONA_HIDDEN.reset(_jh_ptok)
@@ -1553,11 +1581,6 @@ class JarvisAgent(conversation.ConversationEntity):
         # separately and delivered at the TAIL of the request — never glued onto
         # the static system prompt — so the persona + tool-schema prefix stays
         # KV-cache-stable across turns.
-        self._jh_hon_now = honorific   # Jarvis Home patch (2026-11-14): jh-person-address, the live context too
-        try:
-            live_context = self._live_context(user_input.text or "")   # jh-home-gate-725
-        finally:
-            self._jh_hon_now = None
         turn_extra: list[str] = []
         try:   # jh-fresh-chat: after a quiet spell the old topic is gone
             import time as _jh_time
@@ -1567,6 +1590,7 @@ class JarvisAgent(conversation.ConversationEntity):
                 self._histories[cid] = []
                 self._threaded.add(cid)   # and no reseeding of the old turns
             _jh_lt[cid] = _jh_time.time()
+            _jh_prune_threads(self, _jh_lt[cid], _jh_fm * 60)   # jh-prune-769
         except Exception as exc:
             _LOGGER.debug("JARVIS: fresh chat check: %s", exc)
         history   = self._history(cid)
@@ -1621,9 +1645,9 @@ class JarvisAgent(conversation.ConversationEntity):
                 pass
             history.append({"role": "user", "content": user_input.text})
             history.append({"role": "assistant", "content": _jh_vq})
-            if not _jh_gone723():
-                save_message("user", user_input.text, device_id=_jh_dev, user_id=_jh_uid)
-                save_message("assistant", _jh_vq, device_id=_jh_dev, user_id=_jh_uid)
+            if not _jh_gone723():   # jh-save-767: a locked database must not stop Home Assistant
+                await self.hass.async_add_executor_job(lambda: save_message("user", user_input.text, device_id=_jh_dev, user_id=_jh_uid))
+                await self.hass.async_add_executor_job(lambda: save_message("assistant", _jh_vq, device_id=_jh_dev, user_id=_jh_uid))
             try:
                 from .websocket import jarvis_log as _jh_jl
                 _jh_jl("LOCAL", f"handled: {_jh_vq[:150]}")
@@ -1633,9 +1657,20 @@ class JarvisAgent(conversation.ConversationEntity):
             _jh_ir.async_set_speech(_jh_vq)
             return conversation.ConversationResult(response=_jh_ir, conversation_id=user_input.conversation_id or cid)
 
+        # jh-gate-767: before the message is kept anywhere; the yes or no to an open offer is never gated
+        _media_near = self._media_playing_near(device_id)
+        if (device_id and not _is_call and self._opt("relevance_gate", True)
+                and not _is_addressed_to_jarvis(user_input.text, strict=_media_near)
+                and not _jh_offer_takes(self.hass, user_input, user_input.text, history, cid)):
+            jarvis_log("GATE", f"ignored ambient input{' (media playing)' if _media_near else ''}: '{user_input.text.strip()[:60]}'")
+            _LOGGER.info("JARVIS relevance gate: ignored '%s' (media_near=%s)", user_input.text.strip()[:80], _media_near)
+            ir = intent.IntentResponse(language=user_input.language)
+            ir.async_set_speech("")  # silence — do not respond to ambient speech
+            return conversation.ConversationResult(response=ir, conversation_id=cid)
+
         history.append({"role": "user", "content": user_input.text})
-        if not _jh_gone723():
-            save_message("user", user_input.text, device_id=_jh_dev, user_id=_jh_uid)
+        if not _jh_gone723():   # jh-save-767
+            await self.hass.async_add_executor_job(lambda: save_message("user", user_input.text, device_id=_jh_dev, user_id=_jh_uid))
         _jh_t0 = __import__("time").time()   # jh-answer-watch: when the question came in
 
         # jh-r25-epoch (step 167, review round 25 #6): the house group's long-term memory belongs to its membership, like its
@@ -1682,6 +1717,9 @@ class JarvisAgent(conversation.ConversationEntity):
                 ident = identity.resolve(
                     self.hass, device_id=getattr(user_input, "device_id", None))
                 subjects = [identity.subject_for(ident), "household"]
+            from .agent import _jh_cams_hidden   # jh-camfacts-926c
+            if await _jh_cams_hidden(self.hass, user_input):
+                subjects = knowledge.NoCameraSubjects(subjects)
             # Semantic-aware when embeddings are on (meaning, not just keywords);
             # falls back to keyword recall internally otherwise. `requester` is the
             # resolved speaker — the live audience the privacy policy is checked
@@ -1793,30 +1831,13 @@ class JarvisAgent(conversation.ConversationEntity):
             except Exception:
                 pass
             ir = intent.IntentResponse(language=user_input.language)
+            history.append({"role": "assistant", "content": offer_reply})   # jh-offer-kept-767
+            try:
+                await self.hass.async_add_executor_job(
+                    lambda: _jh_gone723() or save_message("assistant", offer_reply, _jh_dev, _jh_uid))
+            except Exception as exc:
+                _LOGGER.debug("JARVIS: offer reply not saved: %s", exc)
             ir.async_set_speech(offer_reply)
-            return conversation.ConversationResult(response=ir, conversation_id=cid)
-
-        # v5.9.16: Relevance gate. Satellites without strict wake-word gating
-        # pick up TV/background speech, which the pipeline transcribes and sends
-        # here as if it were a command. Drop input that clearly isn't addressed
-        # to JARVIS (filler, fragments, rambling dialogue) BEFORE it reaches the
-        # local engine or the agent — staying silent rather than acting on, or
-        # chattering back at, ambient noise. Toggle off via `relevance_gate`.
-        #
-        # VOICE TURNS ONLY (device_id present). Typed panel / text-Assist input
-        # has no satellite, so it carries no ambient noise and is, by definition,
-        # deliberately addressed to JARVIS. Gating it dropped legitimate typed
-        # messages — a multi-sentence correction tripped the "rambling dialogue"
-        # heuristic — and surfaced in the chat panel as the empty-speech error
-        # "(JARVIS returned no text.)". The presence gate above is voice-only
-        # (``if device_id``) for the same reason.
-        _media_near = self._media_playing_near(device_id)
-        if (device_id and not _is_call and self._opt("relevance_gate", True)
-                and not _is_addressed_to_jarvis(user_input.text, strict=_media_near)):
-            jarvis_log("GATE", f"ignored ambient input{' (media playing)' if _media_near else ''}: '{user_input.text.strip()[:60]}'")
-            _LOGGER.info("JARVIS relevance gate: ignored '%s' (media_near=%s)", user_input.text.strip()[:80], _media_near)
-            ir = intent.IntentResponse(language=user_input.language)
-            ir.async_set_speech("")  # silence — do not respond to ambient speech
             return conversation.ConversationResult(response=ir, conversation_id=cid)
 
         try:

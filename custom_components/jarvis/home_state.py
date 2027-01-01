@@ -41,6 +41,17 @@ def get_home_summary(hass: HomeAssistant) -> str:
     return _cache["summary"]
 
 
+_NOBODY = "No one appears to be home"
+_SOMEBODY = "Someone is home but no specific room occupancy detected"
+
+
+def without_people(summary: str) -> str:
+    """jh-130-825b: the summary for a voice with no login: not whether the home is empty. jh-norooms-907: nor which rooms are in use,
+    and not how the alarm is armed (armed_away says that everybody left)."""
+    return "\n".join("Alarm: armed" if x.startswith("Alarm: armed") else x for x in summary.split("\n")
+                     if x not in (_NOBODY, _SOMEBODY) and not x.startswith("Occupied areas:"))
+
+
 def _build_summary(hass: HomeAssistant) -> str:
     """Build the home state summary from current HA states.
 
@@ -65,9 +76,9 @@ def _build_summary(hass: HomeAssistant) -> str:
             parts.append(f"Occupied areas: {', '.join(area_names)}")
         else:
             if audio_routing.anyone_home(hass):
-                parts.append("Someone is home but no specific room occupancy detected")
+                parts.append(_SOMEBODY)
             else:
-                parts.append("No one appears to be home")
+                parts.append(_NOBODY)
     except Exception:
         pass
 

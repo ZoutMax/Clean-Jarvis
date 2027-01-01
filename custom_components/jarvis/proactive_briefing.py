@@ -271,7 +271,8 @@ async def _trigger_briefing(
         return
 
     _STATE.last_briefing_time = now
-    honorific = config.get("honorific", "sir")
+    from .text_tidy import live_honorific   # jh-honorific-835
+    honorific = live_honorific(hass, config)
 
     # Gather camera snapshot summary
     snap_summary = get_snapshot_summary(hours=4)
@@ -331,7 +332,8 @@ async def _trigger_briefing(
         # Jarvis Home patch (2026-11-05): no AI text, real facts only.
         from .briefing import _facts_home, _plain_briefing, _speakable, _time_greeting
         context_lines.extend(_facts_home(hass, people=True))
-        briefing_text = _speakable(_plain_briefing(_time_greeting(), honorific, context_lines))
+        from .text_tidy import tidy_address
+        briefing_text = tidy_address(_speakable(_plain_briefing(_time_greeting(), honorific, context_lines)))
         if not briefing_text:
             return
 

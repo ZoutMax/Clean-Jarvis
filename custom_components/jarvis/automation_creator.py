@@ -490,7 +490,9 @@ async def create_automation(
                     pass
                 raise
 
-        await hass.async_add_executor_job(_write_automation)
+        from .kit_automations import _lock as file_lock   # jh-autolock-838: shared by every writer of this file
+        async with file_lock(hass):
+            await hass.async_add_executor_job(_write_automation)
 
         # Reload automations
         await hass.services.async_call("automation", "reload", blocking=True)

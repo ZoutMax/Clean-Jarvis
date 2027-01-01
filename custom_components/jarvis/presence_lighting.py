@@ -1010,6 +1010,24 @@ def _area_of(hass, entity_id):
         return None
 
 
+def _room_of(hass, entity_id):
+    """The room a lamp counts for: the one its "Presence from <Room>" label names (as in lamps()), else its own area."""
+    try:
+        from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr
+        e = er.async_get(hass).async_get(entity_id)
+        if e is not None and getattr(e, "labels", None):
+            home = {"labels": {x.label_id: x.name for x in lr.async_get(hass).async_list_labels()},
+                    "areas": {getattr(a, "id", None) or getattr(a, "area_id", None): {"name": a.name}
+                              for a in ar.async_get(hass).async_list_areas()},
+                    "entities": {entity_id: {"labels": set(e.labels)}}}
+            linked = linked_area(home, entity_id)
+            if linked:
+                return linked
+    except Exception:  # noqa: BLE001
+        pass
+    return _area_of(hass, entity_id)
+
+
 def _as_list(value) -> list:
     if value in (None, "", []):
         return []
@@ -1370,7 +1388,7 @@ def _note_change(hass, event) -> None:
     mem = st.get("mem")
     if mem is None or not (mem.get("memory") or mem.get("created")):   # nothing to pause or drop: no store writes
         return
-    area = _area_of(hass, eid)
+    area = _room_of(hass, eid)
     if not area:
         return
     mem["hand"][area] = now

@@ -24,6 +24,7 @@ refresh tokens every 20 seconds to find the logins that created a new one. Place
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
@@ -407,24 +408,25 @@ class Runner:
                         continue
                     rows.append({"id": tok.id, "user_id": user.id, "user": user.name or "?",
                                  "client": tok.client_name or tok.client_id or "", "ip": getattr(tok, "last_used_ip", None) or ""})
+            before = json.dumps(self.watch.data, sort_keys=True)
             events = self.watch.tokens(rows, _now())
-            self.save()
+            if json.dumps(self.watch.data, sort_keys=True) != before:   # every 20 s: write only what changed
+                self.save()
             await self.send(events)
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("JARVIS login watch: token check failed: %s", type(exc).__name__)
 
 
 def register(hass) -> None:
-    """Starts the watch (once) and registers the administrator commands. Safe to call twice."""
+    """Starts the watch and registers the administrator commands (once). After stop() it starts the watch again. Safe to call twice."""
     if hass.data.get(DATA):
+        _start(hass)
         return
     import voluptuous as vol
     from homeassistant.components import websocket_api
-    from homeassistant.helpers.event import async_track_time_interval
     from homeassistant.helpers.storage import Store
 
-    store = Store(hass, 1, STORE_KEY)
-    hass.data[DATA] = {"runner": None}
+    hass.data[DATA] = {"runner": None, "store": Store(hass, 1, STORE_KEY), "turn": None, "unsub": None}
 
     @websocket_api.require_admin
     @websocket_api.websocket_command({vol.Required("type"): "jarvis/login_watch"})
@@ -432,7 +434,7 @@ def register(hass) -> None:
     async def ws_get(hass_, connection, msg):
         runner = hass_.data[DATA]["runner"]
         connection.send_result(msg["id"], {"settings": dict(runner.watch.settings) if runner else dict(DEFAULT_SETTINGS),
-                                           "active": runner is not None})
+                                           "active": bool(runner and runner.active)})
 
     @websocket_api.require_admin
     @websocket_api.websocket_command({vol.Required("type"): "jarvis/login_watch_settings", vol.Optional("enabled"): bool,
@@ -450,12 +452,41 @@ def register(hass) -> None:
     for cmd in (ws_get, ws_set):
         websocket_api.async_register_command(hass, cmd)
 
-    async def start() -> None:
-        data = await store.async_load() or {}
-        runner = Runner(hass, store, data)
-        hass.data[DATA]["runner"] = runner
-        await runner.poll()          # the first run learns the existing refresh tokens silently
-        runner.attach()
-        async_track_time_interval(hass, runner.poll, POLL)
+    _start(hass)
 
-    hass.async_create_task(start())
+
+def _start(hass) -> None:
+    data = hass.data[DATA]
+    if data["turn"] is None:
+        data["turn"] = turn = object()
+        hass.async_create_task(_run(hass, data, turn))
+
+
+async def _run(hass, data: dict, turn) -> None:
+    from homeassistant.helpers.event import async_track_time_interval
+    old = data["runner"]
+    saved = {} if old else await data["store"].async_load() or {}
+    if data["turn"] is not turn:
+        return   # stopped in the meantime
+    runner = Runner(hass, data["store"], saved)
+    if old:   # a new runner: a hook of the old one that could not be taken out stays silent
+        runner.watch, runner.geo = old.watch, old.geo
+    data["runner"] = runner
+    await runner.poll()          # the first run learns the existing refresh tokens silently
+    if data["turn"] is not turn:
+        return
+    runner.attach()
+    data["unsub"] = async_track_time_interval(hass, runner.poll, POLL)
+
+
+def stop(hass) -> None:
+    """JARVIS is unloaded: no timer and no hook stays behind. Safe to call twice."""
+    data = hass.data.get(DATA)
+    if not data:
+        return
+    data["turn"] = None
+    unsub, data["unsub"] = data["unsub"], None
+    if unsub:
+        unsub()
+    if data["runner"]:
+        data["runner"].detach()

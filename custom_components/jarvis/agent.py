@@ -22,6 +22,8 @@ import asyncio
 import json
 import logging
 import os
+import re
+import threading
 import time
 from typing import Any, Optional, Sequence
 
@@ -1108,8 +1110,9 @@ JARVIS_TOOLS = [
                 "which high-draw appliances are running, and staggering "
                 "suggestions. Use when asked 'how much power are we using', "
                 "'what's running', 'are we over peak', or for energy-saving "
-                "advice. Reflects the current agency level (advisory / opt-in / "
-                "autonomous) and never sheds critical loads. Without a whole-house "
+                "advice. The agency level (advisory / opt-in / autonomous) only "
+                "words the advice: JARVIS never switches or holds a load for it. "   # jh-energywords-839
+                "Without a whole-house "
                 "meter, devices_now gives what the monitored devices draw right now "
                 "and what that covers. For energy USED over a "
                 "period (today, this month) use energy_usage."
@@ -1527,21 +1530,36 @@ JARVIS_TOOLS = [
 
 # ── Tool execution ──────────────────────────────────────────────────────────
 
-def _num_arg(value, default: float) -> float:
-    """Parse a numeric tool argument, honoring an explicit 0.
-
-    ``value or default`` wrongly treats 0 as "unset", so "set volume to 0"
-    (mute), "set brightness to 0" and "set temperature to 0" silently became the
-    default (50 / 50 / 72). Only a genuinely absent (None) or blank value falls
-    back to the default; a malformed value also falls back rather than raising
-    (the caller's broad except would otherwise turn it into an opaque error).
-    """
-    if value is None or value == "":
-        return default
+def _jh_number(value) -> Optional[float]:
+    """jh-real-value-761: the number in a tool argument (30, "30", "30%", "21,5 °C"), or None when there is none. 0 is a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    if isinstance(value, str):
+        m = _JH_VALUE.fullmatch(value.strip())
+        if not m:
+            return None
+        value = m.group(1).replace(",", ".")
     try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if number == number and abs(number) != float("inf") else None
+
+
+_JH_VALUE = re.compile(r"([-+]?(?:\d+(?:[.,]\d+)?|[.,]\d+))\s*(?:%|percent|°|(?:°|º|deg|degrees?)?\s*(c|f|celsius|fahrenheit)|deg|degrees?)?", re.I)
+
+
+def _jh_degrees(hass, value) -> Optional[float]:
+    """The temperature in the home's own unit; "68°F" is converted in a home that uses °C, and the other way round."""
+    number = _jh_number(value)
+    m = _JH_VALUE.fullmatch(value.strip()) if number is not None and isinstance(value, str) else None
+    given = (m.group(2) or "")[:1].upper() if m else ""
+    home = str(getattr(getattr(getattr(hass, "config", None), "units", None), "temperature_unit", "") or "")[-1:].upper()
+    if given == "F" and home == "C":
+        return round((number - 32) / 1.8, 1)
+    if given == "C" and home == "F":
+        return round(number * 1.8 + 32, 1)
+    return number
 
 
 async def _exec_control_device(hass: HomeAssistant, args: dict) -> str:
@@ -1586,15 +1604,28 @@ async def _exec_control_device(hass: HomeAssistant, args: dict) -> str:
             "volume_down": ("media_player", "volume_down"),
         }
 
+        # jh-real-value-761: a missing or unreadable value is asked for, never made up
+        if action in ("set_brightness", "set_temperature", "volume_set"):
+            _jh_value = _jh_degrees(hass, value) if action == "set_temperature" else _jh_number(value)
+            if _jh_value is None:
+                return json.dumps({"error": f"{action} needs a number in 'value', and " + ("none was given" if value in (None, "") else
+                                            f"{value!r} is not one") + ". Nothing was changed. Ask the user which value they want.",
+                                   "entity_id": entity_id})
+        # Home Assistant ignores a service call for another kind of device without an error, so it is refused here.
+        _jh_for = {"set_brightness": "light", "set_temperature": "climate", "volume_set": "media_player"}.get(action) or action_map.get(action, (domain,))[0]
+        if domain not in (_jh_for, "group"):   # a group's members get the call
+            return json.dumps({"error": f"{action} is for {_jh_for} entities and {entity_id} is a {domain}, so it cannot do that. "
+                                        "Nothing was changed. Tell the user so plainly.", "entity_id": entity_id})
+
         # 1) Resolve the HA service + enforce authority (action_map actions only).
         if action == "set_brightness":
-            svc_data["brightness_pct"] = int(_num_arg(value, 50))
+            svc_data["brightness_pct"] = int(_jh_value)
             svc_domain, svc_name, capability = "light", "turn_on", "light.turn_on"
         elif action == "set_temperature":
-            svc_data["temperature"] = _num_arg(value, 72)
+            svc_data["temperature"] = _jh_value
             svc_domain, svc_name, capability = "climate", "set_temperature", "climate.set_temperature"
         elif action == "volume_set":
-            svc_data["volume_level"] = _num_arg(value, 50) / 100.0
+            svc_data["volume_level"] = _jh_value / 100.0
             svc_domain, svc_name, capability = "media_player", "volume_set", "media_player.volume_set"
         elif action in action_map:
             svc_domain, svc_name = action_map[action]
@@ -2252,10 +2283,33 @@ def _load_learned() -> dict:
 def _save_learned(data: dict) -> None:
     """Save learned data to disk."""
     try:
-        with open(_LEARN_FILE, "w") as f:
+        with open(_LEARN_FILE + ".tmp", "w") as f:
             json.dump(data, f, indent=2)
+        os.replace(_LEARN_FILE + ".tmp", _LEARN_FILE)   # a crash while writing leaves the old file whole
     except Exception as exc:
         _LOGGER.warning("Failed to save learned data: %s", exc)
+
+
+def _jh_plan_steps(steps: list) -> list:
+    """jh-plan-step-762: the plan as (step number, step, what is wrong with it); a step for a list of entities becomes one per entity."""
+    out = []
+    for n, step in enumerate(steps):
+        if not isinstance(step, dict):
+            out.append((n, {}, "this step is not an object with domain, service and entity_id"))
+            continue
+        step = dict(step)
+        if not isinstance(step.get("description", ""), str):
+            step.pop("description")
+        targets = step.get("entity_id") or ""
+        bad = ("domain and service must be text" if not all(isinstance(step.get(k) or "", str) for k in ("domain", "service"))
+               else "service_data must be an object" if not isinstance(step.get("service_data") or {}, dict)
+               else "entity_id must be text" if not all(isinstance(e, str) for e in (targets if isinstance(targets, list) else [targets]))
+               else None)
+        if bad or not isinstance(targets, list):
+            out.append((n, step, bad))
+        else:
+            out += [(n, {**step, "entity_id": e}, None) for e in targets]
+    return out
 
 
 async def _exec_execute_plan(hass: HomeAssistant, args: dict) -> str:
@@ -2269,8 +2323,11 @@ async def _exec_execute_plan(hass: HomeAssistant, args: dict) -> str:
     """
     goal = args.get("goal", "the requested plan")
     steps = args.get("steps", [])
-    if not steps:
+    if isinstance(steps, dict):
+        steps = [steps]
+    if not steps or not isinstance(steps, list):
         return json.dumps({"error": "no steps provided", "goal": goal})
+    work = _jh_plan_steps(steps)
 
     # MCU Phase B (B4): each step's execution routes through the kernel planner
     # (kernel.plan.aexecute_plan) as a one-step plan — precondition (entity
@@ -2290,127 +2347,149 @@ async def _exec_execute_plan(hass: HomeAssistant, args: dict) -> str:
         _jh_ctx = Context(user_id=_JH_CALLER.get())
     results = []
     succeeded = 0
-    for i, step in enumerate(steps):
-        domain = step.get("domain", "")
-        service = step.get("service", "")
-        entity_id = step.get("entity_id", "")
-        extra = step.get("service_data", {}) or {}
-        desc = step.get("description", f"{service} {entity_id}")
-
-        if not domain or not service or not entity_id:
-            results.append({"step": i + 1, "description": desc,
-                            "ok": False, "error": "missing domain/service/entity_id"})
+    for i, step, _jh_wrong in work:
+        if _jh_wrong:
+            results.append({"step": i + 1, "description": str(step.get("description", "")), "ok": False, "error": _jh_wrong + "; it was not run"})
             continue
+        try:   # jh-plan-guard-762: an error in one step is that step's result
+            domain = step.get("domain", "")
+            service = step.get("service", "")
+            entity_id = step.get("entity_id", "")
+            extra = step.get("service_data", {}) or {}
+            desc = step.get("description", f"{service} {entity_id}")
 
-        # Verify entity exists before acting
-        if hass.states.get(entity_id) is None:
-            results.append({"step": i + 1, "description": desc,
-                            "ok": False, "error": f"entity '{entity_id}' not found"})
-            continue
-        try:   # review round 2: the one manual-heater check every switching path uses (jh_strip_manual)
-            from .local_engine import jh_strip_manual as _jh_sm, _jh_manual_note as _jh_mn
-            _jh_d, _jh_t, _jh_skip = _jh_sm(hass, domain, service, {"entity_id": entity_id}, {})
-            if _jh_skip:   # review round 3: the same keys and 1-based step as every other result; this step only was not run
-                results.append({"step": i + 1, "description": desc, "ok": False, "error": " ".join(_jh_mn(hass, e, step=True) for e in
-                                ([entity_id] if isinstance(entity_id, str) else list(entity_id or [])))})
+            if not domain or not service or not entity_id:
+                results.append({"step": i + 1, "description": desc,
+                                "ok": False, "error": "missing domain/service/entity_id"})
                 continue
-        except Exception:   # fail closed: a step whose manual-heater check cannot run is not run
-            results.append({"step": i + 1, "description": desc, "ok": False,
-                            "error": "This step was not run: JARVIS could not check whether it would switch a manual heater."})
-            continue
-        if _jh_limited and _jh_plan_refused(domain, service, entity_id):
-            _LOGGER.warning("JARVIS: blocked plan step %s.%s for a non-admin login", domain, service)
-            results.append({"step": i + 1, "description": desc, "ok": False, "error": _JH_PLAN_REFUSED})
-            continue
 
-        # Authorization gate (v7.41.0): a protected step is confirmed before it
-        # runs, and fails closed if confirmation errors.
-        from . import policy
-        ok_gate, gate_note = await policy.confirm_gate(
-            hass, domain, service, entity_id, service.replace("_", " "))
-        _jh_legacy_gate = ok_gate   # jh-honest-648
-        # Authority engine ENFORCE (MCU Phase G/G4): same max-restriction belt as
-        # the control_device path — an allowlisted security capability may be held
-        # for confirmation by the kernel engine, never loosened, fail-safe to the
-        # legacy outcome. Pure parity for everything else / kill-switch off.
-        try:
-            from . import authority_bridge
-            ok_gate, _authz = authority_bridge.enforced_decision(
-                hass, domain, service, legacy_ok=ok_gate,
-                intent=service.replace("_", " "), scope=entity_id)
-        except Exception:
-            pass
-        if not ok_gate:
-            if _jh_legacy_gate or not _jh_can_voice_approve(hass, entity_id):   # jh-honest-648: a yes could not complete it
-                gate_note = _JH_NOT_BY_ASKING
-            results.append({"step": i + 1, "description": desc,
-                            "ok": False, "error": gate_note or "confirmation required"})
-            continue
+            # Verify entity exists before acting
+            if hass.states.get(entity_id) is None:
+                results.append({"step": i + 1, "description": desc,
+                                "ok": False, "error": f"entity '{entity_id}' not found"})
+                continue
+            try:   # review round 2: the one manual-heater check every switching path uses (jh_strip_manual)
+                from .local_engine import jh_strip_manual as _jh_sm, _jh_manual_note as _jh_mn
+                _jh_d, _jh_t, _jh_skip = _jh_sm(hass, domain, service, {"entity_id": entity_id}, {})
+                if _jh_skip:   # review round 3: the same keys and 1-based step as every other result; this step only was not run
+                    results.append({"step": i + 1, "description": desc, "ok": False, "error": " ".join(_jh_mn(hass, e, step=True) for e in
+                                    ([entity_id] if isinstance(entity_id, str) else list(entity_id or [])))})
+                    continue
+            except Exception:   # fail closed: a step whose manual-heater check cannot run is not run
+                results.append({"step": i + 1, "description": desc, "ok": False,
+                                "error": "This step was not run: JARVIS could not check whether it would switch a manual heater."})
+                continue
+            if _jh_limited and _jh_plan_refused(domain, service, entity_id):
+                _LOGGER.warning("JARVIS: blocked plan step %s.%s for a non-admin login", domain, service)
+                results.append({"step": i + 1, "description": desc, "ok": False, "error": _JH_PLAN_REFUSED})
+                continue
 
-        capability = f"{domain}.{service}"
-        # Jarvis Home patch: the step acts on the entity the checks above saw, never on a wider target in service_data.
-        svc_data = {**{k: v for k, v in extra.items() if k not in _JH_TARGET_KEYS}, "entity_id": entity_id}
-        if domain == "onvif" and service == "ptz":   # jh-r12-flips (review round 12): the camera's own direction, as the pad does
+            # Authorization gate (v7.41.0): a protected step is confirmed before it
+            # runs, and fails closed if confirmation errors.
+            from . import policy
+            ok_gate, gate_note = await policy.confirm_gate(
+                hass, domain, service, entity_id, service.replace("_", " "))
+            _jh_legacy_gate = ok_gate   # jh-honest-648
+            # Authority engine ENFORCE (MCU Phase G/G4): same max-restriction belt as
+            # the control_device path — an allowlisted security capability may be held
+            # for confirmation by the kernel engine, never loosened, fail-safe to the
+            # legacy outcome. Pure parity for everything else / kill-switch off.
             try:
-                from .camera_ptz import apply_flips as _jh_af
-                svc_data = _jh_af(hass, entity_id, svc_data)
+                from . import authority_bridge
+                ok_gate, _authz = authority_bridge.enforced_decision(
+                    hass, domain, service, legacy_ok=ok_gate,
+                    intent=service.replace("_", " "), scope=entity_id)
             except Exception:
                 pass
-        # MCU world_model parity: read the step target's pre-action context
-        # through the WorldModel facade (the canonical context authority) and
-        # area-tag the actuation event, the same read control_device/bulk do,
-        # rather than acting on raw state alone. Best-effort; context never
-        # raises and the resolved area only enriches the emitted event.
-        _ctx = actuation.context(hass, entity_id)
-        areq = actuation.request(capability, entity_id, params=svc_data,
-                                 action=service)
-        kstep = _kplan.Step(action=capability, params=svc_data,
-                            preconditions=(f"exists:{entity_id}",),
-                            idempotency_key=f"{entity_id}:{service}:{i}")
-        kplan_obj = _kplan.Plan(goal=desc, steps=(kstep,),
-                                correlation_id=actuation.correlation_id())
+            if not ok_gate:
+                if _jh_legacy_gate or not _jh_can_voice_approve(hass, entity_id):   # jh-honest-648: a yes could not complete it
+                    gate_note = _JH_NOT_BY_ASKING
+                results.append({"step": i + 1, "description": desc,
+                                "ok": False, "error": gate_note or "confirmation required"})
+                continue
 
-        try:   # jh-identity-187: administrator scope is never reachable from chat; the step runs as the JARVIS user when the
-            # asker's own rights reach it (attribution only), else as before with the asker's login
-            from . import jarvis_identity as _jh_id187
-            if _jh_id187.refused_for_ai(hass, domain, service):
+            capability = f"{domain}.{service}"
+            # Jarvis Home patch: the step acts on the entity the checks above saw, never on a wider target in service_data.
+            svc_data = {**{k: v for k, v in extra.items() if k not in _JH_TARGET_KEYS}, "entity_id": entity_id}
+            if domain == "onvif" and service == "ptz":   # jh-r12-flips (review round 12): the camera's own direction, as the pad does
+                try:
+                    from .camera_ptz import apply_flips as _jh_af
+                    svc_data = _jh_af(hass, entity_id, svc_data)
+                except Exception:
+                    pass
+            # MCU world_model parity: read the step target's pre-action context
+            # through the WorldModel facade (the canonical context authority) and
+            # area-tag the actuation event, the same read control_device/bulk do,
+            # rather than acting on raw state alone. Best-effort; context never
+            # raises and the resolved area only enriches the emitted event.
+            _ctx = actuation.context(hass, entity_id)
+            areq = actuation.request(capability, entity_id, params=svc_data,
+                                     action=service)
+            kstep = _kplan.Step(action=capability, params=svc_data,
+                                preconditions=(f"exists:{entity_id}",),
+                                idempotency_key=f"{entity_id}:{service}:{i}")
+            kplan_obj = _kplan.Plan(goal=desc, steps=(kstep,),
+                                    correlation_id=actuation.correlation_id())
+
+            try:   # jh-admin-closed-762: administrator scope is never reachable from chat; a check that cannot run stops the step
+                from . import jarvis_identity as _jh_id187
+                _jh_no = _jh_id187.refused_for_ai(hass, domain, service)
+            except Exception:  # noqa: BLE001
+                _jh_no = True
+            if _jh_no:
                 results.append({"step": i + 1, "description": desc, "ok": False,
                                 "error": "Not run: administrator settings cannot be changed through JARVIS."})
                 continue
-            _jh_ctx_i = await _jh_id187.act_context(hass, domain, service, svc_data, _JH_CALLER.get() or None, _jh_ctx)
-        except Exception:  # noqa: BLE001
-            _jh_ctx_i = _jh_ctx
+            try:   # jh-identity-187: the step runs as the JARVIS user when the asker's own rights reach it (attribution only),
+                # else as before with the asker's login
+                _jh_ctx_i = await _jh_id187.act_context(hass, domain, service, svc_data, _JH_CALLER.get() or None, _jh_ctx)
+            except Exception:  # noqa: BLE001
+                _jh_ctx_i = _jh_ctx
 
-        async def _run(_s, _d=domain, _svc=service, _data=svc_data, _c=_jh_ctx_i):
-            await hass.services.async_call(_d, _svc, dict(_data), blocking=True, context=_c)
-            return True
+            async def _run(_s, _d=domain, _svc=service, _data=svc_data, _c=_jh_ctx_i):
+                await hass.services.async_call(_d, _svc, dict(_data), blocking=True, context=_c)
+                return True
 
-        async def _check(_cond, _s, _eid=entity_id):
-            return hass.states.get(_eid) is not None
+            async def _check(_cond, _s, _eid=entity_id):
+                return hass.states.get(_eid) is not None
 
-        report = await _kplan.aexecute_plan(kplan_obj, run_step=_run, check=_check)
-        _jh_bad = await _jh_plan_landed(hass, entity_id, service) if report.ok else None   # jh-plan-state-682
-        if report.ok and _jh_bad:
-            results.append({"step": i + 1, "description": desc, "ok": False, "error": _jh_bad})
-            continue
-        if report.ok:
-            succeeded += 1
-            actuation.emit_event(hass, capability, entity_id, action=service,
-                                 area=_ctx["area"], request=areq)
-            results.append({"step": i + 1, "description": desc, "ok": True})
-        else:
-            detail = (report.outcomes[0].detail if report.outcomes else "") \
-                or "step failed"
-            results.append({"step": i + 1, "description": desc,
-                            "ok": False, "error": detail})
+            report = await _kplan.aexecute_plan(kplan_obj, run_step=_run, check=_check)
+            _jh_bad = await _jh_plan_landed(hass, entity_id, service) if report.ok else None   # jh-plan-state-682
+            if report.ok and _jh_bad:
+                results.append({"step": i + 1, "description": desc, "ok": False, "error": _jh_bad})
+                continue
+            if report.ok:
+                succeeded += 1
+                actuation.emit_event(hass, capability, entity_id, action=service,
+                                     area=_ctx["area"], request=areq)
+                results.append({"step": i + 1, "description": desc, "ok": True})
+            else:
+                detail = (report.outcomes[0].detail if report.outcomes else "") \
+                    or "step failed"
+                results.append({"step": i + 1, "description": desc,
+                                "ok": False, "error": detail})
+        except Exception as exc:
+            _LOGGER.warning("JARVIS: plan step %d failed: %s", i + 1, exc)
+            results.append({"step": i + 1, "description": str(step.get("description", "")), "ok": False, "error": f"this step failed: {exc}"})
 
     return json.dumps({
         "goal": goal,
-        "total_steps": len(steps),
+        "total_steps": len(work),
         "succeeded": succeeded,
-        "failed": len(steps) - succeeded,
+        "failed": len(work) - succeeded,
         "results": results,
     })
+
+
+_JH_LEARN_LOCK = threading.Lock()
+
+
+def _jh_learn(key: str, name: str, value) -> None:
+    """One change of the learned file at a time (runs in the executor)."""
+    with _JH_LEARN_LOCK:
+        data = _load_learned()
+        data.setdefault(key, {})[name] = value
+        _save_learned(data)
 
 
 async def _exec_remember(hass: HomeAssistant, args: dict) -> str:
@@ -2421,6 +2500,8 @@ async def _exec_remember(hass: HomeAssistant, args: dict) -> str:
 
     if key not in ("alias", "preference", "routine"):
         return json.dumps({"error": f"Unknown category: {key}"})
+    if not name or not str(value or "").strip():
+        return json.dumps({"error": "remember needs a name and a value. Nothing was saved."})
 
     # Jarvis Home patch (2026-11-07): the learned file and the household facts reach every person's prompt, an admin's too, so
     # a limited login cannot write there: no household alias, and a routine is kept under that person's own subject.
@@ -2431,11 +2512,7 @@ async def _exec_remember(hass: HomeAssistant, args: dict) -> str:
     # Jarvis Home patch: the learned file goes into every prompt, so a logged-in person's preference stays in
     # the knowledge store under their own subject.
     if not (key == "preference" and _JH_CALLER.get()) and not _jh_limited:
-        data = await hass.async_add_executor_job(_load_learned)
-        if key not in data:
-            data[key] = {}
-        data[key][name] = value
-        await hass.async_add_executor_job(_save_learned, data)
+        await hass.async_add_executor_job(_jh_learn, key, name, value)
 
     # v6.25.0: mirror preferences & routines into the curated knowledge store, so
     # spoken "remember that …" shows up in the Memory panel and injects into
@@ -2472,6 +2549,8 @@ async def _exec_remember(hass: HomeAssistant, args: dict) -> str:
 
 async def _exec_ignore(hass: HomeAssistant, args: dict) -> str:
     """Add an ignore rule via the cognitive core."""
+    if not str(args.get("entity_pattern") or "").strip():
+        return json.dumps({"error": "ignore_entity needs an entity_pattern. Nothing is ignored."})
     try:
         from . import cognitive_core
         result = await cognitive_core.async_ignore(
@@ -2903,11 +2982,12 @@ async def _exec_schedule_followup(hass: HomeAssistant, args: dict) -> str:
     """The agent queues work for its future self."""
     from . import followups
     _jh_uid = _JH_CALLER.get() or ""
+    _jh_login = _jh_origin_login()
     res = await hass.async_add_executor_job(
         lambda: followups.schedule(
             args.get("instruction", ""),
             args.get("delay_minutes", 5),
-            context=args.get("context", "") or "", user_id=_jh_uid))
+            context=args.get("context", "") or "", user_id=_jh_uid, origin_login=_jh_login))
     if "error" in res:
         return f"Couldn't schedule that follow-up: {res['error']}"
     return (f"Follow-up #{res['id']} scheduled for {_jh_fu_local(res['due_ts'])}: "   # jh-r15-tz
@@ -3028,29 +3108,151 @@ def _state_ok(hass: HomeAssistant, entity_id: str, expected: tuple) -> Optional[
     return _jh_reached(entity_id, expected, s)
 
 
+class _JhVerifyWatch:
+    """jh-newer-wins-760: what happened to a device since a command: it reached the end state, it moved, or somebody gave a newer command."""
+
+    def __init__(self, hass, entity_id: str, expected: tuple, domain: str, service: str):
+        self.hass, self.entity_id, self.expected = hass, entity_id, expected
+        self._own_call = (domain, service)
+        self.reached = self.moved = self.newer = self.resending = False
+        self._ends = []
+        self._by = None   # jh-fellback-875: what brought the end state about
+        self.see(hass.states.get(entity_id))
+        try:
+            from homeassistant.core import callback
+            from homeassistant.helpers.event import async_track_state_change_event
+            self._ends.append(async_track_state_change_event(
+                hass, [entity_id], callback(lambda ev: self.see(ev.data.get("new_state")))))
+            self._ends.append(hass.bus.async_listen("call_service", callback(lambda ev: self._called(ev.data))))
+        except Exception as exc:   # without the listeners only the states read by the check count
+            _LOGGER.debug("verify: %s is not watched: %s", entity_id, exc)
+
+    def see(self, st) -> None:
+        if st is None:
+            return
+        value, by = str(st.state).lower(), getattr(st, "context", None)
+        if value in _TRANSITIONAL:
+            self.moved = True
+        elif _jh_reached(self.entity_id, self.expected, value):
+            self.reached, self._by = True, getattr(by, "id", None)
+        elif (self.reached and (getattr(by, "user_id", None) or getattr(by, "parent_id", None))
+              and getattr(by, "id", None) != self._by):
+            self.newer = True   # a login or an automation changed it since
+
+    def _called(self, data) -> None:
+        from .local_engine import jh_norm_ids, jh_switching_service
+        domain, service, sent = data.get("domain"), data.get("service"), data.get("service_data") or {}
+        if self.newer or not jh_switching_service(domain, service) or not isinstance(sent, dict):
+            return
+        ids = jh_norm_ids(sent.get("entity_id"))
+        hit = self.entity_id in ids or ("all" in ids and domain in ("homeassistant", self.entity_id.split(".")[0]))
+        if not hit and any(sent.get(k) for k in ("entity_id", "device_id", "area_id", "floor_id", "label_id")):
+            try:
+                from homeassistant.helpers.target import TargetSelection, async_extract_referenced_entity_ids
+                found = async_extract_referenced_entity_ids(self.hass, TargetSelection(sent))
+                hit = (domain in ("homeassistant", self.entity_id.split(".")[0])
+                       and self.entity_id in (found.referenced | found.indirectly_referenced))
+            except Exception:
+                hit = False
+        if not hit:
+            return
+        if self.resending and (domain, service) == self._own_call:
+            self.resending = False   # the check's own second attempt
+            return
+        self.newer = True
+
+    def stop(self) -> None:
+        for end in self._ends:
+            try:
+                end()
+            except Exception:
+                pass
+        self._ends = []
+
+
+VERIFY_MOVING_SECS = 90.0   # how long a device may report opening, closing, locking or unlocking
+# never sent a second time by the check: a repeat could undo what somebody closed or locked meanwhile
+_JH_NO_REPEAT = frozenset({"unlock", "open"})
+
+
+async def _jh_settle(hass, entity_id: str, expected: tuple, watch) -> Optional[bool]:
+    """The device's state once it stands still: True = the expected one, False = another one, None = still moving or gone."""
+    waited = 0.0
+    while True:
+        await _VERIFY_SLEEP(VERIFY_DELAY_SECS)
+        waited += VERIFY_DELAY_SECS
+        st = hass.states.get(entity_id)
+        watch.see(st)
+        ok = _state_ok(hass, entity_id, expected)
+        if ok is not None or waited >= (2 * VERIFY_DELAY_SECS if st is None else VERIFY_MOVING_SECS):
+            return ok
+
+
 async def _verify_control(hass: HomeAssistant, entity_id: str, action: str,
                           svc_domain: str, svc_name: str, svc_data: dict,
                           request=None) -> None:
-    """Confirm a control action landed; one retry; honest report on failure.
+    """Confirm a control action landed; at most one retry; honest report on failure.
 
-    Also produces the canonical ActuatorOutcome (MCU Phase A, 8.31.0) — the
-    path's real requested→executed→observed→verified record: VERIFIED when the
-    world reached the expected state (first try or on retry), MISMATCH when it
-    did not even after a retry, FAILED when the retry call itself errored."""
+    Also produces the canonical ActuatorOutcome (MCU Phase A, 8.31.0): VERIFIED when the world reached the expected state
+    (first try or on retry), MISMATCH when it did not, FAILED when the retry call itself errored. No outcome when a newer
+    command took over before the state was reached. A device that is still moving is waited for and never commanded again;
+    a state somebody changed since is left alone."""
     expected = _EXPECTED_STATES.get(action)
     if not expected:
         return
-    from . import actuation
+    from . import actuation, database
+    watch = _JhVerifyWatch(hass, entity_id, expected, svc_domain, svc_name)
+
+    async def _report(urgency, message):
+        await hass.async_add_executor_job(
+            lambda: database.save_activity(entity_id=entity_id, category="verify", urgency=urgency,
+                                           message=message, source="agent"))
+
+    async def _overtaken() -> bool:
+        st = hass.states.get(entity_id)
+        now = str(st.state).lower() if st is not None else "unknown"
+        if (now == "jammed" and (watch.reached or watch.newer)) or (
+                watch.reached and not watch.newer and action in ("lock", "close") and now not in ("unknown", "unavailable")
+                and not _jh_reached(entity_id, expected, now)):   # jh-late-890
+            actuation.outcome(request, _OUT_MISMATCH, hass, entity_id, f"did not stay {'/'.join(expected)}")
+            await _report("medium", f"{entity_id} did not stay {'/'.join(expected)} after {action} (state: {now}) — it was not sent "
+                                    "again; please check it.")
+            return True
+        if watch.reached:
+            actuation.outcome(request, _OUT_VERIFIED, hass, entity_id, "reached expected state, changed again since")
+        elif watch.newer:
+            _LOGGER.debug("verify: %s has a newer command than %s", entity_id, action)
+        return watch.reached or watch.newer
+
+    async def _failed(why, how=""):
+        st = hass.states.get(entity_id)
+        now = st.state if st else "unknown"
+        actuation.outcome(request, _OUT_MISMATCH, hass, entity_id, f"did not reach {'/'.join(expected)} {how}".strip())
+        if str(now).lower() in _TRANSITIONAL:
+            await _report("medium", f"{entity_id} is still {now} {int(VERIFY_MOVING_SECS)} seconds after {action}.")
+        elif watch.moved and not how:
+            await _report("medium", f"{entity_id} moved but stopped before the end of {action} (state: {now}) — {why}.")
+        else:
+            await _report("medium", f"{entity_id} did not respond to {action} (state: {now}) {how}".rstrip() + f" — {why}.")
+
     try:
-        await _VERIFY_SLEEP(VERIFY_DELAY_SECS)
-        ok = _state_ok(hass, entity_id, expected)
-        if ok is None:                       # transitional / unknown — grace period
-            await _VERIFY_SLEEP(VERIFY_DELAY_SECS)
-            ok = _state_ok(hass, entity_id, expected)
+        ok = await _jh_settle(hass, entity_id, expected, watch)
         if ok:
             actuation.outcome(request, _OUT_VERIFIED, hass, entity_id,
                                      "reached expected state on first attempt")
             return                           # first-try success stays silent
+        if await _overtaken():
+            return
+        st = hass.states.get(entity_id)
+        if st is not None and str(st.state).lower() in _TRANSITIONAL:
+            await _failed("")
+            return
+        if action in _JH_NO_REPEAT:
+            await _failed("it was not sent again; it may be jammed, obstructed, or offline")
+            return
+        if watch.moved and entity_id.split(".")[0] in ("cover", "valve"):   # it did move: stopped by hand or by an obstacle
+            await _failed("it was not sent again")
+            return
         _LOGGER.info("verify: %s not %s after %s — retrying once",
                      entity_id, "/".join(expected), action)
         try:   # jh-identity-187: the retry is attributed like the first call
@@ -3058,48 +3260,37 @@ async def _verify_control(hass: HomeAssistant, entity_id: str, action: str,
             _jh_cv187 = await _jh_id187v.act_context(hass, svc_domain, svc_name, svc_data, _jh_id187v.current_asker(), None)
         except Exception:  # noqa: BLE001
             _jh_cv187 = None
+        if await _overtaken():   # a newer command while the rights were looked up
+            return
+        watch.resending = True
         await hass.services.async_call(svc_domain, svc_name, dict(svc_data),
                                        blocking=True, context=_jh_cv187)
-        await _VERIFY_SLEEP(VERIFY_DELAY_SECS)
-        ok = _state_ok(hass, entity_id, expected)
-        from . import database
+        watch.resending = False
+        ok = await _jh_settle(hass, entity_id, expected, watch)
         if ok:
             actuation.outcome(request, _OUT_VERIFIED, hass, entity_id,
                                      "reached expected state after one retry")
-            await hass.async_add_executor_job(
-                lambda: database.save_activity(
-                    entity_id=entity_id, category="verify", urgency="low",
-                    message=f"{entity_id} needed a second attempt to {action} — "
-                            f"succeeded on retry.", source="agent")
-            )
-        else:
-            st = hass.states.get(entity_id)
-            actuation.outcome(
-                request, _OUT_MISMATCH, hass, entity_id,
-                f"did not reach {'/'.join(expected)} even after a retry")
-            await hass.async_add_executor_job(
-                lambda: database.save_activity(
-                    entity_id=entity_id, category="verify", urgency="medium",
-                    message=f"{entity_id} did not respond to {action} "
-                            f"(state: {st.state if st else 'unknown'}) even after a "
-                            f"retry — it may be jammed, obstructed, or offline.",
-                    source="agent")
-            )
+            await _report("low", f"{entity_id} needed a second attempt to {action} — succeeded on retry.")
+        elif not await _overtaken():
+            await _failed("it may be jammed, obstructed, or offline", "even after a retry")
     except Exception as exc:
         actuation.outcome(request, _OUT_FAILED, hass, entity_id, str(exc))
         _LOGGER.debug("verify_control failed for %s: %s", entity_id, exc)
+    finally:
+        watch.stop()
 
 
 async def _exec_create_goal(hass: HomeAssistant, args: dict) -> str:
     from . import goals
     _jh_uid = _JH_CALLER.get() or ""
+    _jh_login = _jh_origin_login()
     res = await hass.async_add_executor_job(
         lambda: goals.create(
             args.get("title", ""), args.get("outcome", ""),
             args.get("steps") or [],
             check_interval_min=args.get("check_interval_minutes")
             or goals.DEFAULT_INTERVAL_MIN,
-            deadline_minutes=args.get("deadline_minutes"), user_id=_jh_uid))
+            deadline_minutes=args.get("deadline_minutes"), user_id=_jh_uid, origin_login=_jh_login))
     if "error" in res:
         return f"Couldn't open that goal: {res['error']}"
     steps = "".join(f"\n  {s['n']}. {s['step']}" for s in res.get("steps", []))
@@ -4338,7 +4529,8 @@ def _shape_look_at_camera_result(result: dict, entity_id: str) -> str:
             "success": False,
             "camera": result.get("camera", entity_id),
             "error": result.get("error", "vision analysis failed"),
-            "hint": ("this camera may be WebRTC-only/offline, or no vision "
+            "hint": ("an administrator can switch it on there" if "switched off in Settings" in str(result.get("error"))   # jh-camoff-795
+                     else "this camera may be WebRTC-only/offline, or no vision "
                      "provider is configured (set vision_provider + key)"),
         })
     return json.dumps({
@@ -4527,6 +4719,7 @@ async def _execute_tool(
     except Exception:  # noqa: BLE001
         pass
     _blocked = await _jh_denied(hass, tool_name, user_input) or _mail_guard(tool_name)
+    _blocked = _blocked or await _jh_cam_denied(hass, tool_name, tool_args, user_input)   # jh-camtools-923
     if not _blocked:   # Jarvis Home patch (2026-11-15): Home Assistant's own Assist tools never switch a manual heater
         try:
             # jh-r28-hass (step 171, review round 28 #6): the manual heater check, plus group forms and barriers of Home
@@ -4545,7 +4738,9 @@ async def _execute_tool(
         if _outside is not None and tool_name in _JH_OUTSIDE_TEXT_TOOLS:
             _outside["outside"] = True
         try:
-            return await _jh_private_out(hass, tool_name, await _TOOL_MAP[tool_name](hass, tool_args))   # review round 3
+            return _jh_without_rooms(hass, tool_name,   # jh-noroomtools-918
+                                     await _jh_without_cams(hass, tool_name,   # jh-camtools-923
+                                     await _jh_private_out(hass, tool_name, await _TOOL_MAP[tool_name](hass, tool_args)), user_input))   # review round 3
         except Exception as exc:
             return json.dumps({"error": str(exc)})
 
@@ -4566,13 +4761,18 @@ async def _execute_tool(
                     device_id=user_input.device_id if user_input else None,
                 ))
                 result = await hass_api.async_call_tool(tool_input)
-                # jh-r28-hass (step 171, review round 28 #4, #6): Home Assistant's own tools (HassGetState, GetLiveContext,
-                # ...) keep the where-is rule as JARVIS's own tools do
-                return await _jh_private_any(hass, tool_name, json.dumps(result) if isinstance(result, dict) else str(result),
-                                             force=True)
+                break
             except Exception as exc:
-                if attempt >= MAX_TOOL_RETRIES:
+                # only a read is tried again: another tool may have done its work before it failed
+                if attempt >= MAX_TOOL_RETRIES or not (tool_name.startswith(("Get", "HassGet")) or "_get_" in tool_name):
                     return json.dumps({"error": f"{tool_name} failed: {exc}"})
+        try:
+            # jh-r28-hass (step 171, review round 28 #4, #6): Home Assistant's own tools (HassGetState, GetLiveContext,
+            # ...) keep the where-is rule as JARVIS's own tools do
+            out = json.dumps(result) if isinstance(result, dict) else str(result)
+            return await _jh_private_any(hass, tool_name, _jh_without_rooms(hass, tool_name, out), force=True)   # jh-noroomtools-918
+        except Exception as exc:
+            return json.dumps({"error": f"{tool_name} ran, but its answer could not be read: {exc}"})
 
     return json.dumps({"error": f"Unknown tool: {tool_name}"})
 
@@ -6124,6 +6324,113 @@ def _jh_hide_private(obj, hidden):
     return obj
 
 
+# jh-noroomtools-918: for a voice without a login (jarvis_identity.VOICE), never for an automation, a script or JARVIS's own work
+from .jarvis_identity import VOICE   # noqa: E402
+_JH_ROOM_STATE = "private (not told to a voice without a login)"
+_JH_ARMED = _re.compile(r"(?<![\w.])armed[ _-](?:away|home|night|vacation|custom[ _]bypass)(?!\w)", _re.I)
+# tools that do something answer with what they did; in all others a line that names such a sensor is left out
+_JH_DOING_TOOLS = frozenset({"control_device", "bulk_control", "execute_plan", "run_scene_or_script", "set_mode", "web_research",
+                             "calendar_agenda", "calendar_lookup", "weather_forecast", "delegate_task"})
+
+
+_JH_PRESENCE_CLASSES = ("motion", "occupancy", "presence", "moving")
+_JH_PRESENCE_WORDS = _re.compile(r"(?:^|_)(?:motion|moving|movement|occupancy|occupied|presence|mmwave|radar|pir|person|people)(?:_|$)")
+_JH_RADAR_WORDS = _re.compile(r"(?:^|_)(?:distance|targets?|still|static|moving|move|detection|zone|last|count)(?:_|$)")
+
+
+def _jh_room_ids(hass) -> set:
+    """Every entity that says whether and where somebody is: people and trackers; sensors and events of a presence class; those without a
+    telling class by a whole word in their id, or (distance, targets) beside such a sensor on one device; and groups of any of these.
+    A light, a media player or a thermostat is never one, whatever its name."""
+    states = [s for s in hass.states.async_all() if s.entity_id.partition(".")[0] in (
+        "person", "device_tracker", "zone", "binary_sensor", "sensor", "event", "group")]
+    try:
+        from homeassistant.helpers import entity_registry as _er
+        reg = _er.async_get(hass)
+        device = {s.entity_id: getattr(reg.async_get(s.entity_id), "device_id", None) for s in states}
+    except Exception:  # noqa: BLE001
+        device = {}
+    out, radars, open_ones = set(), set(), []
+    for s in states:
+        dom, _, obj = s.entity_id.partition(".")
+        cls = str(s.attributes.get("device_class") or "").lower()
+        if dom in ("person", "device_tracker", "zone") or dom in ("binary_sensor", "event") and cls in _JH_PRESENCE_CLASSES:
+            out.add(s.entity_id)
+            if dom == "binary_sensor" and device.get(s.entity_id):
+                radars.add(device[s.entity_id])
+        elif dom != "group" and cls in (("", "distance", "timestamp", "duration", "enum") if dom == "sensor" else ("",)):
+            if _JH_PRESENCE_WORDS.search(obj):
+                out.add(s.entity_id)
+            else:
+                open_ones.append((s.entity_id, obj))
+    out |= {e for e, obj in open_ones if device.get(e) in radars and _JH_RADAR_WORDS.search(obj)}
+    while True:   # a group of groups too
+        more = {s.entity_id for s in states if s.entity_id not in out and s.entity_id.startswith(("group.", "binary_sensor.", "sensor."))
+                and isinstance(s.attributes.get("entity_id"), (list, tuple, set)) and out & set(map(str, s.attributes["entity_id"]))}
+        if not more:
+            return out
+        out |= more
+
+
+def _jh_without_rooms(hass, tool_name, out):
+    """jh-noroomtools-918: a tool's answer without the state and history of those entities, and without how the alarm is armed."""
+    if not VOICE.get():
+        return out
+    hidden = _jh_room_ids(hass)
+    names = {}
+    for s in hass.states.async_all():
+        names.setdefault(str(s.attributes.get("friendly_name") or "").strip().lower(), set()).add(s.entity_id)
+    skip = {s.entity_id for d in ("person", "device_tracker", "zone") for s in hass.states.async_all(d)}   # their names: the where-is rule
+    try:
+        from homeassistant.helpers import area_registry as _ar
+        rooms = {str(a.name).strip().lower() for a in _ar.async_get(hass).async_list_areas()}
+    except Exception:  # noqa: BLE001
+        rooms = set()
+    hints = hidden | {n for n, ids in names.items() if len(n) >= 4 and n not in rooms and ids <= hidden and not ids & skip}
+    # a longer name of something else ("Study motion light") is read whole, so it is not taken for the sensor "Study motion"
+    others = {n for n in names if n not in hints and any(h in n for h in hints)}
+    finds = _re.compile(r"(?<![\w.])(?:" + "|".join(_re.escape(h) for h in sorted(hints | others, key=len, reverse=True)) + r")(?!\w)", _re.I)
+    small = {h.lower() for h in hints}
+
+    def named(t):
+        return bool(hints) and any(m.group().lower() in small for m in finds.finditer(t))
+    rows_only = tool_name in _JH_DOING_TOOLS or tool_name.startswith("Hass") and not tool_name.startswith("HassGet")
+
+    def text(t):
+        t = _JH_ARMED.sub("armed", t)
+        if rows_only:
+            return t
+        if _re.search(r"(?m)^- names?:", t):   # Home Assistant's own list of exposed entities: an entity is a block of lines
+            blocks = _re.split(r"(?m)^(?=- )", t)
+            return "".join(b for b in blocks if not b.startswith("- ") or not (
+                _re.search(r"(?m)^\s+(?:device_class:\s*['\"]?(?:motion|moving|occupancy|presence)\b|domain:\s*['\"]?(?:person|device_tracker|zone)\b)", b)
+                or named(b.split("\n", 1)[0])))
+        if not named(t):
+            return t
+        return "\n".join(x for x in t.split("\n") if not named(x)) or _JH_ROOM_STATE
+
+    def walk(o):
+        if isinstance(o, str):
+            return text(o)
+        if isinstance(o, list):
+            return [walk(x) for x in o if not (isinstance(x, dict) and "when" in x and (
+                x.get("entity_id") in hidden or not rows_only and named(str(x.get("name") or ""))))]
+        if isinstance(o, dict):
+            if o.get("entity_id") in hidden:
+                return {**{k: o[k] for k in ("entity_id", "friendly_name", "name", "domain") if k in o}, "state": _JH_ROOM_STATE}
+            return {k: v if k in ("entity_id", "entity_ids", "entities", "friendly_name", "area") else walk(v)
+                    for k, v in o.items() if k not in hidden}
+        return o
+    try:
+        data = json.loads(out)
+    except Exception:  # noqa: BLE001
+        return text(str(out))
+    clean = walk(data)
+    if clean != data and isinstance(clean, dict) and tool_name == "activity_history":
+        clean["note"] = "Where somebody was is not told to a voice without a login. Tell the user so plainly if they asked for it."
+    return json.dumps(clean)
+
+
 async def _jh_private_out(hass, tool_name, out):
     if tool_name not in _JH_LOC_TOOLS:   # review round 13 (jh-r13-app-sensors): every household tool output, not only these
         return await _jh_private_any(hass, tool_name, out)
@@ -6189,6 +6496,8 @@ async def _jh_notify_denied(hass, user_input) -> Optional[str]:
         return json.dumps({"error": "Sending notifications is switched off in JARVIS Settings. Nothing was sent. "
                                     "Tell the user so plainly."})
     uid = _JH_CALLER.get() or getattr(getattr(user_input, "context", None), "user_id", None)
+    if _JH_NO_LOGIN_ORIGIN.get():
+        uid = None
     user = None
     if uid:
         try:
@@ -6206,17 +6515,105 @@ async def _jh_notify_denied(hass, user_input) -> Optional[str]:
 _JH_ASKED = _contextvars.ContextVar("jarvis_asked", default=False)
 # jh-login-656: these tools are never done for a conversation request with no login (a speaker, a satellite)
 _JH_LOGIN_TOOLS = frozenset({"look_at_camera", "search_documents"})
+# jh-origin-login-763: this run is a follow-up or goal that nobody logged in asked for (or whose record does not say so)
+_JH_NO_LOGIN_ORIGIN = _contextvars.ContextVar("jarvis_no_login_origin", default=False)
+
+
+def _jh_origin_login():
+    """Kept with a new follow-up or goal: does this request come from a logged-in person? -1: from a voice without a login."""
+    if VOICE.get():   # jh-noroomtools-918
+        return -1
+    return _JH_CALLER.get() not in (None, "", "?") and not _JH_NO_LOGIN_ORIGIN.get()
+
+
+async def _jh_calloff_denied(hass, user_input) -> Optional[str]:
+    """jh-130-820a: calling off an intrusion alert without a login needs a resident who is known to be home (their person entity;
+    motion or a device proves nothing here, an intruder moves too). A logged-in request always works."""
+    uid = _JH_CALLER.get() or getattr(getattr(user_input, "context", None), "user_id", None)
+    if uid and uid != "?" and not _JH_NO_LOGIN_ORIGIN.get():
+        return None
+    try:
+        from .residents import resident_states
+        if any(str(s.state).lower() == "home" for s in resident_states(hass, "person")):
+            return None
+    except Exception:  # noqa: BLE001
+        pass   # cannot tell: refused
+    _LOGGER.warning("JARVIS: a voice with no login tried to call off or hold an intrusion alert while nobody is known to be home")
+    # jh-calloffwhy-922: the reason (nobody home) stays in the log
+    return json.dumps({"error": "Not allowed: this cannot be done by voice now. Nothing was changed. It can be done in the Chat or on the "
+                                "JARVIS page, logged in. Tell the user so plainly; you do not know the reason, so give none."})
+
+
+async def _jh_cams_hidden(hass, user_input=None) -> bool:
+    """jh-camtools-923: this request comes from a login that may not see the cameras (optional_pages.sees_cameras). A login that
+    cannot be read may not. Without a login: a voice may not either (jh-camvoice-925), an automation or JARVIS's own work may."""
+    uid = _JH_CALLER.get() or getattr(getattr(user_input, "context", None), "user_id", None)
+    if not uid:
+        if not VOICE.get():
+            return False
+        from .optional_pages import cameras_shared
+        return not cameras_shared(hass)
+    try:
+        user = await hass.auth.async_get_user(uid)
+        from .optional_pages import sees_cameras
+        return user is None or not sees_cameras(hass, user)
+    except Exception:  # noqa: BLE001
+        return True
+
+
+# tools that read what was recorded or learned: the rows and lines about a camera go
+_JH_CAM_ROW_TOOLS = frozenset({"activity_history", "root_cause", "review_suggestions", "cognitive_status"})
+_JH_CAM_NOTE = "What the cameras saw is only for administrators. Tell the user so plainly if they asked about a camera."
+
+
+async def _jh_cam_denied(hass, tool_name: str, tool_args, user_input) -> Optional[str]:
+    """jh-camtools-923: a question only a camera can answer, from a login that may not see them."""
+    from .optional_pages import is_camera
+    asks = tool_name == "where_last_seen" or tool_name == "root_cause" and is_camera((tool_args or {}).get("entity_id"))
+    if not asks or not await _jh_cams_hidden(hass, user_input):
+        return None
+    _LOGGER.info("JARVIS: blocked %s: the cameras are not shared with this login", tool_name)
+    return json.dumps({"error": "Not allowed: what the cameras saw is only for administrators. Nothing was read. Tell the user so plainly."})
+
+
+async def _jh_without_cams(hass, tool_name: str, out, user_input=None):
+    """jh-camtools-923: the answer of a tool without what a camera saw, for a login that may not see the cameras."""
+    if (tool_name not in _JH_CAM_ROW_TOOLS and tool_name not in ("who_do_you_see", "get_home_summary")
+            or not await _jh_cams_hidden(hass, user_input)):
+        return out
+    if tool_name == "get_home_summary":   # jh-camvoice-925: what is open stays, that a camera saw it goes
+        return str(out).replace(" (seen on camera)", "")
+    from .optional_pages import without_cameras
+    try:
+        data = json.loads(out)
+    except Exception:  # noqa: BLE001 - a text (root_cause): by line
+        return "\n".join(x for x in str(out).split("\n") if not x or without_cameras(x))
+    if tool_name == "who_do_you_see":   # the faces stay under their own rule, which camera saw them goes
+        if isinstance(data, dict):
+            data["detail"] = [{k: v for k, v in d.items() if k not in ("camera", "camera_entity", "entity")}
+                              for d in data.get("detail") or [] if isinstance(d, dict)]
+        return json.dumps(data)
+    clean = without_cameras(data)
+    if clean == data:
+        return out
+    if isinstance(clean, dict):
+        clean["note"] = " ".join(x for x in (clean.get("note"), _JH_CAM_NOTE) if x)
+    return json.dumps(clean or {"message": "No pending suggestions for this login."})
 
 
 async def _jh_denied(hass, tool_name: str, user_input) -> Optional[str]:
     """Refuse an admin tool for a logged-in non-admin. Fails closed when the user cannot be read."""
+    if tool_name in ("dismiss_intrusion", "acknowledge_alert"):   # jh-130-860
+        return await _jh_calloff_denied(hass, user_input)
     if tool_name == "send_notification":   # Clean Jarvis: admins only, also never for voice with no login
         return await _jh_notify_denied(hass, user_input)
     if tool_name not in _TOOL_MAP or tool_name in _JH_HOUSEHOLD_TOOLS:
         return None
     uid = _JH_CALLER.get() or getattr(getattr(user_input, "context", None), "user_id", None)
+    if tool_name in _JH_LOGIN_TOOLS and _JH_NO_LOGIN_ORIGIN.get():
+        uid = None
     if not uid:
-        if tool_name in _JH_LOGIN_TOOLS and (user_input is not None or _JH_ASKED.get()):   # jh-login-656
+        if tool_name in _JH_LOGIN_TOOLS and (user_input is not None or _JH_ASKED.get() or _JH_NO_LOGIN_ORIGIN.get()):   # jh-login-656
             _LOGGER.warning("JARVIS: blocked %s for a request with no login", tool_name)
             return json.dumps({"error": "Not allowed: this is only for administrators. Ask in the Chat or on the JARVIS page, where "
                                         "you are logged in. Nothing was read. Tell the user so plainly."})
@@ -7313,6 +7710,17 @@ async def _run_agent_json(
     return _jh_trim_offer(text, _jh_st["waiting"]) if text else _empty_reply_fallback(config)
 
 
+def _jh_args_text(raw) -> str:
+    """jh-small-764: a tool call's arguments as valid JSON; a strict server refuses the next round when they are not."""
+    try:
+        if isinstance(json.loads(raw), dict):
+            return raw
+    except (TypeError, ValueError):
+        pass
+    from .llm_provider import _safe_parse_tool_args
+    return json.dumps(_safe_parse_tool_args(raw) or {})
+
+
 async def run_agent(
     hass: HomeAssistant,
     *,
@@ -7332,6 +7740,7 @@ async def run_agent(
     extra_directive: Optional[str] = None,
     turn_context: Optional[str] = None,
     jh_owner: str = "",
+    origin_login: Optional[bool] = None,
 ) -> str:
     """
     Run the JARVIS agentic LLM loop (v5.7.07).
@@ -7350,6 +7759,10 @@ async def run_agent(
         except Exception:  # noqa: BLE001
             pass
         _JH_ASKED.set(user_input is not None)   # jh-login-656
+        if user_input is None:   # jh-noroomtools-918: a follow-up or goal a voice without a login asked for; a conversation is marked where it enters
+            VOICE.set(origin_login == -1)
+        # None: no follow-up or goal. Theirs says whether a logged-in person asked for it.
+        _JH_NO_LOGIN_ORIGIN.set(origin_login is not None and origin_login is not True)
         _MAIL_TAINT.set({"read": False, "outside": False} if _jh_opt(hass, "jh_mail_block") else None)
     from .llm_provider import create_provider
 
@@ -7375,7 +7788,10 @@ async def run_agent(
         _jh_cal10 = set()
     try:
         from . import situation
-        situation_now = await hass.async_add_executor_job(situation.snapshot, hass, _jh_hid5, _jh_cal10)
+        from .jarvis_identity import VOICE as _jh_voice   # jh-norooms-907: a voice without a login
+        _jh_anon = _jh_voice.get()
+        _jh_cams = not await _jh_cams_hidden(hass, user_input)   # jh-campast-923b
+        situation_now = await hass.async_add_executor_job(situation.snapshot, hass, _jh_hid5, _jh_cal10, _jh_anon, _jh_cams)
     except Exception:
         situation_now = ""
     situation_block = f"## Situation now\n{situation_now}\n\n" if situation_now else ""
@@ -7385,8 +7801,10 @@ async def run_agent(
     awareness_now = ""
     try:
         from . import awareness
-        awareness_now = await hass.async_add_executor_job(awareness.reflect, hass)
+        awareness_now = await hass.async_add_executor_job(awareness.reflect, hass) if _jh_cams else ""   # jh-campast-923b: all of it is from cameras
         awareness_now = _jh_drop_named(awareness_now, _jh_hid5)   # review round 5: no habits of a hidden person
+        if _jh_anon:   # jh-norooms-907: nor when somebody is usually where
+            awareness_now = "\n".join(x for x in awareness_now.split("\n") if " regularly has someone" not in x)
     except Exception:
         awareness_now = ""
     awareness_block = (
@@ -8011,7 +8429,7 @@ async def run_agent(
                         "type": "function",
                         "function": {
                             "name": tc.function.name,
-                            "arguments": tc.function.arguments,
+                            "arguments": _jh_args_text(tc.function.arguments),
                         },
                     }
                     for tc in raw_msg.tool_calls

@@ -119,8 +119,8 @@ def _cache_dict() -> dict:
     return _cache
 
 
-def save() -> None:
-    """Persist current cache to disk."""
+def save() -> bool:
+    """Persist current cache to disk. jh-savefail-838: False when it could not be written."""
     _ensure_dir()
     with _lock:
         try:
@@ -129,8 +129,10 @@ def save() -> None:
             with open(tmp, "w") as f:
                 json.dump(_cache, f, indent=2, default=str)
             tmp.replace(CONFIG_PATH)
+            return True
         except Exception as exc:
             _LOGGER.warning("JARVIS config save error: %s", exc)
+            return False
 
 
 def get(key: str, default: Any = None) -> Any:
@@ -268,18 +270,19 @@ def set(key: str, value: Any) -> None:
     _LOGGER.debug("JARVIS config set: %s = %s", key, str(value)[:100])
 
 
-def set_many(updates: dict) -> None:
-    """Set multiple config values and persist."""
+def set_many(updates: dict) -> bool:
+    """Set multiple config values and persist. False: they count now, but could not be written to disk."""
     global _loaded
     if not _loaded:
         load()
     updates = _drop_credentials(updates)
     if not updates:
-        return
+        return True
     with _lock:
         _cache_dict().update(updates)
-    save()
+    saved = save()
     _LOGGER.debug("JARVIS config set_many: %d keys", len(updates))
+    return saved
 
 
 def delete(key: str) -> None:

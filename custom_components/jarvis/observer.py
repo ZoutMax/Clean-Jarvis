@@ -27,12 +27,13 @@ import logging
 import re
 import time
 from collections import deque
+from types import SimpleNamespace
 from typing import Optional
 
 from homeassistant.core import HomeAssistant, Event, callback
 from homeassistant.util import dt as dt_util
 
-from . import audio_routing, classifier, output_gate, reasoning_loop, sleep_detection
+from . import audio_routing, classifier, output_gate, reasoning_loop, safety_alarms, sleep_detection   # jh-safetyalarm-909
 from .const import (
     CONF_HONORIFIC, CONF_NOTIFY_SERVICE,
     DEFAULT_OBSERVER_QUIET_END, DEFAULT_OBSERVER_QUIET_START,
@@ -122,23 +123,32 @@ MIN_PREVIOUS_STATE_HOLD_S = 10.0
 GLOBAL_CLASSIFIER_RATE_LIMIT_PER_HOUR = 30
 
 
+_JH_SAFETY_CLASSES = {"smoke", "gas", "carbon_monoxide", "moisture", "safety"}   # jh-130-801
+
+
+def _jh_safety(event) -> bool:
+    new = event.data.get("new_state")
+    return bool(new is not None and str(event.data.get("entity_id", "")).startswith("binary_sensor.")
+                and new.attributes.get("device_class") in _JH_SAFETY_CLASSES)
+
+
+def _jh_alarm(event) -> bool:
+    return _jh_safety(event) and event.data["new_state"].state == "on"
+
+
 def _entity_id_looks_noisy(entity_id: str) -> bool:
     """Cheap substring check against known-noisy entity patterns."""
     eid_lower = entity_id.lower()
     # Special case: _w suffix only (not e.g. "basement_window")
     if eid_lower.endswith("_w"):
         return True
+    # jh-130-801: whole parts of the object id ("_wh" is not in "white"); trailing numbers do not count
+    parts = re.sub(r"\d+(?=_|$)", "", eid_lower.split(".", 1)[-1])
     for needle in ENTITY_ID_NOISE_SUBSTRINGS:
         if needle == "_w":
             continue
-        if needle.startswith("_") and needle.endswith("_"):
-            if needle in eid_lower:
-                return True
-        elif needle.startswith("_"):
-            if needle in eid_lower:
-                # But skip suffix check we did above to avoid double-match
-                if not (needle == "_w" and eid_lower.endswith("_w")):
-                    return True
+        if needle.strip("_") and f"_{needle.strip('_')}_" in (parts if needle.endswith("_") else parts + "_"):
+            return True
     return False
 
 
@@ -178,6 +188,7 @@ class _ObserverState:
         self.running = False
         self.unsub = None
         self.last_seen: dict[str, float] = {}
+        self.alarms: Optional[safety_alarms.SafetyAlarms] = None
         self.recent_events: deque = deque(maxlen=50)
         self.classifier_provider = None
         self.reasoning_provider = None
@@ -193,6 +204,9 @@ class _ObserverState:
         self.running = False
         self.unsub = None
         self.last_seen.clear()
+        if self.alarms is not None:
+            self.alarms.cancel()
+            self.alarms = None
         self.recent_events.clear()
         self.classifier_timestamps.clear()
         self.rate_limit_warn_logged = False
@@ -220,7 +234,7 @@ def _should_pre_filter(event: Event) -> bool:
         pass
 
     # Cheap entity-id substring blocklist — catches measurement noise
-    if _entity_id_looks_noisy(entity_id):
+    if not _jh_safety(event) and _entity_id_looks_noisy(entity_id):
         return True
 
     domain = entity_id.split(".", 1)[0]
@@ -249,14 +263,14 @@ def _should_pre_filter(event: Event) -> bool:
         return True
     if new_state.state in ("unknown", "unavailable", "none"):
         return True
-    if old_state.state in ("unknown", "unavailable", "none"):
-        return True  # startup transitions, not real events
+    if old_state.state in ("unknown", "unavailable", "none") and not _jh_alarm(event):
+        return True  # startup transitions, not real events; a safety sensor that comes back in alarm is one
 
     # Drop flapping sensors — if previous state held < MIN_PREVIOUS_STATE_HOLD_S,
     # this is noise (e.g. a presence sensor oscillating)
     try:
         prev_held_s = (new_state.last_changed - old_state.last_changed).total_seconds()
-        if prev_held_s < MIN_PREVIOUS_STATE_HOLD_S:
+        if prev_held_s < MIN_PREVIOUS_STATE_HOLD_S and not _jh_alarm(event):
             return True
     except Exception:
         pass
@@ -319,6 +333,71 @@ def _debounced(entity_id: str, min_interval_s: float = 30.0) -> bool:
     return False
 
 
+def _safety_alarms(loaded=None) -> safety_alarms.SafetyAlarms:
+    if _STATE.alarms is None:
+        _STATE.alarms = safety_alarms.SafetyAlarms(_STATE.hass, _tell_alarm, _alarm_wanted, loaded, output_gate.jh_muted_since)
+    return _STATE.alarms
+
+
+def _alarm_wanted(entity_id: str) -> bool:
+    """False for a sensor the household excluded, set to presence only or had JARVIS ignore."""
+    try:
+        from . import cognitive_core
+        from .entity_filter import is_excluded, is_presence_only
+        return not (is_excluded(_STATE.hass, entity_id) or is_presence_only(_STATE.hass, entity_id) or cognitive_core.is_ignored(entity_id))
+    except Exception:  # noqa: BLE001 - not readable: it is told
+        return True
+
+
+def _tell_alarm(entity_id: str, state, channels, told):
+    event = SimpleNamespace(data={"entity_id": entity_id, "old_state": SimpleNamespace(state="off", attributes=state.attributes), "new_state": state},
+                            context=None, channels=channels, told=told)
+    _record_for_context(event)
+    return _process_event(event)
+
+
+async def _deliver_alarm(event, *, speak, push) -> bool:
+    """Speakers and phones at the same time; neither waits for the other. True when it was spoken."""
+    channels, told = getattr(event, "channels", safety_alarms.CHANNELS), getattr(event, "told", lambda: None)
+
+    async def one(channel, job):
+        try:
+            took = await asyncio.wait_for(job(), 60) is not False
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.warning("JARVIS: a safety alarm did not get through (%s): %s", channel, exc)
+            took = False
+        if took:
+            told()
+        return took
+    jobs = [(c, job) for c, job in ((safety_alarms.SPEECH, speak), (safety_alarms.PUSH, push)) if job is not None and c in channels]
+    if speak is None and push is None:
+        told()   # the household's settings keep it quiet
+    took = dict(zip([c for c, _job in jobs], await asyncio.gather(*(one(*j) for j in jobs))))
+    return took.get(safety_alarms.SPEECH, False)
+
+
+def _channel_loaded(channel: str, looks: int) -> bool:
+    """After a start: are the speakers, or the phones, loaded? One that stays away is not waited for longer than a minute after Home
+    Assistant has started, and never longer than three."""
+    if looks >= 36:
+        return True
+    try:
+        hass = _STATE.hass
+        started = getattr(getattr(hass, "state", None), "name", "running") == "running"
+        if started and looks >= 12:
+            return True
+        if channel == safety_alarms.SPEECH:
+            names = list(_get_announcement_speakers() or []) or [n for n in [_STATE.config.get("broadcast_group")] if n]
+            if not names:
+                return started
+            return any(s is not None and s.state not in ("unavailable", "unknown") for s in map(hass.states.get, names))
+        phones = len(hass.config_entries.async_entries("mobile_app"))
+        there = sum(str(s).startswith("mobile_app_") for s in hass.services.async_services().get("notify", {}))
+        return there >= phones if not started or not phones else there > 0
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _record_for_context(event: Event) -> None:
     entity_id = event.data.get("entity_id", "")
     new_state = event.data.get("new_state")
@@ -335,12 +414,14 @@ def _record_for_context(event: Event) -> None:
     })
 
 
-def get_recent_context(seconds: float = 600) -> str:
-    """Human-readable summary of recent events (state changes + camera reviews)."""
+def get_recent_context(seconds: float = 600, cameras: bool = True) -> str:
+    """Human-readable summary of recent events (state changes + camera reviews). cameras=False leaves out every camera (jh-campast-923d)."""
     cutoff = time.time() - seconds
     lines = []
     for ev in list(_STATE.recent_events):
         if ev["ts"] < cutoff:
+            continue
+        if not cameras and (ev.get("kind") == "camera" or str(ev.get("entity_id") or "").startswith("camera.")):
             continue
         age_s = int(time.time() - ev["ts"])
         age = f"{age_s}s ago" if age_s < 60 else f"{age_s // 60}m ago"
@@ -535,6 +616,8 @@ def _on_state_changed(event: Event) -> None:
     """Non-blocking HA event handler."""
     if not _STATE.running:
         return
+    alarm = _safety_alarms().handle(event)   # before the next lines: an alarm that JARVIS set off or ended is one too
+
     try:   # jh-identity-187: JARVIS is virtual: a change its own user made is no presence, activity or event to reason about
         from .jarvis_identity import made_by_jarvis as _jh_mbj
         if _jh_mbj(_STATE.hass, getattr(event, "context", None)):
@@ -576,6 +659,9 @@ def _on_state_changed(event: Event) -> None:
             cog_reason = _decision.reason
         except Exception:
             cog_escalate = False
+
+    if alarm:
+        return   # safety_alarms.py tells it
 
     if _should_pre_filter(event):
         # Static filter would drop this; escalate only on a cognition anomaly.
@@ -627,8 +713,9 @@ def _on_state_changed(event: Event) -> None:
             _STATE.rate_limit_warn_logged = True
         return
     # Clear the warning flag when we're back under the limit
-    _STATE.rate_limit_warn_logged = False
-    _record_classifier_call()
+    if not _jh_safety(event):   # a safety sensor is judged by rules, without the classifier model
+        _STATE.rate_limit_warn_logged = False
+        _record_classifier_call()
 
     _record_for_context(event)
     _STATE.hass.async_create_task(_process_event(event))
@@ -654,6 +741,7 @@ async def _process_event(event: Event) -> None:
         except Exception:
             pass
 
+        alarm = _jh_alarm(event)   # told by rule: neither a model nor a limit stops it, and it is spoken and pushed together
         friendly_name = new_state.attributes.get("friendly_name", entity_id)
         device_class = new_state.attributes.get("device_class")
         now_hhmm = dt_util.now().strftime("%H:%M")
@@ -751,10 +839,11 @@ async def _process_event(event: Event) -> None:
             )
 
         # Tier 2: reason
+        from .text_tidy import live_honorific   # jh-honorific-835
         decision = await reasoning_loop.decide(
             _STATE.hass,
             _STATE.reasoning_provider,
-            honorific=_STATE.config.get(CONF_HONORIFIC, "sir"),
+            honorific=live_honorific(_STATE.hass, _STATE.config),
             event_summary=(
                 f"{friendly_name} ({entity_id})"
                 f"{' in ' + entity_area_id if entity_area_id else ''} "
@@ -780,6 +869,8 @@ async def _process_event(event: Event) -> None:
             decision.get("speak")
             and _STATE.review_provider is not None
             and _STATE.review_count % 10 == 0
+            and "critical" not in (urgency_hint, decision.get("urgency"))   # jh-critical-870: always heard, and at once
+            and not alarm
         ):
             approved = await reasoning_loop.review_decision(
                 _STATE.hass,
@@ -800,7 +891,8 @@ async def _process_event(event: Event) -> None:
             )
             return
 
-        message = decision["message"]
+        from .text_tidy import tidy_address
+        message = tidy_address(decision["message"])   # also for the phone
         final_urgency = decision["urgency"]
 
         # SAFETY CAP: reasoning tier LLMs over-classify as "critical".
@@ -816,10 +908,9 @@ async def _process_event(event: Event) -> None:
             )
             final_urgency = "high"
 
-        # EXTRA SAFETY: during sleep, suppress anything below critical that
-        # would broadcast. HIGH during sleep already routes to notify_only,
-        # so this is redundant but defensive.
-        if sleeping and final_urgency not in ("critical",):
+        # jh-130-823a: during sleep, medium and low are only recorded. HIGH goes on: the routing below
+        # keeps it off the speakers (notify_only) and it arrives as a silent message on the phone.
+        if sleeping and final_urgency not in ("critical", "high"):
             _LOGGER.info(
                 "Observer: user sleeping, suppressing %s urgency message '%s'",
                 final_urgency, message[:80],
@@ -838,6 +929,8 @@ async def _process_event(event: Event) -> None:
         )
         if not allowed:
             _LOGGER.info("Observer suppressed '%s' — %s", message, gate_reason)
+            if alarm:
+                getattr(event, "told", lambda: None)()   # muted by the household
             await output_gate.async_record_announcement(_STATE.hass,
                 entity_id=entity_id, category=category,
                 urgency=final_urgency, message=message, was_spoken=False,
@@ -880,6 +973,25 @@ async def _process_event(event: Event) -> None:
                 "Observer routing result: targets=%s, mode=%s", targets, mode,
             )
 
+            if alarm:
+                speech = targets and mode not in ("notify_only", "suppressed") and (final_urgency == "critical" or _is_announcements_enabled())
+
+                async def _push():   # jh-pushedlast-920e
+                    took = await _send_notification(message, urgency=final_urgency, category=category, entity_id=entity_id,
+                                                    silent=sleeping and final_urgency != "critical")
+                    if took is not False and final_urgency == "critical":
+                        output_gate.jh_note_pushed(entity_id)
+                    return took
+                spoken = await _deliver_alarm(
+                    event, speak=(lambda: _speak(message, targets=targets)) if speech else None, push=None if quiet_push_block else _push)
+                await output_gate.async_record_announcement(_STATE.hass,
+                    entity_id=entity_id, category=category,
+                    urgency=final_urgency, message=message, was_spoken=spoken,
+                    reservation_id=token,
+                )
+                recorded = True
+                return
+
             if mode == "suppressed":
                 _LOGGER.info("Observer route-suppressed '%s'", message)
                 await output_gate.async_record_announcement(_STATE.hass,
@@ -897,7 +1009,8 @@ async def _process_event(event: Event) -> None:
                         final_urgency, message[:80])
                 else:
                     _LOGGER.info("Observer notify-only '%s'", message)
-                    await _send_notification(message, urgency=final_urgency, category=category, entity_id=entity_id)   # jh-route-190c
+                    await _send_notification(message, urgency=final_urgency, category=category, entity_id=entity_id,   # jh-route-190c
+                                             silent=sleeping and final_urgency != "critical")
                 await output_gate.async_record_announcement(_STATE.hass,
                     entity_id=entity_id, category=category,
                     urgency=final_urgency, message=message, was_spoken=False,
@@ -913,7 +1026,7 @@ async def _process_event(event: Event) -> None:
             # v5.5.2: Check announcements_enabled BEFORE speaking but AFTER
             # classification and logging. This way the activity feed populates
             # even when announcements are off.
-            _ann_enabled = _is_announcements_enabled()
+            _ann_enabled = final_urgency == "critical" or _is_announcements_enabled()   # jh-130-822d
             if not _ann_enabled:
                 _LOGGER.debug(
                     "Observer: announcements disabled, logging but not speaking: %s",
@@ -1019,9 +1132,9 @@ def _get_announcement_speakers() -> list[str] | None:
 
 # ─── Speaking + notification ────────────────────────────────────────────────
 
-async def _speak(message: str, *, targets: list[str]) -> None:
-    """Call tts.speak for each target using configured TTS engine."""
-    hass = _STATE.hass
+async def _speak(message: str, *, targets: list[str]) -> bool:
+    """Call tts.speak for each target using configured TTS engine. True when a speaker that is there took it."""
+    hass, took = _STATE.hass, 0
     # Final safety net: never speak through a TV/movie player.
     try:
         from .audio_routing import drop_display_targets
@@ -1029,14 +1142,14 @@ async def _speak(message: str, *, targets: list[str]) -> None:
     except Exception as exc:
         _LOGGER.warning("JARVIS: display-target filter failed (observer TTS may reach a screen): %s", exc)
     if not targets:
-        return
+        return False
     try:   # jh-speak-191: a room whose only way to speak is its voice satellite hears it through assist_satellite.announce
         from . import speaker_routing as _jh_sr191
         targets, _jh_sats191 = _jh_sr191.split_targets(targets)
         if _jh_sats191:
-            await _jh_sr191.announce_satellites(hass, _jh_sats191, message)
+            took += await _jh_sr191.announce_satellites(hass, _jh_sats191, message) or 0
         if not targets:
-            return
+            return took > 0
     except Exception as _jh_exc191:  # noqa: BLE001
         _LOGGER.debug("Observer: satellite announce skipped: %s", _jh_exc191)
     # Tidy address-comma artifacts left by a blank honorific (#400 #8).
@@ -1087,12 +1200,15 @@ async def _speak(message: str, *, targets: list[str]) -> None:
                 # inside options (#404).
                 _data["language"] = _lang
             await hass.services.async_call("tts", "speak", _data, blocking=False)
+            player = hass.states.get(target)
+            took += player is not None and player.state != "unavailable"
         except Exception as exc:
             _LOGGER.warning("tts.speak to %s failed: %s", target, exc)
+    return took > 0
 
 
-async def _send_notification(message: str, *, urgency: str, category=None, entity_id=None) -> None:   # jh-route-190
-    """Send push notification via configured notify service."""
+async def _send_notification(message: str, *, urgency: str, category=None, entity_id=None, silent=False) -> bool:   # jh-route-190
+    """Send push notification via configured notify service. silent: without sound, the household sleeps. False when nothing took it."""
     # v5.6.2: Check runtime_config first (panel Settings dropdown), then config
     notify_service = None
     try:
@@ -1108,17 +1224,20 @@ async def _send_notification(message: str, *, urgency: str, category=None, entit
     if not notify_service:
         notify_service = (_STATE.config or {}).get(CONF_NOTIFY_SERVICE)
     if not notify_service:
-        return
+        return False
     try:   # jh-route-190: critical or security notes are ALERTs (the residents' phones), the rest INFO (the bell)
         from . import notify_routing as _jh_nr190
         if _jh_nr190.routing_on(_STATE.hass):
             _jh_pl190 = {"title": "JARVIS" if urgency != "critical" else "\u26a0 JARVIS URGENT", "message": message}
+            if silent:   # jh-nightkind-905: without the sound; security still reaches the phones, the rest follows the Info settings
+                _jh_pl190["data"] = _jh_nr190.silent_data()
             if _jh_nr190.classify_observer(urgency, category) == _jh_nr190.ALERT:
-                _jh_r190 = await _jh_nr190.alert_all(_STATE.hass, _jh_pl190, tag="observer_" + str(entity_id or "alert"))
+                _jh_r190 = await _jh_nr190.alert_all(_STATE.hass, _jh_pl190, tag="observer_" + str(entity_id or "alert"),
+                                                     spaced=_STATE.alarms is not None and entity_id in _STATE.alarms.sensors)
             else:
                 _jh_r190 = await _jh_nr190.route_info(_STATE.hass, _jh_pl190, tag="observer")
             if _jh_r190 is not None:
-                return
+                return bool(_jh_r190) or not _jh_nr190.push_allowed(_STATE.hass, _jh_nr190.ALERT)   # switched off is no failure
     except Exception as exc:  # noqa: BLE001
         _LOGGER.debug("Observer: notification routing skipped: %s", exc)
     try:
@@ -1133,11 +1252,16 @@ async def _send_notification(message: str, *, urgency: str, category=None, entit
                 payload["data"] = merged
         except Exception:
             pass
+        if silent:
+            from .notify_routing import silent_data
+            payload["data"] = {**(payload.get("data") or {}), **silent_data()}
         await _STATE.hass.services.async_call(
             domain, service, payload, blocking=False,
         )
+        return True
     except Exception as exc:
         _LOGGER.warning("notification failed: %s", exc)
+        return False
 
 
 # ─── Lifecycle ──────────────────────────────────────────────────────────────
@@ -1176,9 +1300,12 @@ async def start(hass: HomeAssistant, config: dict) -> None:
         _LOGGER.error("Observer: failed to create tier providers: %s", exc)
         return
 
+    alarms = _safety_alarms(_channel_loaded)
+    await alarms.load()
     _STATE.running = True
 
     _STATE.unsub = hass.bus.async_listen("state_changed", _state_changed_handler)
+    alarms.begin()
     _LOGGER.info(
         "JARVIS Observer v5.7.00 started (classifier=%s, reasoning=%s, bedrooms=%s)",
         config.get("classifier_model", "default"),
@@ -1214,6 +1341,8 @@ async def stop() -> None:
             _STATE.unsub()
         except Exception:
             pass
+    if _STATE.alarms is not None:
+        await _STATE.alarms.stop()
     # v5.7.00: Stop appliance monitor
     try:
         from . import appliance_monitor

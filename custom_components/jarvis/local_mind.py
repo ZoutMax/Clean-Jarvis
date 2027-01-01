@@ -158,8 +158,18 @@ def _note_event(entity_id: str) -> bool:
     return len(recent) >= _FLAP_COUNT
 
 
+def _jh_other_state(announcement: str, to_state: str) -> bool:
+    """jh-130-803b: the announcement says the opposite (closed/locked against open/unlocked)."""
+    now_open = str(to_state or "").lower() in _OPENING_STATES
+    if not now_open and str(to_state or "").lower() not in ("off", "closed", "closing", "locked"):
+        return False
+    words = set("".join(c if c.isalpha() else " " for c in announcement).split())
+    opened, shut = words & {"open", "opened", "opening", "unlocked"}, words & {"closed", "closing", "locked"}
+    return bool(shut and not opened) if now_open else bool(opened and not shut)
+
+
 def _is_duplicate(friendly_name: str, entity_id: str,
-                  recent_announcements: list[str]) -> bool:
+                  recent_announcements: list[str], to_state: str = "") -> bool:
     """Have we already told the user about this device very recently?"""
     needles = set()
     if friendly_name:
@@ -170,7 +180,7 @@ def _is_duplicate(friendly_name: str, entity_id: str,
         return False
     for ann in (recent_announcements or [])[-6:]:
         a = str(ann).lower()
-        if any(n in a for n in needles):
+        if any(n in a for n in needles) and not _jh_other_state(a, to_state):
             return True
     return False
 
@@ -338,7 +348,7 @@ def assess_core(*, honorific: str, entity_id: str, domain: str,
     grade = history.get("grade", "unknown")
     away = not anyone_home
     flapping = _note_event(entity_id or friendly_name or "?")
-    duplicate = _is_duplicate(friendly_name, entity_id, recent_announcements)
+    duplicate = _is_duplicate(friendly_name, entity_id, recent_announcements, to_state)
     security = _security_relevant(domain, device_class, to_state, entity_id)
     speak_n, silent_n = prior
 
@@ -361,7 +371,7 @@ def assess_core(*, honorific: str, entity_id: str, domain: str,
                         escalated=True)
 
     # Self-awareness gates.
-    if duplicate:
+    if duplicate and not (security and away):
         return decision(False, urgency, "already announced this device recently")
     if flapping:
         return decision(False, urgency,
@@ -422,6 +432,11 @@ async def assess(hass, *, honorific: str, entity_id: str = "", domain: str = "",
             history_profile, entity_id, to_state, hour)
     except Exception:
         history = {"grade": "unknown", "days": 0, "at_hour": 0, "total": 0}
+    try:   # jh-130-803b: only what was said in the last minutes counts as "already announced"
+        from . import output_gate
+        recent_announcements = output_gate.jh_fresh_only(recent_announcements)
+    except Exception:  # noqa: BLE001
+        pass
     prior = await hass.async_add_executor_job(
         _case_prior, domain, device_class, category, anyone_home
     )

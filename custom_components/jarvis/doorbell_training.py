@@ -227,14 +227,14 @@ async def scan_backlog(
     """
     Walk recorded Nest doorbell events and analyse each into the training log.
 
-    `analyze_image(image_bytes, label) -> dict` is supplied by the caller (it
+    `analyze_image(image_bytes, label, camera) -> dict` is supplied by the caller (it
     wraps camera.async_analyze_camera with force_images). Returns a report dict;
     never raises. Best-effort: if the Nest integration doesn't expose an event
     media manager in a shape we recognise, `analyzed` will be 0 and `reason`
     explains it.
     """
     report = {"ok": False, "devices": 0, "found": 0, "analyzed": 0,
-              "no_image": 0, "errors": [], "reason": ""}
+              "no_image": 0, "switched_off": 0, "no_camera": 0, "errors": [], "reason": ""}
     devices = _iter_nest_doorbell_devices(hass)
     report["devices"] = len(devices)
     if not devices:
@@ -246,10 +246,15 @@ async def scan_backlog(
         )
         return report
 
+    from .camera import _nest_device_to_camera, camera_enabled
     remaining = max(1, int(limit))
     for dev_id, dev in devices:
         if remaining <= 0:
             break
+        camera = _nest_device_to_camera(hass, dev_id)   # jh-backlog-833
+        if camera and not camera_enabled(camera):
+            report["switched_off"] += 1
+            continue
         try:
             events = await _events_for_device(dev)
         except Exception as exc:
@@ -268,7 +273,9 @@ async def scan_backlog(
                           or [getattr(ev, "event_type", None)] or [])
                 label = ", ".join(str(t).rsplit(".", 1)[-1] for t in etypes if t) \
                         or "doorbell event"
-                res = await analyze_image(img, label)
+                res = await analyze_image(img, label, camera)
+                if res and res.get("no_camera"):
+                    report["no_camera"] += 1
                 if res and res.get("success"):
                     cam = res.get("camera", dev_id)
                     await hass.async_add_executor_job(
@@ -281,6 +288,10 @@ async def scan_backlog(
                 continue
 
     report["ok"] = report["analyzed"] > 0
+    if not report["ok"] and report["switched_off"] and not report["found"]:
+        report["reason"] = "the doorbell camera is switched off in Settings > Cameras"
+    if not report["ok"] and report["no_camera"]:
+        report["reason"] = "the doorbell camera is not known, or it is switched off in Settings > Cameras"
     if not report["ok"] and not report["reason"]:
         if report["found"] and report["no_image"] == report["found"]:
             report["reason"] = (

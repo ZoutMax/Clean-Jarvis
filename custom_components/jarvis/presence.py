@@ -382,7 +382,7 @@ async def jh_hidden_people(hass, user_id) -> dict:
     return out
 
 
-def presence_context_string(hass: HomeAssistant, hidden=None) -> str:
+def presence_context_string(hass: HomeAssistant, hidden=None, rooms: bool = True) -> str:   # jh-norooms-907: rooms=False: no login
     """
     One-line summary suitable for injecting into the LLM system prompt.
     Example: "Sam is home. Alex is away. 3 presence sensors active: kitchen, office."
@@ -393,6 +393,7 @@ def presence_context_string(hass: HomeAssistant, hidden=None) -> str:
 
     bits: list[str] = []
     _jh_hid = {n for names in (hidden or {}).values() for n in names}
+    _jh_all_hidden = hidden is not None and all(str(p.get("name") or "").strip().lower() in _jh_hid for p in data["people"])
     for p in data["people"]:
         state = p["state"]
         if hidden is not None and str(p.get("name") or "").strip().lower() in _jh_hid:   # review round 4: the where-is rule
@@ -407,14 +408,14 @@ def presence_context_string(hass: HomeAssistant, hidden=None) -> str:
             bits.append(f"{p['name']} is at {state.replace('_', ' ')}")
 
     summary = ". ".join(bits) + "."
-    if data["rooms"]:
+    if data["rooms"] and rooms:
         details = data.get("room_details", {})
         parts: list[str] = []
         for room in data["rooms"].keys():
             d = details.get(room) or {}
             extra: list[str] = []
             occ = d.get("occupants")
-            if occ:
+            if occ and not _jh_all_hidden:   # jh-130-825d: someone who may see nobody gets no head count either
                 extra.append(f"{occ} {'person' if occ == 1 else 'people'}")
             lux = d.get("lux")
             if lux is not None:

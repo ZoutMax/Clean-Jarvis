@@ -38,7 +38,7 @@ _KINDS = {
                       ()),
     "sleep_state":   (("is_asleep", "asleep", "in_bed", "sleep", "sleeping"), ()),
     "spo2":          (("spo2", "blood_oxygen", "oxygen_saturation", "sp_o2"),
-                      ("%",)),
+                      ()),   # jh-130-804a: "%" alone is humidity or a battery
     "steps":         (("steps", "step_count", "step count"), ("steps",)),
     "respiratory":   (("respiratory", "breathing_rate", "resp_rate"),
                       ("br",)),
@@ -48,9 +48,22 @@ _KINDS = {
 
 # Kinds that indicate rest/sleep — used to strengthen the sleep signal.
 _SLEEP_KINDS = ("sleep_stage", "sleep_state")
-# Values (lowercased, substring) that mean "asleep" on a sleep entity.
-_ASLEEP_VALUES = ("asleep", "sleeping", "deep", "rem", "light_sleep", "light sleep",
-                  "in_bed", "on")
+# jh-130-804a: whole values that mean "asleep" on a sleep entity ("on" counts for an in-bed/asleep binary sensor only).
+_ASLEEP_VALUES = ("asleep", "sleeping", "deep", "rem", "deep_sleep", "rem_sleep", "light_sleep", "in_bed")
+
+
+def _jh_asleep(value: str) -> bool:
+    norm = value.replace(" ", "_").replace("-", "_")
+    words = norm.split("_")
+    return norm in _ASLEEP_VALUES or (("asleep" in words or "sleeping" in words) and "not" not in words)
+
+
+def _jh_bed_sensor(ent: dict) -> bool:
+    mapping = _cfg("biometric_entities", {})
+    if isinstance(mapping, dict) and ent.get("entity") in [mapping.get(k) for k in _SLEEP_KINDS]:
+        return True
+    text = f"{ent.get('entity', '')} {ent.get('name', '')}".lower().replace(" ", "_")
+    return any(w in text for w in ("in_bed", "asleep", "sleeping"))
 
 
 def _cfg(key: str, default=None):
@@ -129,9 +142,13 @@ def sleep_signal(hass, only=None) -> Optional[bool]:
             val = str(ent.get("value", "")).strip().lower()
             if val in _UNKNOWN:
                 continue
-            if val in ("awake", "off", "not_asleep", "out_of_bed"):   # jh-sleep-awake-701: first, "not_asleep" holds "asleep"
+            if val in ("on", "off"):
+                if not _jh_bed_sensor(ent):
+                    continue   # a "sleep timer" or "sleep mode" switch says nothing about a person
+                return val == "on"
+            if val in ("awake", "not_asleep", "out_of_bed"):   # jh-sleep-awake-701: first, "not_asleep" holds "asleep"
                 return False
-            if any(a in val for a in _ASLEEP_VALUES):
+            if _jh_asleep(val):
                 return True
     return None
 

@@ -363,9 +363,11 @@ async def notify_admins(hass, message, title=None, tag=None, camera=None, url=No
     phones = await alert_phones(hass)
     body = payload(message, title, tag, camera, url, channel, importance)
     sent = []
+    from .notify_routing import without_pictures   # the "Admin alerts" label can be on somebody who is no administrator
+    each = await without_pictures(hass, phones, body)
     for svc in phones:
         try:
-            await hass.services.async_call("notify", svc, dict(body), blocking=True)
+            await hass.services.async_call("notify", svc, dict(each[svc]), blocking=True)
             sent.append(svc)
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("JARVIS notify_admins: notify.%s failed: %s", svc, exc)

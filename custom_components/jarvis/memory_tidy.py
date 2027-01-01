@@ -4,8 +4,8 @@ Once a week (on by default; an administrator switches it off in the Memory tab) 
 
   duplicate   the same fact twice: the same words, ignoring case, accents, punctuation, word order and filler words (the, a, le, la ...)
   near        almost the same fact: nearly the same words in the key and in the value (token overlap, no model needed)
-  nonsense    a fact with an empty key or value, a value without a single letter or digit, a one-letter value, or a bare filler word
-              (ok, test, hmm ...)
+  nonsense    a fact with an empty key or value, a key or value without a single letter or digit (of any script), or a bare filler
+              word as value (ok, test, hmm ...)
   superseded  the same key with another value, a newer one by a source at least as trusted (stated > observed > inferred) corrects the
               older one: the older goes
 
@@ -81,14 +81,24 @@ def set_judge(fn) -> None:
 
 # ---- pure rules --------------------------------------------------------------------------------------------------------------------------
 def norm(text) -> str:
-    """Lower case, no accents, only letters and digits, single spaces."""
-    t = unicodedata.normalize("NFKD", str(text or "")).casefold()
-    t = "".join(c for c in t if not unicodedata.combining(c))
-    return " ".join(re.findall(r"[a-z0-9]+", t))
+    """Lower case, no accents on Latin letters, only letters and digits (of any script) and "+", single spaces. In other scripts the
+    marks above and below the letters are part of the word and stay."""
+    out, base = [], " "
+    for c in unicodedata.normalize("NFKD", str(text or "")).casefold():
+        kind = unicodedata.category(c)[0]
+        if kind == "M":
+            if not base.isascii():
+                out.append(c)
+            continue
+        base = c
+        out.append(c if kind in "LN" or c == "+" else " ")   # "+": a blood group A+ is not A-
+    return " ".join("".join(out).split())
 
 
 def tokens(text) -> frozenset:
-    return frozenset(w for w in norm(text).split() if w not in STOP)
+    """The words without the filler words; a text that is nothing but such a word ("A") keeps it."""
+    words = norm(text).split()
+    return frozenset(w for w in words if w not in STOP) or frozenset(words)
 
 
 def jaccard(a, b) -> float:
@@ -99,13 +109,8 @@ def jaccard(a, b) -> float:
 
 def nonsense(fact) -> bool:
     k, v = norm(fact.get("key")), norm(fact.get("value"))
-    if not k or not v or not tokens(k) or not tokens(v):
-        return True
-    if len(k) == 1 and not k.isdigit():
-        return True
-    if " " not in v and (v in FILLER or (len(v) == 1 and not v.isdigit())):
-        return True
-    return False
+    # one letter is an answer (a blood group, a size, a word of one sign in some scripts): never a reason to drop a fact
+    return not k or not v or v in FILLER
 
 
 def rank(fact) -> tuple:

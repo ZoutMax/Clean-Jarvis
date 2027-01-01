@@ -10,8 +10,9 @@ reason for it); everything else about the heating stays in the screens.
 What JARVIS writes (only in a house with the option "Presence heating" on, only for rooms that have a heater, the helper and, when
 there is one, the status text; the rooms are read live, nothing names a room or a device):
   /config/templates.yaml (or the file your own "template: !include <file>" line names): one template switch per heater room,
-  unique_id jh_heater_switch_<room id>, default entity id switch.<room>_heater_switch. Entries with other unique ids in that file
-  are never touched; the file as it was is kept once as <file>.jarvis-backup. Switching the switch switches the helper (the
+  unique_id jh_heater_switch_<room id>, default entity id switch.<room>_heater_switch. They stand between two marker comments and
+  only that block is rewritten: your other entries, comments and !include lines stay as they are written. When the block cannot be
+  added that safely, nothing is written. The file as it was is kept once as <file>.jarvis-backup. Switching the switch switches the helper (the
   controller then does what a hand switch means).
   /config/configuration.yaml: when it has no "template:" line at all, ONE line "template: !include templates.yaml" with a comment
   line above it ("Jarvis Home heater switches"); added once only (the same lines are never added twice). UNDO: delete those two
@@ -37,6 +38,10 @@ MARK = "# Jarvis Home heater switches (step 622): one switch per heater room, wi
 INCLUDE_RE = re.compile(r"^template\s*:\s*!include\s+(\S+)\s*$", re.M)
 ANY_TEMPLATE_RE = re.compile(r"^template\s*:", re.M)
 UNKNOWN = "['unknown', 'unavailable', 'none', '']"
+BEGIN = "# >>> Jarvis Home heater switches (made by JARVIS: rewritten when the rooms change)"
+END = "# <<< Jarvis Home heater switches"
+BLOCK_RE = re.compile(r"^[ \t]*# >>> Jarvis Home heater switches[^\n]*\n.*?^[ \t]*# <<< Jarvis Home heater switches[^\n]*(?:\n|\Z)", re.M | re.S)
+OLD_HEADER = "# Made by JARVIS (heater switches, step 622); other entries in this file are left alone."   # the whole-file form before the markers
 
 
 def slug(text) -> str:
@@ -149,6 +154,61 @@ def _backup_once(p: str) -> None:
         shutil.copyfile(p, b)
 
 
+def _parse(text: str, p: str):
+    """The text read as Home Assistant reads the file (a copy next to it, so relative !include lines resolve)."""
+    tmp = p + ".jarvis-check.yaml"
+    _write(tmp, text)
+    try:
+        return _read_yaml(tmp) or []
+    finally:
+        os.remove(tmp)
+
+
+def _ours(data) -> list:
+    return [i for block in data or [] if isinstance(block, dict) and isinstance(block.get("switch"), list)
+            for i in block["switch"] if _is_ours(i)]
+
+
+def _own_layout(text: str) -> bool:
+    """True when the text holds something a YAML rewrite would lose: a comment or a tag."""
+    return any(line.strip() != OLD_HEADER and re.search(r"(^|\s)(#|![A-Za-z])", line) for line in text.splitlines())
+
+
+def with_block(p: str, data, new: list) -> str:
+    """The new text of the template file `p` (read as `data`): the marked block holds `new`, everything else stays byte for byte.
+    ValueError when that cannot be done safely."""
+    others = merge(data, [])[0]
+    text = _read_text(p)
+    nl = "\r\n" if "\r\n" in text else "\n"
+    rest = BLOCK_RE.sub("", text)
+    rest_data = _parse(rest, p)
+    if _ours(rest_data):   # written without markers by an earlier version: rewritten only when nothing of yours can be lost
+        if _own_layout(rest):
+            raise ValueError("it has comments or !include lines next to heater switches written without markers; remove those "
+                             "switches from it and they are added again")
+        rest, rest_data = (_dump_yaml(others) if others else ""), others
+    if not rest_data:
+        rest = "".join(line for line in rest.splitlines(True) if line.strip() not in ("[]", "{}", OLD_HEADER))
+    if rest and not rest.endswith("\n"):
+        rest += nl
+    out = rest
+    if new:
+        indent = ""
+        if rest_data:
+            m = re.search(r"^( *)-(?:\s|$)", rest, re.M)
+            if not m:
+                raise ValueError("its list is not written one entry per line")
+            indent = m.group(1)
+        block = [BEGIN] + _dump_yaml([{"switch": new}]).rstrip("\n").split("\n") + [END]
+        out += "".join(indent + line + nl for line in block)
+    elif not rest_data:
+        out += "[]" + nl
+    check = _parse(out, p)
+    if merge(check, [])[0] != others or _ours(check) != new:
+        raise ValueError("the heater switches cannot be added without changing other entries")
+    return out
+
+
 def target_file(config_text: str):
     """(file name, include line to add): the file the configuration's own "template: !include" names; with no "template:" line at all
     the default file and True; None when the configuration has template entries JARVIS cannot extend."""
@@ -194,15 +254,14 @@ def ensure_files(config_dir: str, home: dict) -> dict:
     if not new and not os.path.exists(p):
         return res
     try:
-        data, changed = merge(_read_yaml(p), new)
+        data = _read_yaml(p) or []   # None or {}: an empty file or comments only
+        out = with_block(p, data, new) if merge(data, new)[1] else None
     except Exception as exc:  # noqa: BLE001 - a hand-made layout is never rewritten
-        res["skipped"] = "%s not read: %s" % (name, exc)
+        res["skipped"] = "%s left as it is: %s" % (name, exc)
         return res
-    if changed:
-        new_file = not os.path.exists(p)
+    if out is not None:
         _backup_once(p)
-        _write(p, ("# Made by JARVIS (heater switches, step 622); other entries in this file are left alone.\n" if new_file else "")
-               + _dump_yaml(data))
+        _write(p, out)
         res["changed"] = True
     if add_line and new and os.path.exists(cfg_p):
         _backup_once(cfg_p)
@@ -220,10 +279,11 @@ def undo(config_dir: str) -> dict:
     name = tgt[0] if tgt and not tgt[1] else DEFAULT_FILE
     p = os.path.join(config_dir, name)
     if os.path.exists(p):
-        data, changed = merge(_read_yaml(p), [])
-        if changed:
-            if data:
-                _write(p, _dump_yaml(data))
+        data = _read_yaml(p) or []
+        if merge(data, [])[1]:
+            out = with_block(p, data, [])
+            if [line for line in out.splitlines() if line.strip() not in ("", "[]")]:
+                _write(p, out)
             else:
                 os.remove(p)
             res["changed"] = True

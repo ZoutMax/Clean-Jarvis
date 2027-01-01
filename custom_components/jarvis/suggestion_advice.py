@@ -58,6 +58,8 @@ SETTING = {   # what the setting of a proposal does, and what more / less of it 
                       "a forgotten hand change lasts longer", "hand changes are overruled sooner"),
     "min_on_minutes": ("shortest time in minutes a heater stays on once it started", "the room overshoots its target more",
                        "the heater switches on and off more often"),
+    "empty_off_minutes": ("minutes a room must be empty before its heater stops", "more heating of an empty room",
+                          "the heater stops during a short absence"),
     "empty_minutes": ("minutes a room must be empty before its heater stops", "more heating of an empty room",
                       "the room cools during a short absence"),
     "door_open_seconds": ("seconds a door or window must be open before the heater stops", "more heat is lost through the opening",

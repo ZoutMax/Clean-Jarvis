@@ -39,10 +39,7 @@ Why code and not an automation: the room lives in the Tuya cloud (not in any Hom
 needs the registries; Home Assistant has no built-in action for either. Everything it changes is a normal registry area, the
 switch, the label and the lists are visible in JARVIS settings, and nothing names one home, room or device.
 
-RETIREMENT of the PC script (do this once 617 is installed and the switch is on): remove `follow_smartlife_rooms` (and its call
-in main()) and the twin-rooms step `follow_twin_areas` from C:\\Jarvis-Home\\tuya\\tuya_follow.py, plus the helpers only they use
-(smartlife_rooms, tuya_login_entry, smartlife_room_plan, twin_area_plan, join_risk, skip_label_ids, the vendor tuya_sharing_min
-client and tests\\test_smartlife_rooms.py); keep the rest of tuya_follow.py (local-or-cloud following).
+A script of your own that moves devices to the same rooms is no longer needed once this is on.
 """
 from __future__ import annotations
 

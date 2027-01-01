@@ -32,6 +32,7 @@ DEFAULT_ROOMS = "occupied"
 OPT_NIGHT_LABEL = "jh_night_mode_label"
 DEFAULT_NIGHT_LABEL = "Night mode"
 OPT_LISTEN = "jh_listen_occupied"
+MUTED_STORE = "jarvis.listen_muted"
 UNUSABLE = ("unavailable", "unknown")
 PERSONAL_CONTEXTS = frozenset(("personal", "message", "private"))
 HANG_S = 180   # step 509: presence sensors drop for 1-8 minutes while someone sits still; 120 s muted the room too early
@@ -334,31 +335,73 @@ def desired_mutes(hass, now=None) -> dict:
     return out
 
 
-async def apply_listen(hass, now=None) -> list:
-    """Switch the Mute switches that differ from desired_mutes. Returns the switches changed."""
-    if not listen_occupied(hass):
-        return []
+async def _muted(hass) -> set:
+    """The Mute switches this rule switched on. Kept on disk, so they can still be put back after a restart."""
+    st = _state(hass)
+    if "muted" not in st:
+        store, saved = None, None
+        try:
+            from homeassistant.helpers.storage import Store
+            store = Store(hass, 1, MUTED_STORE)
+            saved = await store.async_load()
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("JARVIS: muted satellites not read: %s", type(exc).__name__)
+        if "muted" not in st:   # another call may have read it meanwhile
+            st["muted"], st["store"] = set(saved or ()), store
+    return st["muted"]
+
+
+async def _keep_muted(hass, before: set) -> None:
+    st = _state(hass)
+    if st["muted"] != before and st.get("store") is not None:
+        try:
+            await st["store"].async_save(sorted(st["muted"]))
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("JARVIS: muted satellites not saved: %s", type(exc).__name__)
+
+
+async def apply_listen(hass, now=None, release=False) -> list:
+    """Switch the Mute switches that differ from desired_mutes. Returns the switches changed. With the option off (or release: JARVIS
+    is unloaded) the switches this rule switched on go off again, and no others."""
+    releasing = release or not listen_occupied(hass)
     # step 430: nothing in the first START_GRACE_S after the rule started (sensors and persons are still loading after a Home
     # Assistant start; before, every occupied room was muted until its sensor reported again)
     st = _state(hass)
-    if (time.time() if now is None else now) - st.get("started", 0) < START_GRACE_S:
+    if not releasing and (time.time() if now is None else now) - st.get("started", 0) < START_GRACE_S:
         return []
-    changed = []
-    for sw, want in desired_mutes(hass, now).items():
+    muted = await _muted(hass)
+    before, changed = set(muted), []
+    if releasing:
+        wanted = {}
+        for sw in sorted(muted):
+            cur = hass.states.get(sw)
+            if cur is not None and str(cur.state).lower() in UNUSABLE:
+                continue   # tried again at the next tick
+            if cur is None or getattr(getattr(cur, "context", None), "user_id", None):
+                muted.discard(sw)   # gone, or a person has set it since: theirs
+            else:
+                wanted[sw] = "off"
+    else:
+        wanted = desired_mutes(hass, now)
+    for sw, want in wanted.items():
         cur = hass.states.get(sw)
         if cur is None or str(cur.state).lower() == want:
+            if releasing:
+                muted.discard(sw)
             continue
         try:
             await hass.services.async_call("switch", "turn_" + want, {"entity_id": sw}, blocking=False)
             changed.append(sw)
+            (muted.add if want == "on" else muted.discard)(sw)
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("JARVIS: %s not switched: %s", sw, exc)
+    await _keep_muted(hass, before)
     return changed
 
 
 def start_listen(hass) -> None:
-    """Every 15 seconds: the Mute switches follow presence while the option is on (nothing happens while it is off)."""
-    stop_listen(hass)
+    """Every 15 seconds: the Mute switches follow presence while the option is on; switched off, the muted ones are put back."""
+    _cancel(hass)
     _state(hass)["started"] = time.time()   # step 430
     try:
         from datetime import timedelta
@@ -376,6 +419,15 @@ def start_listen(hass) -> None:
 
 
 def stop_listen(hass) -> None:
+    """JARVIS unloads: the timer stops and the satellites it muted listen again."""
+    _cancel(hass)
+    try:
+        hass.async_create_task(apply_listen(hass, release=True))
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("JARVIS: muted satellites not put back: %s", type(exc).__name__)
+
+
+def _cancel(hass) -> None:
     st = _state(hass)
     for unsub in st["unsubs"]:
         try:

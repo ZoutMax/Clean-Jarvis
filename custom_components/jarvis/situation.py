@@ -37,10 +37,11 @@ def _time(hass) -> str:
         return ""
 
 
-def _presence(hass, hidden=None) -> str:
+def _presence(hass, hidden=None, anonymous=False) -> str:
     try:
         from . import presence
-        s = ((presence.presence_context_string(hass, hidden=hidden) if hidden is not None   # jh-r5-hidden: the where-is rule
+        s = ((presence.presence_context_string(hass, hidden=hidden, rooms=False) if anonymous   # jh-norooms-907
+              else presence.presence_context_string(hass, hidden=hidden) if hidden is not None   # jh-r5-hidden: the where-is rule
               else presence.presence_context_string(hass)) or "").strip()
         if not s or "No person entities" in s:
             return ""
@@ -99,10 +100,10 @@ def _energy(hass) -> str:
         return ""
 
 
-def _activity(hass, hidden=None) -> str:   # jh-r6-activity (review round 6): no camera line about a hidden person
+def _activity(hass, hidden=None, cameras=True) -> str:   # jh-r6-activity (review round 6): no camera line about a hidden person
     try:
         from . import observer
-        s = (observer.get_recent_context(600) or "").strip()
+        s = ((observer.get_recent_context(600) if cameras else observer.get_recent_context(600, cameras=False)) or "").strip()   # jh-campast-923c
         if not s or s.startswith("quiet"):
             return ""
         lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
@@ -118,13 +119,16 @@ def _activity(hass, hidden=None) -> str:   # jh-r6-activity (review round 6): no
         return ""
 
 
-def snapshot(hass, hidden=None, calendars=None) -> str:
+def snapshot(hass, hidden=None, calendars=None, anonymous=False, cameras=True) -> str:
     """One concise situational block composited from the live signals. Empty
-    string when nothing meaningful is available. Never raises."""
+    string when nothing meaningful is available. Never raises. anonymous: a voice with no login, which is not told where somebody
+    is or moved a moment ago. cameras=False: a login that may not see the cameras, which gets no camera line."""
     parts = []
     for fn in (_time, _presence, _weather, _calendar, _energy, _activity):
+        if anonymous and fn is _activity:
+            continue
         try:
-            line = (fn(hass, hidden) if fn in (_presence, _activity) else fn(hass, calendars) if fn is _calendar
+            line = (fn(hass, hidden, True) if anonymous and fn is _presence else fn(hass, hidden) if fn is _presence else fn(hass, hidden, cameras) if fn is _activity else fn(hass, calendars) if fn is _calendar
                     else fn(hass))   # review round 5, 6: people this asker may not see; round 10: its calendars
         except Exception:
             line = ""

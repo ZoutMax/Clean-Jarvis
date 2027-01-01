@@ -49,8 +49,6 @@ TRACKED_OBJECT_TOPIC = "frigate/tracked_object_update"
 # Cache of recent recognitions keyed by camera entity
 # {camera_entity: {"name": "Sam", "confidence": 98.7, "ts": datetime, "unknown_count": int}}
 _RECOGNITION_CACHE: dict[str, dict] = {}
-# Cache of recent Frigate events keyed by camera entity for snapshot retrieval
-_RECENT_EVENTS: dict[str, dict] = {}
 CACHE_MAX_AGE = timedelta(hours=2)
 CONFIDENCE_THRESHOLD = 60  # anything below this is considered uncertain
 # A fresh, confident, NAMED resident sighting is protected from being clobbered by
@@ -653,19 +651,24 @@ def _should_capture_face(name: str) -> bool:
 
 
 async def capture_face_snapshot(hass, camera: str, name: str,
-                                confidence: float = 0.0) -> Optional[dict]:
+                                confidence: float = 0.0, event_id: str = "") -> Optional[dict]:
     """Pin the frame from ``camera`` as the recognition-time snapshot for
     ``name``. One stable file per normalized name (latest wins). Best-effort:
     returns the record or None, never raises. Gated/throttled by the caller via
     :func:`_should_capture_face`; re-checked here so direct callers are safe.
 
     ``confidence`` (the recognition score) drives opt-in Phase-3 training: the
-    same frame may be auto-enrolled as the resident's LLM reference photo."""
+    same frame may be auto-enrolled as the resident's LLM reference photo.
+    ``event_id`` is the detection event the face was recognised in, so the photo is
+    of that event and not of a later one on the same camera (jh-faceevent-798)."""
     try:
         if not camera or not _should_capture_face(name):
             return None
         from .paths import config_path_str
-        camera_entity = camera if str(camera).startswith("camera.") else f"camera.{camera}"
+        camera_entity = str(camera).lower() if str(camera).startswith("camera.") else _camera_entity_from_name(camera)
+        from .camera_enable import camera_enabled   # jh-camoff-795: no photo from a camera switched off in Settings
+        if not camera_enabled(camera_entity):
+            return None
         # Prefer Frigate's event-cropped frame — it's the frame Frigate detected
         # the person in, so it contains their face by construction. A plain live
         # grab here runs a beat after the recognition fires and can catch an empty
@@ -679,7 +682,8 @@ async def capture_face_snapshot(hass, camera: str, name: str,
             # shows the person, not a tiny silhouette. Retry without the kwarg
             # for minimal stub signatures (tests mock a 2-arg _fetch_frigate_image).
             try:
-                content = await _fetch_frigate_image(hass, camera_entity, crop=True)
+                content = await _fetch_frigate_image(hass, camera_entity, crop=True,
+                                                     **({"event_id": event_id} if event_id else {}))
             except TypeError:
                 content = await _fetch_frigate_image(hass, camera_entity)
         except Exception:
@@ -692,7 +696,7 @@ async def capture_face_snapshot(hass, camera: str, name: str,
             return None
         try:
             from .camera import _downscale_jpeg
-            content = _downscale_jpeg(content, 480)
+            content = await hass.async_add_executor_job(_downscale_jpeg, content, 480)
         except Exception:
             pass
         key = _face_norm(name)
@@ -732,14 +736,15 @@ async def capture_face_snapshot(hass, camera: str, name: str,
         return None
 
 
-def _schedule_face_capture(hass, camera: str, name: str, confidence: float) -> None:
+def _schedule_face_capture(hass, camera: str, name: str, confidence: float,
+                           event_id: str = "") -> None:
     """From a recognition handler: schedule a recognition-time snapshot capture
     for a confident, known face. Sync + best-effort so it's safe to call from the
     MQTT callbacks; the actual grab runs as a background task."""
     try:
         if confidence < CONFIDENCE_THRESHOLD or not _should_capture_face(name):
             return
-        hass.async_create_task(capture_face_snapshot(hass, camera, name, confidence))
+        hass.async_create_task(capture_face_snapshot(hass, camera, name, confidence, event_id))
     except Exception:
         pass
 
@@ -791,26 +796,52 @@ def has_face_reference(name: str) -> bool:
     return face_reference_path(name) is not None
 
 
-def remove_face_reference(name: str) -> bool:
-    """Delete ``name``'s reference photo (and any auto-train marker). Returns True
-    if one was removed."""
+def _jh_remove_file(path) -> bool:
     try:
-        path = face_reference_path(name)
-        if not path:
-            return False
         os.remove(path)
-        try:
-            marker = _auto_ref_marker_path(name)
-            if marker and os.path.exists(marker):
-                os.remove(marker)
-            _jh_pm = _jh_profile_marker(name)   # jh-faces-profile
-            if _jh_pm and os.path.exists(_jh_pm):
-                os.remove(_jh_pm)
-        except Exception:
-            pass
         return True
-    except Exception:
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        _LOGGER.warning("JARVIS: could not delete the face photo %s: %s", path, exc)
+        return False
+
+
+def remove_face_reference(name: str) -> bool:   # jh-faceremove-798
+    """Delete every photo kept to recognise ``name``: the reference photo with its markers, the gallery of automatic photos
+    and the pinned photo; the matcher's score goes too. True if a photo was removed. Executor (file I/O); never raises."""
+    removed = False
+    try:
+        keys = {_face_norm(name), _face_norm(_canonical_name(name))} - {""}
+        if not keys:
+            return False
+        import shutil
+        snap_dir = _face_snap_dir or config_path_str("jarvis", "face_snaps")
+        for key in keys:
+            removed |= _jh_remove_file(os.path.join(FACE_REF_DIR, f"{key}.jpg"))
+            for sfx in (".auto", ".profile"):
+                _jh_remove_file(os.path.join(FACE_REF_DIR, key + sfx))
+            gallery = os.path.join(FACE_REF_DIR, key)
+            if os.path.isdir(gallery):
+                shutil.rmtree(gallery, ignore_errors=True)
+                if os.path.isdir(gallery):
+                    _LOGGER.warning("JARVIS: could not delete every face photo in %s", gallery)
+                else:
+                    removed = True
+            removed |= _jh_remove_file(os.path.join(snap_dir, f"{key}.jpg"))
+        _persist_load()   # so the saved list below is complete
+        pins = [k for k in list(_FACE_SNAPSHOTS) if k in keys or _face_norm(_canonical_name(k)) in keys]   # also pinned under an alias
+        for k in pins:
+            removed |= _jh_remove_file(_FACE_SNAPSHOTS.pop(k).get("path") or os.path.join(snap_dir, f"{k}.jpg"))
+        if pins:
+            _persist_save(force=True)
+        _calibration_load()
+        with _calibration_lock:
+            if [k for k in keys if _CALIBRATION.pop(k, None) is not None]:
+                _calibration_save()
+    except Exception as exc:
+        _LOGGER.warning("JARVIS: face photos of a removed person: %s", exc)
+    return removed
 
 
 def list_face_references() -> list[str]:
@@ -1647,6 +1678,9 @@ async def capture_unknown_snapshot(hass, camera: str, image_b64: str) -> Optiona
     try:
         cam0 = str(camera or "")
         entity_id = cam0 if cam0.startswith("camera.") else _camera_entity_from_name(cam0)
+        from .camera_enable import camera_enabled   # jh-camoff-795
+        if not camera_enabled(entity_id):
+            return None
         prev = _UNKNOWN_FACE_CACHE.get(entity_id)
         if (prev and prev.get("url")
                 and (_time.time() - prev.get("mono", 0)) < _UNKNOWN_SNAP_THROTTLE):
@@ -1660,7 +1694,7 @@ async def capture_unknown_snapshot(hass, camera: str, image_b64: str) -> Optiona
         content = base64.b64decode(image_b64)
         try:
             from .camera import _downscale_jpeg
-            content = _downscale_jpeg(content, 480)
+            content = await hass.async_add_executor_job(_downscale_jpeg, content, 480)
         except Exception:
             pass
         from .paths import config_path_str as _cps
@@ -2158,12 +2192,16 @@ def recognition_context_string(hass: HomeAssistant) -> str:
 
 # ─── MQTT subscription ───────────────────────────────────────────────────────
 
+def _mqtt_set_up(hass: HomeAssistant) -> bool:   # jh-mqttlate-902: its module is loaded then, so importing it reads nothing
+    return "mqtt" in hass.config.components and hass.services.has_service("mqtt", "publish")
+
+
 async def register_recognition_listener(hass: HomeAssistant) -> list:
     """
-    Subscribe to DoubleTake's MQTT topic.
-    Returns list of unsub callables. Empty list if MQTT isn't configured.
+    Subscribe to the recognition topics (DoubleTake, Frigate) over MQTT.
+    Returns list of unsub callables. Without MQTT nothing of it is imported; the
+    subscriptions follow when it is set up while JARVIS runs.
     """
-    unsubs = []
     # Warm the resident roster off the event loop so the first recognition's
     # event payload (issue #388: is_resident / relationship) never triggers a
     # blocking roster file read on the loop (cf. the 9.17.0 loop-safety fix).
@@ -2172,16 +2210,40 @@ async def register_recognition_listener(hass: HomeAssistant) -> list:
         await hass.async_add_executor_job(face_roster._load)
     except Exception:
         pass
-    try:
-        from homeassistant.components import mqtt
-    except ImportError:
-        _LOGGER.info("JARVIS: MQTT component not available — face recognition listener skipped")
-        return unsubs
+    if _mqtt_set_up(hass):
+        return await _subscribe_recognition(hass)
+    _LOGGER.info("JARVIS: MQTT not configured — face recognition over MQTT waits for it")
+    late, state = [], {"asked": False, "closed": False}
 
-    # Check that MQTT is actually set up
-    if not hass.services.has_service("mqtt", "publish"):
-        _LOGGER.info("JARVIS: MQTT not configured — face recognition listener skipped")
-        return unsubs
+    async def _join() -> None:
+        subs = await _subscribe_recognition(hass)
+        if state["closed"]:   # unloaded meanwhile
+            for unsub in subs:
+                unsub()
+        else:
+            late.extend(subs)
+
+    @callback
+    def _loaded(event) -> None:
+        if event.data.get("component") == "mqtt" and not state["asked"] and _mqtt_set_up(hass):
+            state["asked"] = True
+            hass.async_create_task(_join())
+
+    stop = hass.bus.async_listen("component_loaded", _loaded)
+
+    def _close() -> None:
+        state["closed"] = True
+        stop()
+        while late:
+            late.pop()()
+
+    return [_close]
+
+
+async def _subscribe_recognition(hass: HomeAssistant) -> list:
+    """The subscriptions themselves; only called when MQTT is set up."""
+    from homeassistant.components import mqtt
+    unsubs = []
 
     @callback
     def _matches_handler(msg):
@@ -2199,7 +2261,7 @@ async def register_recognition_listener(hass: HomeAssistant) -> list:
         confidence = float(match.get("confidence", 0))
 
         remember_recognition(camera, name, confidence, hass=hass, source="doubletake")
-        _schedule_face_capture(hass, camera, name, confidence)
+        _schedule_face_capture(hass, camera, name, confidence, str(payload.get("id") or ""))
 
         # Fire a custom event that automations/blueprints can use. is_confident is
         # FALSE for an unknown (#41 Phase 1E): a 60%+ "unknown" must not satisfy the
@@ -2290,16 +2352,16 @@ async def register_recognition_listener(hass: HomeAssistant) -> list:
                         sub_unknown = _is_unknown(_sub_name)
                         remember_recognition(camera, _sub_name, _sub_conf, hass=hass,
                                              source="frigate")
-                        _schedule_face_capture(hass, camera, _sub_name, _sub_conf)
+                        _schedule_face_capture(hass, camera, _sub_name, _sub_conf, str(after.get("id") or ""))
                         hass.bus.async_fire("jarvis_face_recognized", {
                             "camera": camera,
-                            "camera_entity": f"camera.{camera}",
+                            "camera_entity": _camera_entity_from_name(camera),
                             "name": _sub_name,
                             "confidence": _sub_conf,
                             "is_unknown": sub_unknown,
                             "is_confident": (not sub_unknown) and _sub_conf >= CONFIDENCE_THRESHOLD,
                             **_relationship_fields(_sub_name, sub_unknown),
-                            **_indoor_home_fields(hass, f"camera.{camera}"),
+                            **_indoor_home_fields(hass, _camera_entity_from_name(camera)),
                             "source": "frigate",
                         })
                         _LOGGER.info(
@@ -2311,20 +2373,13 @@ async def register_recognition_listener(hass: HomeAssistant) -> list:
                 if event_type != "new" or label != "person" or score < 0.7:
                     return
 
-                camera_entity = f"camera.{camera}"
+                camera_entity = _camera_entity_from_name(camera)
                 event_id = after.get("id", "")
 
                 _LOGGER.info(
                     "JARVIS: Frigate person detected on %s (score=%.1f%%, event=%s)",
                     camera, score * 100, event_id[:8],
                 )
-
-                # Cache the event for snapshot retrieval
-                _RECENT_EVENTS[camera_entity] = {
-                    "event_id": event_id,
-                    "source": "frigate",
-                    "ts": datetime.now(),
-                }
 
                 # Fire HA event for blueprints/automations
                 hass.bus.async_fire("jarvis_person_detected", {
@@ -2370,16 +2425,16 @@ async def register_recognition_listener(hass: HomeAssistant) -> list:
                     if camera:
                         remember_recognition(camera, name, conf, hass=hass,
                                              source="frigate")
-                        _schedule_face_capture(hass, camera, name, conf)
+                        _schedule_face_capture(hass, camera, name, conf, str(payload.get("id") or ""))
                     hass.bus.async_fire("jarvis_face_recognized", {
                         "camera": camera,
-                        "camera_entity": f"camera.{camera}" if camera else "",
+                        "camera_entity": _camera_entity_from_name(camera) if camera else "",
                         "name": name,
                         "confidence": conf,
                         "is_unknown": is_unknown,
                         "is_confident": (not is_unknown) and conf >= CONFIDENCE_THRESHOLD,
                         **_relationship_fields(name, is_unknown),
-                        **_indoor_home_fields(hass, f"camera.{camera}" if camera else ""),
+                        **_indoor_home_fields(hass, _camera_entity_from_name(camera) if camera else ""),
                         "source": "frigate_tracked_object",
                     })
                     if not is_unknown:

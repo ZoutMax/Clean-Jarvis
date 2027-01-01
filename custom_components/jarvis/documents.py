@@ -248,6 +248,51 @@ def delete_source(filename: str) -> dict:
     return {"ok": True, "filename": safe}
 
 
+def _jh_vector_rows(sql: str, args: tuple = ()) -> list:
+    """Rows of the vector store; none when there is no store yet."""
+    import sqlite3
+    from . import embeddings
+    try:
+        conn = sqlite3.connect(embeddings._DB_PATH)
+        try:
+            return conn.execute(sql, args).fetchall()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _jh_drop_stale_vectors(source: str, chunks: list) -> None:
+    """jh-docvec-786: a changed file keeps no vectors of its old text (they would keep answering the old text)."""
+    rows = _jh_vector_rows("SELECT content FROM doc_vectors WHERE source = ? ORDER BY chunk, id", (source,))
+    if rows and [r[0] for r in rows] != chunks:
+        from . import embeddings
+        embeddings.forget_source(source)
+
+
+def _jh_with_unembedded(query: str, k: int, hits: list) -> list:
+    """The semantic hits, with keyword hits from documents that have no vectors (yet) in the last places."""
+    have = {r[0] for r in _jh_vector_rows("SELECT DISTINCT source FROM doc_vectors")}
+    extra = [h for h in search_documents(query, k) if h.get("source") not in have][:max(1, k // 2)]
+    for h in extra:
+        h["engine"] = "keyword"
+    return hits[:k - len(extra)] + extra
+
+
+_JH_EMBED_WAIT: dict = {}   # path -> mtime of a file indexed by keyword whose vectors could not be made
+
+
+_JH_EMBED_TRIES: dict = {}   # jh-tries-876: path -> (mtime, how often its vectors failed while the server answered)
+_JH_EMBED_MAX = 3
+
+
+def _jh_unreadable(res: dict) -> bool:
+    """True when the file itself cannot be read: it waits until it changes. No store, no PDF library or a file that cannot be
+    opened may work next time."""
+    err = str(res.get("error") or "")
+    return bool(err) and not any(s in err for s in ("no PDF library", "no vector or FTS store", "fts store failed", "read error"))
+
+
 def ingest_file(path: str) -> dict:
     """Ingest one document file into keyword (FTS) search. Returns
     {"source", "chunks", "ok", "chunk_texts"?, "error"?}. Never raises.
@@ -265,6 +310,7 @@ def ingest_file(path: str) -> dict:
                     "error": "no extractable text (scanned image PDF?)"}
 
         _forget_source(source)
+        _jh_drop_stale_vectors(source, chunks)   # jh-docvec-786
         ingested = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
         if _chroma_ok and _collection is not None:
@@ -527,11 +573,34 @@ async def auto_ingest_new(hass) -> dict:
         return {"ok": True, "new_files": 0, "note": "docs dir absent"}
 
     results = []
+    server_up = None
     for key, mtime in candidates:
+        again = False
         try:
+            if _JH_EMBED_WAIT.get(key) == mtime:   # only the vectors are missing: ask the server before parsing again
+                from . import embeddings
+                if embeddings.is_enabled():
+                    if server_up is None:
+                        server_up = bool(await embeddings.embed_one(hass, "ping", _is_probe=True))
+                    if not server_up:
+                        continue
+                    again = True
             res = await save_and_ingest_upload_from_path(hass, key)
             results.append({"source": os.path.basename(key), **res})
-            if res.get("ok"):
+            if res.get("embed_pending"):
+                _JH_EMBED_WAIT[key] = mtime
+                if again:
+                    was = _JH_EMBED_TRIES.get(key) or (mtime, 0)
+                    tries = was[1] + 1 if was[0] == mtime else 1
+                    _JH_EMBED_TRIES[key] = (mtime, tries)
+                    if tries >= _JH_EMBED_MAX:   # until the file changes; it stays found by keyword
+                        _LOGGER.warning("%s: no vectors could be made, it is found by keyword only", os.path.basename(key))
+                        _JH_EMBED_WAIT.pop(key, None)
+                        _JH_EMBED_TRIES.pop(key, None)
+                        await _run_blocking(hass, _mark_watch_seen, key, mtime)
+            elif res.get("ok") or _jh_unreadable(res):
+                _JH_EMBED_WAIT.pop(key, None)
+                _JH_EMBED_TRIES.pop(key, None)
                 await _run_blocking(hass, _mark_watch_seen, key, mtime)
         except Exception as exc:
             _LOGGER.debug("auto-ingest of %s failed: %s", key, exc)
@@ -560,7 +629,7 @@ async def scan_watch_folders(hass) -> dict:
                 continue
             res = await save_and_ingest_upload_from_path(hass, copied["path"])
             new_results.append({"source": os.path.basename(key), **res})
-            if res.get("ok"):
+            if res.get("ok") or _jh_unreadable(res):
                 await _run_blocking(hass, _mark_watch_seen, key, mtime)
         except Exception as exc:
             _LOGGER.debug("watch scan of %s failed: %s", key, exc)
@@ -597,15 +666,17 @@ async def save_and_ingest_upload_from_path(hass, path: str) -> dict:
     try:
         from . import embeddings
         if embeddings.is_enabled() and res.get("chunk_texts"):
+            out["embed_pending"] = True   # jh-docvec-786: until the vectors are stored
             await hass.async_add_executor_job(embeddings.init_store)
             vecs = await embeddings.embed_texts(hass, res["chunk_texts"])
             if vecs is not None:
                 await hass.async_add_executor_job(
                     embeddings.forget_source, out["filename"]
                 )
-                await hass.async_add_executor_job(
-                    embeddings.store_vectors, out["filename"],
-                    res["chunk_texts"], vecs, res.get("ingested", ""))
+                if await hass.async_add_executor_job(
+                        embeddings.store_vectors, out["filename"],
+                        res["chunk_texts"], vecs, res.get("ingested", "")):
+                    del out["embed_pending"]
     except Exception:
         pass
     return out
@@ -623,7 +694,7 @@ async def search_documents_async(hass, query: str, k: int = 4) -> list[dict]:
             if hits:
                 for h in hits:
                     h["engine"] = "semantic"
-                return hits
+                return await hass.async_add_executor_job(_jh_with_unembedded, query, k, hits)   # jh-docvec-786
     # fall back to keyword
     hits = await hass.async_add_executor_job(search_documents, query, k)
     for h in hits:

@@ -405,6 +405,11 @@ def _check_database(hass) -> dict:
     return out
 
 
+async def _jh_database_off_loop(hass) -> dict:   # jh-130-804e: opening the database waits on a lock
+    import asyncio
+    return await asyncio.to_thread(_check_database, hass)
+
+
 def _check_scheduler(hass) -> dict:
     """Periodic-sweep scheduler health — informational. WARN if any task has been
     failing repeatedly; OFF if the scheduler isn't running yet (fresh boot)."""
@@ -516,7 +521,7 @@ async def run_service_health(hass) -> dict:
         ("STT", "stt", _check_stt, False),
         ("Cameras", "cameras", _check_cameras, False),
         ("Routines", "routines", _check_routines, False),
-        ("Conversation store", "database", _check_database, False),
+        ("Conversation store", "database", _jh_database_off_loop, True),   # jh-130-804e
         ("Scheduler", "scheduler", _check_scheduler, False),
         ("Host", "host", _check_host, True),
     ):

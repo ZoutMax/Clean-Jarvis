@@ -166,11 +166,20 @@ def room_facts(room, start, end) -> dict:
 
 
 # ---- proposals (deterministic) --------------------------------------------------------------------------------------------------------
+def _replaced(autos, auto_id: str) -> bool:
+    """An older automation of JARVIS that a newer one in the file took over from: it is switched off and only kept."""
+    ids = {str(a.get("id")) for a in autos or [] if isinstance(a, dict)}
+    if auto_id.startswith("jarvis_presence_lights_"):
+        return any(i.startswith("jarvis_lights_") for i in ids)
+    return auto_id in ("room_heating", "jh_heater_switches") and "heating_controller" in ids
+
+
 def _find(autos, var, area_id=None, needs=None):
     """The automation (a dict) of the file whose trigger_variables hold var (and, for a room's, its area), or None."""
     for a in autos or []:
         tv = a.get("trigger_variables") if isinstance(a, dict) else None
-        if isinstance(tv, dict) and var in tv and (area_id is None or tv.get("area") == area_id) and (needs is None or needs in tv):
+        if isinstance(tv, dict) and var in tv and (area_id is None or tv.get("area") == area_id) and (needs is None or needs in tv) \
+                and not _replaced(autos, str(a.get("id"))):
             return a
     return None
 
@@ -205,6 +214,10 @@ def _flaps_past_delay(f, autos, area_id) -> tuple:
 
 def _up(o):
     return min(30, int(o * 2)) if o < 30 else None
+
+
+def _sooner(o):
+    return max(5, int(o // 2)) if o > 5 else None
 
 
 def _down(o):
@@ -255,7 +268,7 @@ def proposals(facts, autos, dismissed=(), limit=MAX_PROPOSALS) -> list:
         if f["heater_empty_minutes"] >= MIN_EMPTY_HEAT_MIN:
             add("heater_empty", f, f["heater_empty_minutes"] // 10, "%s: the heater ran while the room was empty. Stop heating sooner after the room empties." % r,
                 ["%d minutes of heating in the empty room in 7 days" % f["heater_empty_minutes"]],
-                _change(autos, "empty_minutes", lambda o: max(5, int(o // 2)) if o > 5 else None, None))
+                _change(autos, "empty_off_minutes", _sooner, None) or _change(autos, "empty_minutes", _sooner, None))
         if f["heater_open_minutes"] >= MIN_OPEN_HEAT_MIN:
             add("heater_open", f, f["heater_open_minutes"] // 5, "%s: the heater ran with a door or window open. Stop heating sooner when one opens." % r,
                 ["%d minutes of heating with a door or window open in 7 days" % f["heater_open_minutes"]],
@@ -347,6 +360,8 @@ def apply_to_autos(autos, change) -> str:
         return "unsupported change"
     for a in autos or []:
         if isinstance(a, dict) and str(a.get("id")) == change["automation_id"]:
+            if _replaced(autos, change["automation_id"]):
+                return "the automation was replaced by a newer one"
             tv = a.get("trigger_variables")
             if not isinstance(tv, dict) or change["var"] not in tv:
                 return "the automation no longer has this setting"
@@ -697,6 +712,11 @@ def register(hass) -> None:
     async_register_admin_service(hass, "jarvis", "weekly_review_run", run_service, vol.Schema({}))
 
     async def tick(_now=None):
+        try:
+            if not hass.config_entries.async_loaded_entries("jarvis"):
+                return   # JARVIS is switched off or removed
+        except AttributeError:
+            pass
         try:
             d = await hass.async_add_executor_job(load, hass)
             if due(d["settings"], d["last_run"]):

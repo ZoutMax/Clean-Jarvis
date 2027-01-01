@@ -76,6 +76,13 @@ def _connect(db_path: str) -> sqlite3.Connection:
             except sqlite3.OperationalError as exc:
                 if "duplicate column" not in str(exc).lower():
                     raise
+        # origin_login (jh-origin-773): 1 only when a logged-in person asked. Rows from before this column count as not logged in.
+        if "origin_login" not in {r[1] for r in conn.execute("PRAGMA table_info(goals)")}:
+            try:
+                conn.execute("ALTER TABLE goals ADD COLUMN origin_login INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
         return conn
     except Exception:
         conn.close()
@@ -102,12 +109,29 @@ def _row_to_goal(r) -> dict:
 
 # ── CRUD (sync — executor) ───────────────────────────────────────────────────
 
+def _login_of(user_id: str, origin_login: Optional[bool]) -> int:
+    """1 when a logged-in person asked: a real user id ("?" is an unknown one), unless the caller says otherwise. -1: a voice without
+    a login, 2: neither, such as an automation, 0: not known (jh-noroomtools-918)."""
+    if origin_login == -1 or origin_login is False:
+        return origin_login or 2
+    return int(user_id not in ("", "?", None) and origin_login is not False)
+
+
+def _asked_by(row: dict) -> dict:
+    """What a run is told about who asked. An older row without an owner can be a voice's, and its result is spoken in the rooms: it is
+    run as one (jh-noroomtools-918)."""
+    origin = row.get("origin_login")
+    if not origin and row.get("user_id") in (None, "", "?"):
+        origin = -1
+    return {1: {"origin_login": True}, -1: {"origin_login": -1}}.get(origin, {})
+
+
 def create(title: str, outcome: str, steps: Optional[list] = None, *,
            check_interval_min: float = DEFAULT_INTERVAL_MIN,
            deadline_minutes: Optional[float] = None,
            now: Optional[datetime] = None,
            db_path: Optional[str] = None,
-           user_id: str = "") -> dict:
+           user_id: str = "", origin_login: Optional[bool] = None) -> dict:
     """Open a new goal. Returns the row, or an 'error' dict — never raises."""
     db_path = db_path or DB_PATH
     outcome = (outcome or "").strip()
@@ -138,10 +162,11 @@ def create(title: str, outcome: str, steps: Optional[list] = None, *,
                 return {"error": f"goal list is full ({MAX_ACTIVE} active)"}
             cur = conn.execute(
                 "INSERT INTO goals (created_ts, updated_ts, title, outcome, steps, "
-                "next_check_ts, check_interval_min, deadline_ts, user_id) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
+                "next_check_ts, check_interval_min, deadline_ts, user_id, origin_login) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (_iso(t), _iso(t), title, outcome, json.dumps(norm_steps),
-                 _iso(t), interval, deadline, user_id or ""))   # due immediately: first engagement
+                 _iso(t), interval, deadline, user_id or "",
+                 _login_of(user_id, origin_login)))   # due immediately: first engagement
             _shadow_plan(cur.lastrowid, title, outcome, norm_steps)   # F1: mirror into kernel.plan
             return {"id": cur.lastrowid, "title": title, "outcome": outcome,
                     "steps": norm_steps, "next_check_ts": _iso(t),
@@ -682,7 +707,8 @@ async def async_process_due(
             pass
         prompt = build_prompt(g, deadline_passed=deadline_passed)
         try:
-            result = (await runner(prompt, "", g.get("user_id")) or "").strip()
+            asked = _asked_by(g)
+            result = (await runner(prompt, "", g.get("user_id"), **asked) or "").strip()
         except Exception as exc:
             _LOGGER.warning("goal #%s run failed: %s", gid, exc)
             await hass.async_add_executor_job(
@@ -729,5 +755,7 @@ def _finish_action(goal: Optional[dict]) -> dict:
     verdict = goal.get("last_result") or (
         f"Goal '{goal.get('title', '')}' is "
         f"{'complete' if goal.get('status') == 'done' else 'closed'}.")
+    owner = goal.get("user_id")
     return {"type": "goal", "urgency": "medium", "message": verdict,
-            "auto_act": True}
+            "auto_act": True,
+            "user_id": "?" if owner is None else owner}   # jh-130-821b: whose result it is

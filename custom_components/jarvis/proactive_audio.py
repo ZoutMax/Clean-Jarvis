@@ -366,8 +366,16 @@ def _proximity_enabled() -> bool:
 
 
 def _resolve_honorific(hass: HomeAssistant, entry: ConfigEntry) -> str:
+    """jh-honorific-793: the form of address, the panel's live value first, then config.json, then the entry. An emptied one
+    counts (no form of address), which jarvis_config.runtime_get would skip."""
     from . import jarvis_config
-    return jarvis_config.runtime_get(hass, entry, CONF_HONORIFIC, DEFAULT_HONORIFIC)
+    data = (hass.data.get(DOMAIN) or {}).get(entry.entry_id)
+    live = data.get("runtime_config") if isinstance(data, dict) else None
+    for value in ((live or {}).get(CONF_HONORIFIC), jarvis_config.get(CONF_HONORIFIC),
+                  entry.options.get(CONF_HONORIFIC), entry.data.get(CONF_HONORIFIC)):
+        if value is not None:
+            return str(value).strip()
+    return DEFAULT_HONORIFIC
 
 
 def _questions_interactive() -> bool:
@@ -527,6 +535,24 @@ def _audit_speak_target(hass: HomeAssistant) -> dict:
     if configured and _resolve_area_id(hass, configured) is not None:
         return {"target_area": configured}
     return {"target_area": "", "broadcast": True}
+
+
+def _audit_muted(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """jh-auditmute-836: announcements are off, or go to the phone only (Settings)."""
+    from . import jarvis_config
+    return (not jarvis_config.runtime_get(hass, entry, "announcements_enabled", True)
+            or bool(jarvis_config.runtime_get(hass, entry, "announce_notify_only", False)))
+
+
+async def _audit_notify(hass: HomeAssistant, message: str) -> None:
+    """The audit's message to the phone set in Settings; without one to Home Assistant's notifications."""
+    service = str(_live_setting(hass, "notify_service", "") or "")
+    if "." in service:
+        from .cognitive_core import _push_notification
+        await _push_notification(hass, {"notify_service": service}, message, "infrastructure_failure")
+    else:
+        from .notify_routing import to_bell
+        await to_bell(hass, {"message": message}, "infrastructure_failure")
 
 
 def _infra_speak_warnings(hass: HomeAssistant) -> bool:
@@ -1148,7 +1174,8 @@ async def async_register_services(hass: HomeAssistant) -> None:
         except Exception:
             _scope = contextlib.nullcontext()
 
-        with _scope:
+        from .jarvis_identity import not_a_voice   # jh-noroomtools-918: a service call of an automation, also of one a voice has started
+        with _scope, not_a_voice():
             # If a confirmation window is open, an affirmative completes the pending
             # action; otherwise treat the phrase as a fresh local command.
             handled = await router.handle_voice_response(phrase)
@@ -1158,9 +1185,11 @@ async def async_register_services(hass: HomeAssistant) -> None:
             result = await router.route(phrase, area_id, user_id=user_id)
             _LOGGER.info("jarvis.process_intent: %r → %s", phrase, result)
 
-    hass.services.async_register(DOMAIN, SERVICE_SPEAK, _handle_speak, schema=SPEAK_SCHEMA)
-    hass.services.async_register(
-        DOMAIN, SERVICE_PROCESS_INTENT, _handle_process_intent, schema=PROCESS_INTENT_SCHEMA
+    # jh-130-824a: for administrators and calls with no login (automations, JARVIS itself), as the services in __init__.py
+    from homeassistant.helpers.service import async_register_admin_service
+    async_register_admin_service(hass, DOMAIN, SERVICE_SPEAK, _handle_speak, schema=SPEAK_SCHEMA)
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_PROCESS_INTENT, _handle_process_intent, schema=PROCESS_INTENT_SCHEMA
     )
     _LOGGER.info(
         "Registered services %s.%s and %s.%s",
@@ -1178,7 +1207,6 @@ async def async_setup_proactive_audio(hass: HomeAssistant, entry: ConfigEntry) -
     # Boot guard: gate jarvis.speak until this setup completes (reload-safe).
     _boot_begin(hass)
 
-    honorific = _resolve_honorific(hass, entry)
     fault_log = FaultLog(path=config_path_str("jarvis", "fault_history.json", hass=hass))
     predictor = PredictiveHabitMatrix(path=config_path_str("jarvis", "habit_matrix.json", hass=hass))
 
@@ -1190,6 +1218,7 @@ async def async_setup_proactive_audio(hass: HomeAssistant, entry: ConfigEntry) -
             return  # don't overlap a slow announcement with the next tick
         entry_data["_audit_running"] = True
         try:
+            honorific = _resolve_honorific(hass, entry)
             # Zorin/Linux host telemetry (CPU temp, memory pressure, NVMe I/O)
             # is read off the event loop — the reads hit /proc and /sys and the
             # NVMe probe samples twice — then folded into the audit verdict so
@@ -1234,12 +1263,17 @@ async def async_setup_proactive_audio(hass: HomeAssistant, entry: ConfigEntry) -
                     )
                     spoken = message + (_history_phrase(matches, honorific) if matches else "")
                     _LOGGER.info("Infrastructure audit (announced): %s", spoken)
-                    speak_data = _audit_speak_target(hass)
-                    speak_data["message"] = spoken
-                    speak_data["critical"] = critical
-                    await hass.services.async_call(
-                        DOMAIN, SERVICE_SPEAK, speak_data, blocking=False,
-                    )
+                    muted = _audit_muted(hass, entry)
+                    if muted:
+                        from .text_tidy import tidy_address
+                        await _audit_notify(hass, tidy_address(spoken))
+                    if critical or not muted:   # jh-critical-872: critical is always heard
+                        speak_data = _audit_speak_target(hass)
+                        speak_data["message"] = spoken
+                        speak_data["critical"] = critical
+                        await hass.services.async_call(
+                            DOMAIN, SERVICE_SPEAK, speak_data, blocking=False,
+                        )
                     entry_data["_infra_last_sig"] = sig
                     entry_data["_infra_last_spoken_ts"] = now
                     # Persist this occurrence for future recall (only on announce,

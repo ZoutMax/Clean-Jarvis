@@ -375,6 +375,7 @@ class JarvisConfigFlow(ConfigFlow, domain=DOMAIN):
                     "llm_provider": provider,
                     "llm_base_url": base_url,
                     "schema_version": CURRENT_SCHEMA_VERSION,
+                    "jh_eye_colours": {},   # jh-eyes-841: a new home has no earlier eye colours to keep
                 },
             )
         return self.async_show_form(
@@ -721,6 +722,10 @@ class JarvisOptionsFlow(OptionsFlow):
             from . import inside_doors as _jh_id695   # jh-insidedoors-695: cleared = none; only valid ids are kept
             user_input["intrusion_inside_doors"] = _jh_id695.clean(user_input.get("intrusion_inside_doors"), strict=False)
             user_input["outside_access_app"] = str(user_input.get("outside_access_app") or "none").strip() or "none"   # jh-outside-694: cleared = none
+            user_input.setdefault(CONF_HONORIFIC, "")   # jh-cleared-788: an emptied field is not sent
+            user_input.setdefault(CONF_EXTRA_LLM_APIS, [])
+            if "." in str(self._cur("camera_watch_default", "") or ""):
+                user_input.setdefault("camera_watch_default", "last")
             self._data.update(user_input)
             self._data["llm_provider"] = provider
             return await self.async_step_core_model()
@@ -804,6 +809,7 @@ class JarvisOptionsFlow(OptionsFlow):
     async def async_step_routing(self, user_input: dict[str, Any] | None = None) -> dict:
         """Routing — bedroom areas, broadcast group, phone notify service."""
         if user_input is not None:
+            user_input = {CONF_BEDROOM_AREAS: [], CONF_BROADCAST_GROUP: "", CONF_NOTIFY_SERVICE: "", **user_input}   # jh-cleared-788
             return await self._save_section(user_input)
         schema = vol.Schema({
             vol.Optional(CONF_BEDROOM_AREAS, description=self._sv(CONF_BEDROOM_AREAS, [])):
@@ -904,6 +910,8 @@ class JarvisOptionsFlow(OptionsFlow):
 
     async def async_step_observer_settings(self, user_input: dict[str, Any] | None = None) -> dict:
         if user_input is not None:
+            user_input = {CONF_OBSERVER_QUIET_START: DEFAULT_OBSERVER_QUIET_START,   # jh-cleared-788
+                          CONF_OBSERVER_QUIET_END: DEFAULT_OBSERVER_QUIET_END, **user_input}
             return await self._save_section(user_input)
         schema = vol.Schema({
             vol.Optional(CONF_OBSERVER_ENABLED, description=self._sv(CONF_OBSERVER_ENABLED, False)):
@@ -920,6 +928,7 @@ class JarvisOptionsFlow(OptionsFlow):
     async def async_step_identity(self, user_input: dict[str, Any] | None = None) -> dict:
         """Identity — per-person recognition; voice fingerprint tier needs a GPU."""
         if user_input is not None:
+            user_input = {"voice_recognition_source": "", **user_input}   # jh-cleared-788
             return await self._save_section(user_input)
         schema = vol.Schema({
             vol.Optional("identity_enabled", description=self._sv("identity_enabled", True)):
@@ -944,6 +953,8 @@ class JarvisOptionsFlow(OptionsFlow):
         """Email — read-only IMAP inbox access. The password lives in HA
         secrets.yaml (imap_secret_key), never in the panel config."""
         if user_input is not None:
+            user_input = {"imap_host": "", "imap_port": 993, "imap_user": "", "imap_folder": "INBOX",   # jh-cleared-788
+                          "imap_secret_key": "jarvis_imap_password", **user_input}
             return await self._save_section(user_input)
         schema = vol.Schema({
             vol.Optional("imap_enabled", description=self._sv("imap_enabled", False)):

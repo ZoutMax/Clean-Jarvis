@@ -70,6 +70,13 @@ MOOD_PROMPT = ("You choose the facial expressions for a voice assistant that say
                "and a finished task.")
 # step 749: and its conversation entity, so the page finds the rows of an assistant after a rename (older rows have the name only)
 ENGINES = "CREATE TABLE IF NOT EXISTS virtual_ai_engines (id INTEGER PRIMARY KEY, engine TEXT NOT NULL)"
+# step 841: the setting with the colour of the head's mechanical eye per assistant, {pipeline id: one of COLOURS} (EYES.by in virtual-ai.js);
+# an assistant without one gets a colour by its place in the list
+EYES = "jh_eye_colours"
+COLOURS = ("red", "orange", "blue", "tricolour", "white", "magenta", "cyan", "violet", "yellow")
+# Before 1.0.30 the page chose by these words, in this order, in the conversation entity's id or else in the pipeline's name. A home from
+# then keeps its colours: they are saved as its choices once. A new home (config_flow.py marks it) never gets here
+OLD_EYES = (("claude", "orange"), ("bank", "blue"), ("custom", "tricolour"), ("anonym", "white"))
 ASKED = "\n[New message, answer this one]\n"   # household_chat (step 514) puts the chat's last lines before a follow-up: not shown here
 
 
@@ -98,6 +105,67 @@ def head_light(hass):
     except Exception:  # noqa: BLE001 - no registry: the head keeps its own light
         return None
     return ids[0] if ids else None
+
+
+def eye_assistants(hass) -> list:
+    """[{id, name}] of every pipeline of Home Assistant that is not JARVIS's own, read live; [] while Assist is not loaded."""
+    return [{"id": p.id, "name": str(p.name or p.id)} for p in _others(hass)]
+
+
+def _others(hass) -> list:
+    try:
+        from homeassistant.components.assist_pipeline import async_get_pipelines
+        from homeassistant.helpers import entity_registry as er
+        known = er.async_get(hass)
+        return [p for p in async_get_pipelines(hass) if getattr(known.async_get(p.conversation_engine), "platform", None) != "jarvis"]
+    except Exception:  # noqa: BLE001 - Assist is not loaded
+        return []
+
+
+def clean_eyes(value) -> dict:
+    """The setting as it may be saved; ValueError for anything else."""
+    if not isinstance(value, dict) or len(value) > 200:
+        raise ValueError("A colour per assistant is expected")
+    out = {str(k)[:64]: v for k, v in value.items() if v}
+    if any(v not in COLOURS for v in out.values()):
+        raise ValueError("Not one of the eye colours")
+    return out
+
+
+def _chosen(hass):
+    """The saved choices, {} for a home that was set up after the setting came, None for an older home without any yet."""
+    from . import jarvis_config
+    saved = jarvis_config.get(EYES)
+    if isinstance(saved, dict):
+        return saved
+    return {} if any(EYES in entry.data for entry in hass.config_entries.async_entries("jarvis")) else None
+
+
+def _old_eyes(hass) -> dict:
+    out = {}
+    for p in _others(hass):
+        for text in (p.conversation_engine, p.name):   # the entity first, as the page did
+            colour = next((c for word, c in OLD_EYES if word in str(text or "").lower()), None)
+            if colour:
+                out[p.id] = colour
+                break
+    return out
+
+
+def eye_colours(hass) -> dict:
+    """{pipeline id: colour}, what the page uses."""
+    try:
+        saved = _chosen(hass)
+        return _old_eyes(hass) if saved is None else saved
+    except Exception:  # noqa: BLE001 - the colours by place
+        return {}
+
+
+async def async_keep_eyes(hass) -> None:
+    """Once, on the first start with this setting: an older home's colours become its choices."""
+    from . import jarvis_config
+    if _chosen(hass) is None and _others(hass):
+        await hass.async_add_executor_job(jarvis_config.set, EYES, _old_eyes(hass))
 
 
 def read_rows(viewer: str, devices, limit: int) -> list:
@@ -416,7 +484,7 @@ def unrated(entries: list):
 @websocket_api.websocket_command({vol.Required("type"): "jarvis/virtual_ai_subscribe"})
 @websocket_api.async_response
 async def ws_virtual_ai_subscribe(hass, connection, msg) -> None:
-    """The log of the connection's own login, as long as its page is open: {entries, cleared, now, head_light}, later {mood: {id, mood, moods}}."""
+    """The log of the connection's own login, as long as its page is open: {entries, cleared, now, eyes, head_light}, later {mood: {id, mood, moods}}."""
     from . import optional_extras as oe
     viewer = oe._viewer(connection)
     now = {"closed": False, "busy": True, "again": False}
@@ -452,7 +520,7 @@ async def ws_virtual_ai_subscribe(hass, connection, msg) -> None:
             send({"error": True})
             return
         send({"entries": got[0], "cleared": got[1], "cleared_by": got[2], "now": datetime.now(timezone.utc).isoformat(),   # now: the page's clock may be off
-              "head_light": head_light(hass)})   # step 733: only which light; its state the page has from Home Assistant
+              "eyes": eye_colours(hass), "head_light": head_light(hass)})   # step 733: only which light; its state the page has from Home Assistant
         e = unrated(got[0])
         if e and _key(e) not in rating:
             rating.add(_key(e))
@@ -605,3 +673,8 @@ def register(hass) -> None:
         websocket_api.async_register_command(hass, ws_virtual_ai_subscribe)
         websocket_api.async_register_command(hass, ws_virtual_ai_clear)
         websocket_api.async_register_command(hass, ws_virtual_ai_turn)
+        try:
+            from homeassistant.helpers.start import async_at_started
+            async_at_started(hass, async_keep_eyes)
+        except Exception as exc:  # noqa: BLE001 - the colours are then worked out at each read
+            _LOGGER.debug("JARVIS: the eye colours are not saved at start: %s", exc)

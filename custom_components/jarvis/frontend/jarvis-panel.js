@@ -1530,9 +1530,12 @@ function JarvisPanelGreeting(h) {
 
 // jh-cam-controls-209 (step 209): Camera Watch tab order: without controls (controls !== true) first, then with controls;
 // alphabetical by the shown name inside each group
-function JarvisPanelCamOrder(cams, nameOf) {
+// jh-camorder-921 (step 921): saved = the login's own order (entity ids); what it does not name follows in the order below
+function JarvisPanelCamOrder(cams, nameOf, saved) {
+  const list = Array.isArray(saved) ? saved : [];
+  const at = (c) => { const i = list.indexOf(c.entity_id); return i < 0 ? list.length : i; };
   const nm = (c) => String((nameOf && nameOf(c.entity_id)) || c.name || c.entity_id || "");
-  return (cams || []).slice().sort((a, b) => ((a.controls === true) - (b.controls === true)) || nm(a).localeCompare(nm(b)));
+  return (cams || []).slice().sort((a, b) => (at(a) - at(b)) || ((a.controls === true) - (b.controls === true)) || nm(a).localeCompare(nm(b)));
 }
 
 class JarvisPanel extends HTMLElement {
@@ -1606,7 +1609,7 @@ class JarvisPanel extends HTMLElement {
 
   // Jarvis Home patch (2026-11-15): jh-user-prefs. Choices that follow the Home Assistant login, not the browser.
   _jhPrefKeys() { return ["jarvis_active_cam", "jarvis_faces_snap_cam", "jarvis_chat_speak", "jarvis_chat_wake", "jarvis_ptz_step", "jarvis_faces_snap_cams",
-    "jarvis_residence_style", "jarvis_cam_pin", "jarvis_cam_sound", "jarvis_cam_on", "jarvis_tab", "jarvis_vai_pipeline", "jarvis_vai_used", "jarvis_vai_me"]; }   // jh-doctor-538: + the tab this login was on   // jh-cam-onoff-499: + Camera Watch on/off   // jh-pref-keys-498: + Residence style (494) and Camera Watch stream (497)   // jh-r9-ptz-step: + the pan/tilt step; jh-r13-snapcam: + the camera per resident
+    "jarvis_residence_style", "jarvis_cam_order", "jarvis_cam_pin", "jarvis_cam_sound", "jarvis_cam_on", "jarvis_tab", "jarvis_vai_pipeline", "jarvis_vai_used", "jarvis_vai_me", "jarvis_vai_you"]; }   // jh-doctor-538: + the tab this login was on   // jh-cam-onoff-499: + Camera Watch on/off   // jh-pref-keys-498: + Residence style (494) and Camera Watch stream (497)   // jh-r9-ptz-step: + the pan/tilt step; jh-r13-snapcam: + the camera per resident
 
   _jhPrefsBoot() {
     if (this._jhPrefsUid !== undefined) return;
@@ -1653,6 +1656,7 @@ class JarvisPanel extends HTMLElement {
     this._jhPrefs = this._jhPrefs || {};
     this._jhPrefsTouched = this._jhPrefsTouched || new Set();
     this._jhPrefsTouched.add(k);
+    (this._jhPrefsUnsaved = this._jhPrefsUnsaved || new Set()).add(k);
     this._jhPrefs[k] = v;
     this._jhPrefsCache();
     clearTimeout(this._jhPrefsTimer);
@@ -1667,7 +1671,7 @@ class JarvisPanel extends HTMLElement {
   async _jhPrefsLoad() {
     let server;
     try { server = (await this._hass.callWS({ type: "frontend/get_user_data", key: "jarvis_prefs" }))?.value; }
-    catch (e) { return; }   // offline or refused: the cache stands
+    catch (e) { this._jhPrefsAgain(); return; }   // offline or refused: the cache stands until the connection is back
     if (!server || typeof server !== "object" || Array.isArray(server)) {
       // nothing saved for this login yet: what this browser had becomes the start
       if (Object.keys(this._jhPrefs || {}).length) this._jhPrefsSave();
@@ -1696,6 +1700,10 @@ class JarvisPanel extends HTMLElement {
       this._lastCamKey = "";
       try { this._renderCameraFeed(); } catch (e) {}
     }
+    if (changed.includes("jarvis_cam_order") && this._cams && this._cams.length) {   // jh-camorder-921: the saved order arrived
+      this._cams = JarvisPanelCamOrder(this._cams, (id) => this._camName(id), this._jhPrefs.jarvis_cam_order);
+      this._renderCamSelector();
+    }
     if (changed.includes("jarvis_cam_sound")) this._jhSoundSoon();   // jh-cam-sound-729: the saved choice arrived
     if (changed.includes("jarvis_residence_style")) {   // jh-pref-keys-498: the saved Residence style arrived
       this._zoomAuto = true;
@@ -1705,25 +1713,53 @@ class JarvisPanel extends HTMLElement {
     }
   }
 
-  async _jhPrefsSave() {
+  _jhPrefsAgain() {   // jh-prefsagain-901: asked once more at the connection's next "ready"
+    const conn = this._hass && this._hass.connection;
+    if (this._jhPrefsWaits || !conn || !conn.addEventListener) return;
+    this._jhPrefsWaits = true;
+    const back = () => setTimeout(async () => {   // later: a listener that removes itself at once makes the connection skip the next one
+      if (!this._jhPrefsWaits) return;
+      this._jhPrefsWaits = false;
+      conn.removeEventListener("ready", back);
+      this._jhTabTouched = true;   // whoever is reading a tab by now stays on it
+      await (this._jhPrefsReady = this._jhPrefsLoad());
+      const v = this._jhVai;
+      if (v && v._hass) { v._selected(); v._viewShow(); }
+    }, 0);
+    conn.addEventListener("ready", back);
+  }
+
+  // jh-prefs-unsaved-780: a save writes only what was chosen here since the last one, so a choice made later on another device is
+  // not put back. One save at a time: each reads what is stored, changes its own part and writes it.
+  _jhPrefsSave() {
+    const run = () => this._jhPrefsSaveRun();
+    this._jhPrefsSaving = (this._jhPrefsSaving || Promise.resolve()).then(run, run);
+    return this._jhPrefsSaving;
+  }
+
+  async _jhPrefsSaveRun() {
     if (!this._hass) return;
+    const sets = ["_jhPrefsUnsaved", "_jhSnapTouched", "_jhSoundTouched"], mineNow = sets.map((n) => this[n] || new Set());
+    const [unsaved, snaps, sounds] = mineNow;
+    sets.forEach((n) => { this[n] = new Set(); });
     let server = null;
     try { server = (await this._hass.callWS({ type: "frontend/get_user_data", key: "jarvis_prefs" }))?.value; } catch (e) {}
     const value = (server && typeof server === "object" && !Array.isArray(server)) ? Object.assign({}, server) : {};
     for (const k of Object.keys(this._jhPrefs || {})) {
-      if (this._jhPrefsTouched.has(k) || !(k in value)) value[k] = this._jhPrefs[k];   // another device keeps its other choices
-      if (k === "jarvis_faces_snap_cams" && server && server[k] && typeof server[k] === "object" && this._jhPrefsTouched.has(k)) {
+      if (unsaved.has(k) || !(k in value)) value[k] = this._jhPrefs[k];   // another device keeps its other choices
+      if (k === "jarvis_faces_snap_cams" && server && server[k] && typeof server[k] === "object" && unsaved.has(k)) {
         const mine = {};   // jh-r13-snapcam: only the residents chosen on this device; another device keeps its own
-        for (const r of (this._jhSnapTouched || [])) if (r in (this._jhPrefs[k] || {})) mine[r] = this._jhPrefs[k][r];
+        for (const r of snaps) if (r in (this._jhPrefs[k] || {})) mine[r] = this._jhPrefs[k][r];
         value[k] = Object.assign({}, server[k], mine);
       }
-      if (k === "jarvis_cam_sound" && server && server[k] && typeof server[k] === "object" && this._jhPrefsTouched.has(k)) {
+      if (k === "jarvis_cam_sound" && server && server[k] && typeof server[k] === "object" && unsaved.has(k)) {
         const mine = {};   // jh-cam-sound-729: only the cameras switched on this device; another device keeps its own
-        for (const c of (this._jhSoundTouched || [])) if (c in (this._jhPrefs[k] || {})) mine[c] = this._jhPrefs[k][c];
+        for (const c of sounds) if (c in (this._jhPrefs[k] || {})) mine[c] = this._jhPrefs[k][c];
         value[k] = Object.assign({}, server[k], mine);
       }
     }
-    try { await this._hass.callWS({ type: "frontend/set_user_data", key: "jarvis_prefs", value }); } catch (e) {}
+    try { await this._hass.callWS({ type: "frontend/set_user_data", key: "jarvis_prefs", value }); }
+    catch (e) { sets.forEach((n, i) => mineNow[i].forEach((x) => this[n].add(x))); }   // not saved: they go with the next save
   }
 
   set hass(hass) {
@@ -1735,6 +1771,8 @@ class JarvisPanel extends HTMLElement {
       this._jhPrefsBoot();   // jh-user-prefs: this login's choices before the first render
       this._render();
       this._startIntervals();
+      if (this._currentTab === "logs") this._fetchDebugLog();   // jh-firsttab-931: as a press on the tab does
+      if (this._currentTab === "memory") { this._fetchKnowledge(); this._fetchPersonRoutines(); this._fetchBriefings(); }
     } else {
       this._updateLiveValues();
       if (this._jhVai) this._jhVai.hass = hass;   // jh-virtualai-723
@@ -1777,6 +1815,7 @@ class JarvisPanel extends HTMLElement {
     // jh-leave-675: nothing keeps running for a page nobody sees: the camera picture and the page's own timers stop here
     try { this._jhCamSuspend(); } catch (e) {}
     ["_jhSysTimer", "_jhDocTimer", "_camDarkTimer", "_thinkTimer"].forEach((k) => { if (this[k]) { clearInterval(this[k]); this[k] = null; } });
+    clearTimeout(this._jhAdviceT); this._jhAdviceT = 0;   // jh-weekly-quiet-780
     if (this._jhDocPoll) { clearTimeout(this._jhDocPoll); this._jhDocPoll = null; }
     if (this._jhCamVisEv) { document.removeEventListener("visibilitychange", this._jhCamVisEv); this._jhCamVisEv = null; }   // jh-r34-cam-vis (step 178)
     if (this._jhPinEv) window.removeEventListener("jh-pin-room", this._jhPinEv);   // jh-room-pin
@@ -1811,6 +1850,9 @@ class JarvisPanel extends HTMLElement {
     }
     this._subscribeCameraEvents();
     this._subscribeStateEvents();
+    if (!this._jhCamStreamT) this._jhCamStreamT = setInterval(() => {   // jh-cam-stream-783
+      if (this._currentTab === "dashboard" && !document.hidden) this._jhCamStreamInfo(this._activeCam, true);
+    }, 60000);
     if (!this._sparklineInterval) {
       this._fetchAreaSparklines();  // immediate first call
       this._sparklineInterval = setInterval(() => this._fetchAreaSparklines(), 300000);
@@ -1824,11 +1866,15 @@ class JarvisPanel extends HTMLElement {
     if (this._jhVisHook && typeof document !== "undefined") {   // jh-panel-poll-230
       document.removeEventListener("visibilitychange", this._jhVisHook); this._jhVisHook = null;
     }
-    if (this._camFocusTimer)    { clearTimeout(this._camFocusTimer);     this._camFocusTimer = null; }
+    if (this._camFocusTimer) {   // nobody goes back from the event camera later, so it is done now
+      clearTimeout(this._camFocusTimer); this._camFocusTimer = null; this._camFocus = null;
+      if (this._manualCam) this._activeCam = this._manualCam;
+    }
     if (this._camStillTimer)    { clearInterval(this._camStillTimer);    this._camStillTimer = null; }
     if (this._camWsTimer)       { clearInterval(this._camWsTimer);       this._camWsTimer = null; }
     if (this._camWatchdog)      { clearTimeout(this._camWatchdog);       this._camWatchdog = null; }
     if (this._realtimeTrailing) { clearTimeout(this._realtimeTrailing);  this._realtimeTrailing = null; }
+    if (this._jhCamStreamT)     { clearInterval(this._jhCamStreamT);     this._jhCamStreamT = null; }
     if (this._sparklineInterval) { clearInterval(this._sparklineInterval); this._sparklineInterval = null; }
     this._camSubs.forEach(u => { try { u && u(); } catch (_) {} });
     this._camSubs = [];
@@ -1923,6 +1969,26 @@ class JarvisPanel extends HTMLElement {
     this._jhNextPoll = Date.now() + (this._jhSlow - 1) * 20000;
   }
 
+  // jh-firsttab-931: the tabs made of stored values. Without the first answer there is nothing true to show, so they only say that
+  // they are loading: no control is there to press. The other tabs load what they show themselves.
+  // A press on LOCKDOWN before that answer leaves only its own state in _liveData, so the stored values are there when config is
+  _jhStored() { return !!(this._liveData && this._liveData.config); }
+  _jhStoredTab() { return ["settings", "faces", "intrusion", "suggestions"].includes(this._currentTab); }
+  _jhWaitPage() {
+    return this._jhStored() || !this._jhStoredTab() ? "" : '<div class="panel" id="jh-wait" role="status"><div class="mmwave-empty">Loading...</div></div>';
+  }
+
+  _jhWaitMark() {   // the lists of Residence show a stored choice too
+    const root = this.shadowRoot;
+    if (root && !this._jhStored()) root.querySelectorAll("#res-style-sel, .door-map-sel").forEach((el) => { el.disabled = true; });
+  }
+
+  _jhKnown(el, known) {   // a control whose own state is asked for separately; a login that may not change it still cannot
+    if (!el) return;
+    el.disabled = !known;
+    if (known) this._jhSettingsReadOnly();
+  }
+
   async _jhFetchLiveDataRun(poll) {
     const _jhT0 = Date.now();
     try {
@@ -1930,11 +1996,21 @@ class JarvisPanel extends HTMLElement {
       const _jhMsg = _jhPin ? { type: "jarvis/get_panel_data", area_id: _jhPin } : { type: "jarvis/get_panel_data" };
       if (poll) _jhMsg.poll = true;   // jh-panel-poll-230: the server may answer a poll from its short shared cache
       const result = await this._jhPanelCall(_jhMsg);
+      if (this.isConnected === false) return;
       const prev = this._liveData;
       this._liveData = result;
       this._liveDataErr = null;
       this._jhLiveAt = Date.now(); this._jhDelayed = false; this._jhDelayMark();   // jh-panel-poll-230
       this._jhBackoff(Date.now() - _jhT0 > 5000);
+      const jhDrawn = !(prev && prev.config) && (this._jhStoredTab() || this._currentTab === "residence");   // jh-firsttab-931: now, not after the calls below
+      if (jhDrawn) {
+        const find = () => this.shadowRoot && this.shadowRoot.getElementById("gsearch-input"), was = find();   // what is being typed in the search stays
+        const typed = was ? was.value : "", focus = !!was && this.shadowRoot.activeElement === was;
+        this._render();
+        const now = find();
+        if (now && typed) now.value = typed;
+        if (now && focus) now.focus();
+      }
       if (this._rotationInterval) {
         clearInterval(this._rotationInterval);
         this._rotationInterval = null;
@@ -1946,11 +2022,6 @@ class JarvisPanel extends HTMLElement {
         });
         this._activityData = logResult?.entries || [];
       } catch (_) { /* no entries yet — fine */ }
-
-      // Auto-refresh logs tab if active
-      if (this._currentTab === 'logs') {
-        this._fetchDebugLog();
-      }
 
       // Fetch cognitive core stats for dashboard
       try {
@@ -1997,14 +2068,15 @@ class JarvisPanel extends HTMLElement {
       // every motion event, that rebuilt the panel every few seconds, wiping
       // in-progress settings edits and yanking the log scroll. Never rebuild
       // while the user is on the settings or logs tab; defer until they return.
+      const shared = (x) => !!(x && x.config && x.config.jh_overview_cams_all === true);   // jh-camshare-913
       const structuralChange = !prev ||
-        prev.areas?.length !== result.areas?.length;
+        prev.areas?.length !== result.areas?.length || (this._jhNonAdmin() && shared(prev) !== shared(result));
       const interacting = this._currentTab === "settings" || this._currentTab === "logs"
         || this._currentTab === "memory" || this._currentTab === "suggestions" || this._currentTab === "system" || this._currentTab === "doctor" || this._currentTab === "virtualai";   // jh-doctor-538, jh-virtualai-723
-      if (structuralChange && !interacting) {
+      if (structuralChange && !interacting && !jhDrawn) {
         this._render();
       } else {
-        if (structuralChange) this._pendingRender = true; // owed once they leave
+        if (structuralChange && !jhDrawn) this._pendingRender = true; // owed once they leave
         this._patchLiveDom(result);
       }
     } catch (err) {
@@ -2031,6 +2103,7 @@ class JarvisPanel extends HTMLElement {
       const container = this.shadowRoot?.getElementById("debug-log-entries");
       if (!container) return;
       if (!entries.length) {
+        container._jhShown = false;
         container.innerHTML = '<div class="log-loading">No entries yet. Talk to JARVIS to generate log entries.</div>';
         return;
       }
@@ -2077,7 +2150,7 @@ class JarvisPanel extends HTMLElement {
       const sig = ordered.length + "|" +
         (first ? first.ts + first.msg : "") + "|" +
         (last ? last.ts + last.msg : "");
-      if (sig === this._lastLogSig && activeFilter === this._lastLogFilter && search === this._lastLogSearch) {
+      if (container._jhShown && sig === this._lastLogSig && activeFilter === this._lastLogFilter && search === this._lastLogSearch) {
         return; // unchanged — leave the DOM and the user's scroll position alone
       }
       const filterChanged = activeFilter !== this._lastLogFilter || search !== this._lastLogSearch;
@@ -2100,6 +2173,7 @@ class JarvisPanel extends HTMLElement {
         </div>`;
       }).join('') : `<div class="log-loading">No entries match${search ? ` "${this._esc(search)}"` : ''}${activeFilter !== 'all' ? ` in ${this._esc(activeFilter)}` : ''}.</div>`;
 
+      container._jhShown = true;   // jh-log-sig-780: this list on the page shows it; a redrawn page has a new, empty one
       this._lastLogSig = sig;
       this._lastLogFilter = activeFilter;
       this._lastLogSearch = search;
@@ -2114,6 +2188,8 @@ class JarvisPanel extends HTMLElement {
       }
     } catch (err) {
       const c = this.shadowRoot?.getElementById("debug-log-entries");
+      err = this._jhErrText(err);
+      if (c) c._jhShown = false;
       if (c) c.innerHTML = '<div class="log-entry-error" style="padding:12px;">Error loading logs: ' + this._esc(err) + '</div>';   // jh-r19-xss
     }
   }
@@ -2138,7 +2214,7 @@ class JarvisPanel extends HTMLElement {
       const res = await this._hass.callWS({ type: "jarvis/get_person_routines" });
       this._personRoutines = { groups: res?.routines || {} };
     } catch (err) {
-      this._personRoutines = { groups: {}, error: String(err) };
+      this._personRoutines = { groups: {}, error: this._jhErrText(err) };
     }
     this._personRoutinesLoaded = true;
     this._renderPersonRoutines();
@@ -2187,7 +2263,7 @@ class JarvisPanel extends HTMLElement {
         btn.disabled = true;
         try {
           await this._hass.callWS({ type: "jarvis/forget_person_routine", routine_id: rid });
-        } catch (err) { /* re-fetch below reflects the true state regardless */ }
+        } catch (err) { this._toast(`✗ routine not forgotten — ${this._jhErrText(err)}`, "err"); }
         this._fetchPersonRoutines();
       });
     });
@@ -2199,7 +2275,7 @@ class JarvisPanel extends HTMLElement {
       const res = await this._hass.callWS({ type: "jarvis/briefings", limit: 10 });
       this._briefings = { items: res?.briefings || [] };
     } catch (err) {
-      this._briefings = { items: [], error: String(err) };
+      this._briefings = { items: [], error: this._jhErrText(err) };
     }
     this._briefingsLoaded = true;
     this._renderBriefings();
@@ -2463,7 +2539,7 @@ class JarvisPanel extends HTMLElement {
       { label: "Quiet topics", tab: "settings", section: "learning", kw: "quiet topics hush be quiet fewer messages learned forget" },   // jh-quiet-533
       { label: "AI Models", tab: "settings", section: "voice", admin: 1, kw: "model provider llm" },
       { label: "Sentinel Rules", tab: "settings", section: "safety", kw: "sentinel rule" },
-    ].filter(x => !(_jhNa && x.admin));
+    ].filter(x => !(_jhNa && x.admin) && !(x.section === "cameras" && this._jhCamsHidden()));   // jh-camshare-913
   }
 
   // Switch tab (and, for Settings, the active sub-section) programmatically —
@@ -2494,6 +2570,7 @@ class JarvisPanel extends HTMLElement {
     const states = this._hass?.states || {};
     const ents = [];
     for (const eid of Object.keys(states).sort()) {
+      if (eid.startsWith("camera.") && this._jhCamsHidden()) continue;   // jh-camshare-913
       const name = String(this._entName(eid) || "");
       if (eid.toLowerCase().includes(query) || name.toLowerCase().includes(query)) {
         ents.push(eid);
@@ -2612,7 +2689,7 @@ class JarvisPanel extends HTMLElement {
    * mock if WS hasn't responded yet. Shapes returned to match _mockData().
    */
   _data() {
-    if (!this._liveData) return this._jhNoData();   // jh-panel-poll-230: never demo rooms as if they were real
+    if (!this._jhStored()) return this._jhNoData();   // jh-panel-poll-230: never demo rooms as if they were real
     const live = this._liveData;
     return {
       observer:   live.status.observer,
@@ -2662,6 +2739,7 @@ class JarvisPanel extends HTMLElement {
       // been reading undefined since it was added.
       suggestions: live.suggestions || [],
       goals: live.goals || [],
+      doorbell_training: live.doorbell_training || {},
     };
   }
 
@@ -3762,7 +3840,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     const name = (st && st.attributes && st.attributes.friendly_name) || eid;
     if (action === "stop") {
       const tunnel = /cloudflare|tunnel/i.test(name + " " + ((st && st.attributes.control) || ""));
-      if (!window.confirm("Stop " + name + "?" + (persist ? "\n\nIt stays off, also after the computer restarts, until it is switched on again." : "") + (tunnel ? "\n\nRemote access (the house's web address) stops with it until it is started again." : ""))) return;
+      if (!window.confirm("Stop " + name + "?" + (persist ? "\n\nIt stays off, also after the computer restarts, until it is switched on again." : "") + (tunnel ? "\n\nRemote access (the house's web address) stops with it until it is started again."
+        + (this._jhFromOutside() ? "\n\nYou are connected from outside: this page stops working at once, and you can only start it again at home." : "") : ""))) return;
     }
     this._jhSysBusySw = this._jhSysBusySw || {};
     this._jhSysBusySw[eid] = action;   // jh-svcpop-520: the action, so the popover says Stopping... / Starting...
@@ -3984,11 +4063,28 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     this._jhOaPaint();
   }
 
+  // jh-outside-900: this page came through the outside access. Never a local address, nor Nabu Casa's remote access, which does not run
+  // through it; the external address's host (its scheme or port may be saved wrongly) when one is set, else any other
+  _jhFromOutside() {
+    const c = (this._hass && this._hass.config) || {}, url = (u) => { try { return new URL(u); } catch (e) { return null; } };
+    const name = (u) => u.hostname.toLowerCase().replace(/\.$/, "");
+    const here = window.location, inside = url(c.internal_url), outer = url(c.external_url), host = name(here);
+    if (inside && inside.origin === here.origin && !(outer && outer.origin === inside.origin)) return false;
+    if (/^(?:.+\.)?localhost$|^[^.:]+$|(?:^|\.)fritz\.box$|\.(?:local|lan|home|internal|localdomain|home\.arpa|ui\.nabu\.casa)$/.test(host)
+      || /^(?:127|10|192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}$/.test(host)
+      || /^\[(?:::1|f[cd][0-9a-f]{2}:.*|fe[89ab][0-9a-f]:.*)\]$/.test(host)) return false;
+    return !outer || host === name(outer);
+  }
+
   async _jhOaToggle() {
     const eid = this._jhOaEid();
     if (!eid || this._jhOaBusy) return;
     if (this._jhOaNa()) { this._toast("✗ Outside access: Home Assistant does not answer for the app right now", "err"); return; }   // jh-outside-694
     const action = this._jhOaOn() ? "stop" : "start";
+    if (action === "stop" && this._jhFromOutside()) {   // jh-outside-893
+      const ask = "You are connected from outside.\n\nIf you switch OUTSIDE ACCESS off, this page stops working at once, and you can only switch it on again at home.\n\nSwitch it off?";
+      if (!window.confirm((this._uiStrings || {})[ask] || ask)) return;
+    }
     this._jhOaBusy = action;
     this._jhOaPaint();
     try {
@@ -4153,6 +4249,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     this._renderedOnce = true;
     this._pendingRender = false;
     this._jhDelayMark();   // jh-panel-poll-230: the delayed note survives a re-render
+    this._jhWaitMark();   // jh-firsttab-931
   }
 
   _updateLiveValues() {
@@ -4681,6 +4778,32 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       </div>`;
   }
 
+  // jh-eyes-841: the colour of the VIRTUAL AI head's mechanical eye, per assistant of Home Assistant (the names are those of COLOURS in virtual_ai.py)
+  _jhEyeRows(d) {
+    const c = (d && d.config) || {}, all = Array.isArray(c.jh_eye_assistants) ? c.jh_eye_assistants : [], saved = c.jh_eye_colours || {};
+    if (!all.length) return "";
+    const colours = [["", "Automatic"], ["red", "Red"], ["orange", "Orange"], ["blue", "Blue"], ["tricolour", "Blue, white and red in turn"], ["white", "Warm white"],
+      ["magenta", "Magenta"], ["cyan", "Cyan"], ["violet", "Violet"], ["yellow", "Yellow"]];
+    return `<div class="model-hint" style="margin-top:10px;">Eye colour of the head on the VIRTUAL AI tab, for each assistant you can pick there. JARVIS stays red; Automatic takes the next free colour.</div>`
+      + all.map((a) => `<div class="llm-url-row"><span class="llm-url-label jh-eyerow-880" style="flex:1 1 0;min-width:0;white-space:normal;overflow-wrap:anywhere;">${this._esc(a.name)}</span>
+          <select class="cfg-field jh-eye-sel" style="max-width:55%;min-width:0;" data-pipeline="${this._esc(a.id)}" aria-label="Eye colour of ${this._esc(a.name)}">${colours.map(([k, t]) => `<option value="${k}"${k === (saved[a.id] || "") ? " selected" : ""}>${t}</option>`).join("")}</select></div>`).join("");
+  }
+
+  _jhEyeWire() {
+    const all = [...(this.shadowRoot ? this.shadowRoot.querySelectorAll(".jh-eye-sel") : [])];
+    all.forEach((sel) => {
+      if (sel._jhWired) return;
+      sel._jhWired = true;
+      sel.addEventListener("change", async () => {
+        const value = {};
+        all.forEach((s) => { if (s.value) value[s.getAttribute("data-pipeline")] = s.value; });
+        try { await this._jhSaveWS({ type: "jarvis/update_config", key: "jh_eye_colours", value }); }
+        catch (err) { this._toast(`✗ eye colour — ${this._jhErrText(err)}`, "err"); }
+        if (this._liveData) await this._fetchAndRender();
+      });
+    });
+  }
+
   _jhPronounWire() {
     const card = this.shadowRoot && this.shadowRoot.getElementById("jh-pron-card");
     if (!card || card._jhWired) return;
@@ -4788,13 +4911,13 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       tuya: { key: "jh_opt_tuya", title: "Tuya lamp clean-up", sub: "Only with Tuya Local: hides the Music effect from the lamps and disables the scene preset selects, so the scenes from the Tuya app stay. Effect Off returns a lamp to its previous colour, and a lamp that dropped off the home network is controlled through the Tuya cloud until it is back (needs the Tuya integration too). Switching it off puts everything back. Admins only; the switch alone.", alone: true, tuya: true },
       assist: { key: "jh_opt_assist", title: "Assist history", sub: "Home Assistant's own Assist pop-up shows your last 50 messages again, per assistant, and keeps the conversation for a few minutes. Each login only sees its own; nothing is kept in the browser. A Clear history button is in the pop-up. Admins switch it on; the switch alone.", alone: true },   // jh-assist-history
       rooms: { key: "jh_opt_rooms", title: "Rooms dashboard", sub: "A Rooms dashboard for everyone: one drag-and-drop tab per room, the cameras big on top, then the room's devices packed in groups (presence & climate, lights, heaters, doors & windows, switches & media, modes & scripts, energy), the same on every tab and on a phone. Switching it on makes the dashboard; one that already has that address is kept exactly as it is. A tab JARVIS laid out follows the room by itself (new, moved, renamed and removed devices); once you edit a tab it is yours: a new device is only added to its group there (a new room gets a new tab), nothing you moved or deleted is touched or added again. Persons, phones, bank, chat and health readings are never on it. Admins only.", alone: true, rooms: true },   // jh-rooms-dashboard
-      apps: { key: "jh_opt_apps", title: "Apps lead names, rooms and devices", sub: "The phone apps you connected (Smart Life / Tuya, Tapo, and others that report names or rooms) lead, for every linked app account: a device takes its app name (renames and swaps follow), and its app room as its area. Rooms that are missing can be made; rooms no app has any more, and devices removed from their app, are only deleted when you switch that on below, with safeguards (an app must once have had the room, it must be empty and unused; a device must belong to that app alone and be gone twice in a row). Otherwise you get a notification. Hand-set names of app devices are replaced. Admins only.", alone: true, apps: true },   // jh-apps-lead
+      apps: { key: "jh_opt_apps", title: "Apps lead names, rooms and devices", sub: "The phone apps you connected (Smart Life / Tuya, Tapo, and others that report names) lead, for every linked app account: a device takes its app name (renames and swaps follow). Its app room becomes its area only with a Smart Life / Tuya login that reports rooms (see also Rooms follow SmartLife); a room changed in another app, such as Hue, IKEA or Sonos, is not followed, because Home Assistant no longer passes it on: change it in Home Assistant. Rooms that are missing can be made; rooms no app has any more, and devices removed from their app, are only deleted when you switch that on below, with safeguards (an app must once have had the room, it must be empty and unused; a device must belong to that app alone and be gone twice in a row). Otherwise you get a notification. Hand-set names of app devices are replaced. Admins only.", alone: true, apps: true },   // jh-apps-lead
       campreload: { key: "jh_opt_campreload", title: "Cameras keep one stream open", sub: "Home Assistant's own camera setting Preload stream is switched on for every ONVIF camera (new ones within 5 minutes): pictures then come from one open stream instead of a new camera connection each, so cameras that allow only one or two connections stop showing grey pictures. Cameras on the keep-off list below are left out. Switching it off switches off exactly what it switched on. Admins only.", alone: true, jhText: "_jhCamPreText" },   // jh-campreload
       lockout: { key: "jh_opt_lockout", title: "Login protection", sub: "After repeated failed logins an address is locked for a while instead of Home Assistant's permanent ban: a real login of this home 1 minute first, growing, never for good; unknown visitors and bots longer. A login log with a rough place per address (from a local file, nothing is looked up online) and alerts to the administrators' own phones. The proxy and the last administrator's home-network address are never locked. A Login protection page (administrators only) appears in the sidebar. Admins only.", alone: true, jhText: "_jhLockText" },   // jh-login-guard
       noads: { key: "jh_opt_noads", title: "Hide HA Cloud adverts", sub: "For homes that do not use Home Assistant Cloud: its adverts (the Get the best assistant card under Voice assistants, trial notices with a register link) are hidden for every login. Nothing else is hidden; the Home Assistant Cloud page itself stays. Admins only; the switch alone.", alone: true },   // jh-noads
       presence: { key: "jh_opt_presence", title: "Presence lighting", sub: "One automation per room with a presence sensor and lamps (Settings > Automations, label \"JARVIS presence lighting\", yours to edit): someone comes in and every lamp is off: the room comes back exactly as it was left, or the lamps go on when it is dark (the room's light sensor or the sun); empty for the minutes below: the lamps are remembered (brightness, colour, effect) and switched off. A lamp switched by hand holds the room until it has been empty for the minutes below, so it never fights you; a lamp that comes back on after a power cut goes off in an empty room; an empty room also switches off lamps labelled \"Stays on when dark\". Night mode per room: an on/off helper in the room with the label \"Night mode\", or the night window in the automation. Rooms labelled \"Own presence automation\" and lamps labelled \"No presence lighting\" are left alone. Switching it off switches the automations off. Admins only.", alone: true, presence: true },   // jh-presence-188
       away: { key: "jh_opt_away", title: "Away pack", sub: "Three automations (label \"JARVIS away pack\", yours to edit): when the last resident leaves (people with the not-resident label do not count) every lamp is remembered and switched off, and everything labelled \"Off when away\" or \"Heater\" goes off, never \"Manual heater\"; a door or window that opens while nobody is home sends an alert with a camera picture of that room; coming home brings the dark rooms back as they were. Alerts go to the phones of the people labelled below (nobody labelled: the administrators), Android channel \"Alerts\"; automations of your own can use the action jarvis.notify_admins. Admins only.", alone: true, away: true },   // jh-away-189
-      whereis: { key: "jh_opt_whereis", title: "Where is each person", sub: "Two helpers (JARVIS people in rooms, Home Assistant started) and five automations (label \"JARVIS where is each person\", yours to edit) keep the room of each person who is home: alone at home: the room where presence was last seen; several at home: face recognition, the last device or app use, or a move when one room empties and exactly one other room fills. A room with someone nobody could name shows as SOMEONE. People with the not-resident label are only placed where they just acted. The Residence map shows each person in their room: administrators and the person see the name, other logins SOMEONE (unless location sharing is household). Admins only.", alone: true, jhText: "_jhWhereisText" },   // jh-whereis-198
+      whereis: { key: "jh_opt_whereis", title: "Where is each person", sub: "Two helpers (JARVIS people in rooms, Home Assistant started) and five automations (label \"JARVIS where is each person\", yours to edit) keep the room of each person who is home: alone at home: the room where presence was last seen; several at home: face recognition, the last device or app use, or a move when one room empties and exactly one other room fills. A room with someone nobody could name shows as SOMEONE. People with the not-resident label are only placed where they just acted. The Residence map shows each person in their room: administrators and the person see the name, other logins SOMEONE (unless location sharing is household). SOMEONE hides the name on the map only: the helper with the rooms can be read by every login. Admins only.", alone: true, jhText: "_jhWhereisText" },   // jh-whereis-198
       health: { key: "jh_opt_health", title: "Sensor health alerts", sub: "One automation (label \"JARVIS sensor health\", yours to edit): every 10 minutes, a Zigbee / Z-Wave sensor or any battery device that is offline for 15 minutes, or sent nothing for 4 hours, is pushed once to the admin alerts phones and listed in the bell; it is forgotten when it recovers. The label \"No health alerts\" leaves an entity out. Admins only.", alone: true, jhText: "_jhHealthText" },   // jh-health-199
       heating: { key: "jh_opt_heating", title: "Presence heating", sub: "One automation, \"Room heating (all heater rooms)\" (label \"JARVIS presence heating\", yours to edit), heats every room with a heater and a presence sensor, found live by area: a plug heater (switch labelled \"Heater\": the plug is the heating), a remote-controlled heater (climate labelled \"Heater\": heat / off, its power level set to medium when it starts from off, its plug only ever switched on) or a self-regulating heater (switch labelled \"Self-regulating heater\": presence only). Plug and remote-controlled heaters need a temperature sensor in the room; rooms that lack a sensor are listed in a notification. Each heater room gets a slider \"<Room> heating target\" (label \"Heating target\", on the Rooms dashboard under Heaters); hysteresis, the default target and \"Heating: presence before start\" (5 minutes: walking through never starts a heater) are helpers too. Off at once when the room is empty or a door or window is open (also those labelled \"Affects heating: <room>\"). Night mode ignores presence gaps. A heater switched by hand pauses its room for 2 hours. \"Manual heater\" is never switched. Admins only.", alone: true, jhText: "_jhHeatingText" },   // jh-heating-200 / jh-heat-290
       report: { key: "jh_opt_report", title: "Morning report", sub: "One automation (label \"JARVIS morning report\", yours to edit): once a day, at the wake time (an entity labelled \"Wake time\") or at report_time (08:00), ONE quiet message (the Info channel) to the admin phones with only what needs attention: devices offline for 30 minutes (not those labelled \"Offline is normal\"), integrations failing, low batteries, heaters on for 6 hours, and watchdog findings. Nothing to report: \"All fine\". Admins only.", alone: true, jhText: "_jhReportText" },   // jh-report-480
@@ -5351,7 +5474,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           <div class="cfg-row"><label>Voice "Identify yourself." <span class="mode-bind-sub">once when the login page opens; if the browser blocks sound, on the first tap or key press</span></label><button class="toggle-btn ${c.jh_login_voice !== false ? "on" : "off"}" data-cfg-key="jh_login_voice" data-cfg-val="${c.jh_login_voice !== false ? "false" : "true"}">${c.jh_login_voice !== false ? "ON" : "OFF"}</button></div>
           <div class="cfg-row"><!-- jh-login-mm --><label>Multimedia login <span class="mode-bind-sub">adds a JARVIS | Multimedia switch to the login screen; with Multimedia selected, LOG IN checks the Home Assistant name and password and signs the user in at the address below (needs a sign-in service there that answers /jarvis-signin/check; see the Clean Jarvis docs)</span></label><button class="toggle-btn ${c.jh_login_multimedia === true ? "on" : "off"}" data-cfg-key="jh_login_multimedia" data-cfg-val="${c.jh_login_multimedia === true ? "false" : "true"}">${c.jh_login_multimedia === true ? "ON" : "OFF"}</button></div>
           ${c.jh_login_multimedia === true ? `<div class="cfg-row"><label>Multimedia address <span class="mode-bind-sub">like https://home.example.com:88 (no path); the switch only appears when this is filled in</span></label><input class="cfg-field cfg-text" type="text" data-cfg-key="jh_login_multimedia_url" value="${this._esc(c.jh_login_multimedia_url || "")}" placeholder="https://home.example.com:88" aria-label="Multimedia address"></div><div class="cfg-row"><label>Multimedia address from outside <span class="mode-bind-sub">optional: the public address of the same Multimedia (like https://media.example.com); a login page opened from a public address uses it, at home the address above</span></label><input class="cfg-field cfg-text" type="text" data-cfg-key="jh_login_multimedia_outside_url" value="${this._esc(c.jh_login_multimedia_outside_url || "")}" placeholder="https://media.example.com" aria-label="Multimedia address from outside"></div>` : ""}` : ""}
-          ${f === "overview" && admin && on ? `<div class="cfg-row"><!-- jh-overview-cams (step 158) --><label>Cameras for everyone <span class="mode-bind-sub">off: only administrators see the cameras; applied at the next update, within 5 minutes</span></label><button class="toggle-btn ${c.jh_overview_cams_all === true ? "on" : "off"}" data-cfg-key="jh_overview_cams_all" data-cfg-val="${c.jh_overview_cams_all === true ? "false" : "true"}">${c.jh_overview_cams_all === true ? "ON" : "OFF"}</button></div>` : ""}
+          ${f === "overview" && admin ? `<div class="cfg-row"><!-- jh-overview-cams (step 158), jh-camshare-913 --><label>Cameras for everyone <span class="mode-bind-sub">the JARVIS panel and the Home overview, for every login; off: only administrators see the cameras there. The panel follows at its next update or a page reload, the Home overview within 5 minutes</span></label><button class="toggle-btn ${c.jh_overview_cams_all === true ? "on" : "off"}" data-cfg-key="jh_overview_cams_all" data-cfg-val="${c.jh_overview_cams_all === true ? "false" : "true"}">${c.jh_overview_cams_all === true ? "ON" : "OFF"}</button></div>` : ""}
           ${f === "rooms" && admin && on ? `<div class="cfg-row"><!-- jh-rooms-dashboard --><label>Dashboard address <span class="mode-bind-sub">lower case with a hyphen; an existing dashboard there is kept as it is</span></label><input class="cfg-field jh-rooms-url-in" type="text" maxlength="64" aria-label="Rooms dashboard address" value="${this._esc(c.jh_rooms_url || "dashboard-rooms")}"></div>
           <div class="cfg-row"><label>Cameras for everyone <span class="mode-bind-sub">off: new camera sections only administrators see</span></label><button class="toggle-btn ${c.jh_rooms_cams_all === true ? "on" : "off"}" data-cfg-key="jh_rooms_cams_all" data-cfg-val="${c.jh_rooms_cams_all === true ? "false" : "true"}">${c.jh_rooms_cams_all === true ? "ON" : "OFF"}</button></div>
           <div class="cfg-row"><!-- jh-rooms-layout-270 --><label>Arrange all tabs again <span class="mode-bind-sub">every room tab laid out afresh (cameras on top, groups packed) and following its room again; replaces your own arrangement of the room tabs</span></label><button class="toggle-btn jh-rooms-arrange" aria-label="Arrange all Rooms tabs again">ARRANGE</button></div>` : ""}
@@ -5641,6 +5764,14 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       .filter(Boolean);
   }
 
+  // jh-num-780: a typed number, with a decimal point or comma. Empty = null (back to the default). Throws on anything else.
+  _cfgNum(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s) return null;
+    if (!/^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/.test(s)) throw new Error('not a number');
+    return Number(s.replace(',', '.'));
+  }
+
   // Parse a settings field holding a JSON object/array (settings-audit map
   // overrides, 9.166.0). Empty = {} (an empty map, the usual default). Throws on
   // invalid JSON so the caller can abort the save and warn instead of storing junk.
@@ -5890,29 +6021,12 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       const models = (res && res.models) || [];
       let opts = '';
       if (models.length) {
-        // Self-heal: if the saved model isn't in the provider's live list anymore
-        // (e.g. Groq rotated it out), switch to an available one and persist it —
-        // so a stale/deprecated default can't silently break the connection.
-        if (cur && !models.includes(cur)) {
-          const cfgKey = selectEl.getAttribute('data-cfg-key');
-          const heal = this._pickHealModel(models, cfgKey);
-          if (heal && cfgKey) {
-            this._saveConfig(cfgKey, heal);
-            selectEl.setAttribute('data-current', heal);
-            this._toast(`Model set to ${heal} \u2014 the previous one is no longer offered by ${provider}`, 'ok');
-            opts += models.map(m =>
-              `<option value="${this._esc(m)}"${m === heal ? ' selected' : ''}>${this._esc(m)}</option>`).join('');
-          } else {
-            // no suitable replacement (e.g. no multimodal model available) — keep
-            // the current value but flag it so the user picks one.
-            opts += `<option value="${this._esc(cur)}" selected>${this._esc(cur)} \u2014 unavailable, pick one</option>`;
-            opts += models.map(m =>
-              `<option value="${this._esc(m)}">${this._esc(m)}</option>`).join('');
-          }
-        } else {
-          opts += models.map(m =>
-            `<option value="${this._esc(m)}"${m === cur ? ' selected' : ''}>${this._esc(m)}</option>`).join('');
-        }
+        // jh-model-keep-780: opening Settings never changes the saved model. One the provider does not list (a custom name, one that is
+        // being fetched again) stays selected and is marked; "name" and "name:latest" are the same model.
+        const listed = models.find(m => m === cur) || models.find(m => m === cur + ':latest' || m + ':latest' === cur);
+        if (cur && !listed) opts += `<option value="${this._esc(cur)}" selected>${this._esc(cur)} \u2014 unavailable, pick one</option>`;
+        opts += models.map(m =>
+          `<option value="${this._esc(m)}"${m === listed ? ' selected' : ''}>${this._esc(m)}</option>`).join('');
       } else {
         const err = res && res.error ? ` — ${String(res.error).slice(0, 48)}` : '';
         opts += (cur ? `<option value="${this._esc(cur)}" selected>${this._esc(cur)}</option>` : '');
@@ -6112,6 +6226,85 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       </div>`;
   }
 
+  // jh-goals-782: the goals card alone is drawn again after a change; a text begun in its field stays
+  async _jhGoalsRefresh() {
+    await this._fetchLiveData();
+    const old = this._currentTab === "dashboard" && this._liveData && this.shadowRoot?.querySelector(".goal-new")?.closest(".panel");
+    if (!old) return;
+    const t = document.createElement("template");
+    t.innerHTML = this._renderGoals(this._data());
+    const card = t.content.firstElementChild, was = old.querySelector(".goal-new-input"), now = card.querySelector(".goal-new-input");
+    const typing = this.shadowRoot.activeElement === was;
+    if (was && now) now.value = was.value;
+    old.replaceWith(card);
+    this._localizeDOM(card);
+    this._jhGoalsWire();
+    if (typing && now) now.focus();
+  }
+
+  _jhGoalsWire() {
+    // Goals: cancel an active goal
+    this.shadowRoot.querySelectorAll(".goal-cancel").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        const card = e.currentTarget.closest(".goal");
+        const gid = parseInt(card?.getAttribute("data-goal-id"), 10);
+        if (!this._hass || isNaN(gid)) return;
+        btn.disabled = true;
+        try {
+          await this._hass.callWS({ type: "jarvis/goal_action", goal_id: gid, action: "cancel" });
+          this._toast("✓ goal cancelled", "ok");
+          await this._jhGoalsRefresh();
+        } catch (err) {
+          this._toast(`✗ cancel — ${err?.message || err}`, "err");
+          btn.disabled = false;
+        }
+      });
+    });
+
+    // Goals: delete a finished/cancelled goal (tidy the list)
+    this.shadowRoot.querySelectorAll(".goal-delete").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        const card = e.currentTarget.closest(".goal");
+        const gid = parseInt(card?.getAttribute("data-goal-id"), 10);
+        if (!this._hass || isNaN(gid)) return;
+        btn.disabled = true;
+        try {
+          await this._hass.callWS({ type: "jarvis/goal_action", goal_id: gid, action: "delete" });
+          this._toast("✓ goal deleted", "ok");
+          await this._jhGoalsRefresh();
+        } catch (err) {
+          this._toast(`✗ delete — ${err?.message || err}`, "err");
+          btn.disabled = false;
+        }
+      });
+    });
+
+    // Goals: write in a new goal from the panel
+    const goalInput = this.shadowRoot.querySelector(".goal-new-input");
+    const goalBtn = this.shadowRoot.querySelector(".goal-new-btn");
+    const submitGoal = async () => {
+      const outcome = (goalInput?.value || "").trim();
+      if (!this._hass || !outcome) return;
+      if (goalBtn) goalBtn.disabled = true;
+      if (goalInput) goalInput.disabled = true;
+      try {
+        await this._hass.callWS({ type: "jarvis/goal_action", action: "create", outcome });
+        this._toast("✓ goal added", "ok");
+        if (goalInput) goalInput.value = "";
+        await this._jhGoalsRefresh();
+      } catch (err) {
+        this._toast(`✗ add — ${err?.message || err}`, "err");
+      } finally {
+        if (goalBtn) goalBtn.disabled = false;
+        if (goalInput) goalInput.disabled = false;
+      }
+    };
+    goalBtn?.addEventListener("click", submitGoal);
+    goalInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); submitGoal(); }
+    });
+  }
+
   _renderComposer() {
     // Natural-language automation composer: describe → draft (validated, not
     // installed) → review → install. Reuses the same validation the chat
@@ -6159,13 +6352,13 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     const w = this._jhWeekly;
     if (w === undefined && !this._jhWeeklyLoading) {
       this._jhWeeklyLoading = true;
-      this._hass.callWS({ type: 'jarvis/weekly_review' }).then(r => { this._jhWeekly = r; this._jhWeeklyLoading = false; this._render(); })
+      this._hass.callWS({ type: 'jarvis/weekly_review' }).then(r => { this._jhWeekly = r; this._jhWeeklyLoading = false; this._jhWeeklyShow(); })
         .catch(() => { this._jhWeekly = null; this._jhWeeklyLoading = false; });
     }
     if (!w) return '';
     if (w.advising && !this._jhAdviceT) {   // jh-advice-718: JARVIS is still writing: look again while this tab is open
-      this._jhAdviceT = setTimeout(() => this._hass.callWS({ type: 'jarvis/weekly_review' }).then(r => { this._jhWeekly = r; })
-        .catch(() => { w.advising = false; }).then(() => { this._jhAdviceT = 0; this._render(); }), 4000);
+      const t = this._jhAdviceT = setTimeout(() => this._hass.callWS({ type: 'jarvis/weekly_review' }).then(r => { this._jhWeekly = r; })
+        .catch(() => { w.advising = false; }).then(() => { if (this._jhAdviceT === t) this._jhAdviceT = 0; this._jhWeeklyShow(); }), 4000);
     }
     const st = w.settings || {}, days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
     const hours = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0') + ':00');
@@ -6188,6 +6381,52 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       ${props || '<div class="meta">No proposals right now.</div>'}
       ${w.report ? `<details><summary>Last report</summary><pre class="sug-yaml">${this._esc(w.report)}</pre></details>` : ''}
     </div>`;
+  }
+
+  // jh-weekly-quiet-780: only the Weekly review card is drawn again, and only while its tab is open: what is typed elsewhere stays
+  _jhWeeklyShow(force) {
+    if (this.isConnected === false || this._currentTab !== 'suggestions' || !this.shadowRoot) return;
+    const html = this._jhWeeklyCard(), old = this.shadowRoot.querySelector('.jh-weekly-511');
+    if (!html || (old && !force && old._jhHtml === html)) return;
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    const card = t.content.firstElementChild;
+    card._jhHtml = html;
+    if (old) {
+      const open = old.querySelector('details[open]'), rep = card.querySelector('details');
+      if (open && rep) rep.open = true;
+      old.replaceWith(card);
+    } else {
+      const next = this.shadowRoot.querySelector('.sug-composer');
+      if (!next) return;
+      next.before(card);
+    }
+    this._localizeDOM(card);
+    this._jhWeeklyWire();
+  }
+
+  _jhWeeklyWire() {
+    // jh-weekly-511: the Weekly review card (switch, day, hour, run now, approve / dismiss)
+    this.shadowRoot.querySelectorAll('.jh-weekly-511 [data-wk]').forEach(el => {
+      const kind = el.getAttribute('data-wk'), card = el.closest('[data-wk-id]');
+      const reload = async () => { try { this._jhWeekly = await this._hass.callWS({ type: 'jarvis/weekly_review' }); } catch (e) { /* keep */ } this._jhWeeklyShow(true); };
+      const set = async (extra) => {
+        try { await this._hass.callWS(Object.assign({ type: 'jarvis/weekly_review_settings' }, extra)); await reload(); }
+        catch (err) { this._toast(`\u2717 weekly review \u2014 ${err?.message || err}`, 'err'); }
+      };
+      if (kind === 'toggle') el.addEventListener('click', () => set({ enabled: !((this._jhWeekly || {}).settings || {}).enabled }));
+      else if (kind === 'advice') el.addEventListener('click', () => set({ advice: !((this._jhWeekly || {}).settings || {}).advice }));
+      else if (kind === 'day') el.addEventListener('change', () => set({ day: parseInt(el.value, 10) }));
+      else if (kind === 'hour') el.addEventListener('change', () => set({ hour: parseInt(el.value, 10) }));
+      else if (kind === 'run') el.addEventListener('click', () => { el.disabled = true; set({ run_now: true }); });
+      else if (card) el.addEventListener('click', async () => {
+        try {
+          const res = await this._hass.callWS({ type: 'jarvis/weekly_review_action', proposal_id: card.getAttribute('data-wk-id'), action: kind });
+          this._toast(kind === 'approve' ? (res.ok ? '\u2713 applied (backup kept)' : '\u2717 not applied: ' + (res.reason || '')) : '\u2713 dismissed', res.ok === false ? 'err' : 'ok');
+        } catch (err) { this._toast(`\u2717 weekly review \u2014 ${err?.message || err}`, 'err'); }
+        await reload();
+      });
+    });
   }
 
   _renderSuggestions(d) {
@@ -6414,12 +6653,15 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     const low = (v) => String(v || "").trim().toLowerCase(), byName = {};
     Object.values(areas).forEach(a => { if (a && a.area_id && !(low(a.name) in byName)) byName[low(a.name)] = a.area_id; });
     Object.values(areas).forEach(a => (a && a.aliases || []).forEach(al => { if (!(low(al) in byName)) byName[low(al)] = a.area_id; }));
-    Object.keys(out).forEach(k => {
+    Object.keys(out).forEach(k => {   // jh-plan-check-781: no floor or room without content, and every room has a name
+      if (!out[k] || typeof out[k] !== 'object') { delete out[k]; return; }
+      if (Array.isArray(out[k].rooms)) out[k].rooms = out[k].rooms.filter(r => r && typeof r === 'object');
       const rooms = (out[k] && Array.isArray(out[k].rooms)) ? out[k].rooms : (Array.isArray(out[k]) ? out[k] : []);
       rooms.forEach(r => {
         if (!r || typeof r !== "object") return;
         if ((!r.area_id || !areas[r.area_id]) && r.type !== "stairs" && r.type !== "door" && byName[low(r.name)]) r.area_id = byName[low(r.name)];
         if (r.area_id && areas[r.area_id] && areas[r.area_id].name) r.name = String(areas[r.area_id].name);
+        if (typeof r.name !== 'string') r.name = String(r.name == null ? '' : r.name);
       });
     });
     return out;
@@ -6433,7 +6675,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       if (raw) {
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
         if (parsed && typeof parsed === 'object' && Object.keys(parsed).length) {
-          return this._jhPlanLive(parsed);   // jh-dyn-267: rooms by area id, current names
+          const live = this._jhPlanLive(parsed);   // jh-dyn-267: rooms by area id, current names
+          if (Object.keys(live).length) return live;
         }
       }
     } catch (_) {}
@@ -6461,7 +6704,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       const out = {};
       Object.keys(el || {}).forEach(fk => {
         if (!Array.isArray(el[fk])) { out[fk] = el[fk]; return; }
-        const a = roomsOf(saved, fk), b = roomsOf(live, fk);
+        const a = roomsOf(saved, fk).filter(r => r && typeof r === 'object'), b = roomsOf(live, fk);
         out[fk] = el[fk].map(e => {
           if (!e || !e.room) return e;
           let i = e.area_id ? b.findIndex(r => r && r.area_id === e.area_id) : -1;
@@ -6819,7 +7062,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   }
   _cameraEntityOptions(selected) {
     const states = this._hass?.states || {};
-    const eids = Object.keys(states).filter(e => e.startsWith('camera.')).sort();
+    const eids = this._jhCamsHidden() ? [] : Object.keys(states).filter(e => e.startsWith('camera.')).sort();   // jh-camshare-913
     if (selected && !eids.includes(selected)) eids.unshift(selected);
     const opts = eids.map(e => {
       const st = states[e];
@@ -7161,9 +7404,9 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     };
     return T[style] || T.cape_cod;
   }
-  _houseSpec() {
+  _houseSpec(mine) {   // jh-house-style-781: mine = the Residence tab, in this login's own style; the editor's preview shows the household's
     const c = this._data().config || {};
-    const style = c.residence_style || 'cape_cod';
+    const style = (mine && !this._jhResidenceExt() ? this._residenceStyle() : c.residence_style) || 'cape_cod';
     const sd = this._styleDefaults(style);
     const num = (v) => (v === '' || v == null ? null : Number(v));
     const fEx = num(c.dormers_front), rEx = num(c.dormers_rear);
@@ -7207,7 +7450,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       try { if (_jhExt.render.call(this, mount) === true) return; } catch (e) { console.warn('JARVIS: residence style failed', e); }
     }
     const floor = this._house3dFloor();
-    const spec = this._houseSpec();
+    const spec = this._houseSpec(true);
     const plan = this._house3dPlan();
     const elements = this._house3dElements();
     const garage = this._house3dGarage();
@@ -7503,7 +7746,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     const cur = mine ? this._residenceStyle() : ((d.config && d.config.residence_style) || null);
     if (window.JarvisResidenceModelsOnly && Object.keys(window.JarvisResidenceModels || {}).length) {   // jh-r35-priv-empty
       const priv = window.JarvisResidenceModels || {};
-      const active = this._residenceStyle();
+      const active = !mine && priv[cur] ? cur : this._residenceStyle();   // Settings shows the household's
       return Object.keys(priv).map(k =>
         '<option value="' + this._esc(k) + '"' + (k === active ? ' selected' : '') + '>' + this._esc((priv[k] && priv[k].label) || k) + '</option>'
       ).join('');
@@ -7567,10 +7810,12 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         if (ds.value === 'auto') { if (_jhCan && map[_jhCan] === 'none') delete map[_jhCan]; }
         else if (ds.value) map[ds.value] = eid;
         else if (_jhCan && !map[_jhCan]) map[_jhCan] = 'none';
-        if (this._liveData && this._liveData.config) this._liveData.config.door_mapping = map;
-        this._build3DHouse();
-        this._toast('\u25c9 Door mapping updated', 'ok');
-        try { await this._saveConfig('door_mapping', JSON.stringify(map)); } catch (_) {}
+        try {
+          await this._jhSaveWS({ type: 'jarvis/update_config', key: 'door_mapping', value: JSON.stringify(map) });
+          if (this._liveData && this._liveData.config) this._liveData.config.door_mapping = map;
+          this._build3DHouse();
+          this._toast('\u25c9 Door mapping updated', 'ok');
+        } catch (err) { this._toast(`\u2717 Door mapping not saved: ${this._jhErrText(err)}`, 'err'); }
         this._jhDoorRefresh();
       });
     });
@@ -7782,12 +8027,14 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     let own = false;   // a residence model of its own: the generic positions are not used
     try { own = typeof this._jhResidenceExt === 'function' && !!this._jhResidenceExt(); } catch (e) { own = false; }
     const slots = own ? [] : this._doorSlots();
+    const ro = this._jhNonAdmin() ? ' disabled title="Only an administrator can change this"' : '';   // jh-doors-ro-843
     const rows = this._jhDoors(map).map((x) => {
-      const at = slots.find(([slot]) => map[slot] === x.eid);
+      const at = slots.find(([slot]) => map[slot] === x.eid)
+        || (map.garage === x.eid && !map.garage_1 ? slots.find(([slot]) => slot === 'garage_1') : undefined);   // mapped before the bays were counted; bay 1 is drawn from it
       // jh-r16-doors: the slot the backend gives it by itself is shown as such ('(auto)'); 'not on the 3D house' only when true
       const can = at ? '' : this._jhDoorAuto(x.eid, map, slots, true), auto = can && !map[can] ? can : '';
       const canLbl = can ? ((slots.find(([s]) => s === can) || [can, can])[1]) : '';
-      const pick = own ? '' : `<select class="door-map-sel" data-door-eid="${this._esc(x.eid)}" aria-label="Where ${this._esc(x.name)} is on the 3D house">`
+      const pick = own ? '' : `<select class="door-map-sel" data-door-eid="${this._esc(x.eid)}" aria-label="Where ${this._esc(x.name)} is on the 3D house"${ro}>`
         + (can ? `<option value="auto"${auto ? ' selected' : ''}>3D house: ${this._esc(canLbl)} (auto)</option>` : '')
         + `<option value=""${at || auto ? '' : ' selected'}>\u2014 not on the 3D house \u2014</option>`
         + slots.map(([slot, label]) => `<option value="${this._esc(slot)}"${at && at[0] === slot ? ' selected' : ''}>3D house: ${this._esc(label)}</option>`).join('')
@@ -7798,6 +8045,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     }).join('');
     return `<div class="door-map"><div class="door-map-head">DOORS \u00b7 your door and window sensors`
       + (own ? '' : ` <span class="door-map-hint">(where each is on the 3D house is optional)</span>`) + `</div>`
+      + (ro && !own && rows ? '<div class="jh-ro-note">Only an administrator can change this</div>' : '')   // jh-doorlist-892
       + `<div class="door-map-grid">${rows || '<div class="door-map-none">No door or window sensors found.</div>'}</div></div>`;
   }
 
@@ -7926,6 +8174,26 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   }
   _fpDim(u) { return this._fpToReal(u) + (this._fpUnits() === 'metric' ? 'm' : "'"); }
 
+  // jh-plan-check-781: what the editor needs of a floor plan file: floors with rooms that have a name and a place
+  _jhPlanOk(plan) {
+    const obj = (v) => !!v && typeof v === 'object' && !Array.isArray(v), num = (v) => typeof v === 'number' && Number.isFinite(v);
+    const points = (p) => Array.isArray(p) && p.every(q => Array.isArray(q) && num(q[0]) && num(q[1]));
+    const room = (r) => obj(r) && typeof r.name === 'string' && (r.points == null || points(r.points))
+      && ((r.points && r.points.length >= 3) || ['x', 'y', 'w', 'h'].every(k => num(r[k])));
+    return obj(plan) && Object.keys(plan).length > 0 && Object.values(plan).every(f => obj(f)
+      && (f.rooms == null || (Array.isArray(f.rooms) && f.rooms.every(room)))
+      && (f.labels == null || (Array.isArray(f.labels) && f.labels.every(obj)))
+      && (f.viewBox == null || typeof f.viewBox === 'string'));
+  }
+
+  _jhFloorEditorHtml(d) {   // a plan that cannot be drawn takes only its own card down, not the whole of Settings
+    try { return this._renderFloorPlanEditor(d); }
+    catch (err) {
+      console.error('JARVIS panel: floor plan editor failed', err);
+      return '<div class="appliance-intro">The saved floor plan could not be drawn, so it cannot be changed here.</div>';
+    }
+  }
+
   _renderFloorPlanEditor(d) {
     const plan = this._getEditingPlan();
     const floor = this._editorFloor || '1f';
@@ -8050,7 +8318,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     return doms.map(dm => `<option value="${this._esc(dm)}">${this._esc(dm)}</option>`).join('');
   }
   _labelDatalist() {
-    const labels = (this._data() && this._data().available_labels) || [];
+    const labels = (this._data().config || {}).available_labels || [];
     return labels.map(l => `<option value="${this._esc(l.name)}">${this._esc(l.name)}</option>`).join('');
   }
   async _exclSave(key, arr) {
@@ -8697,7 +8965,13 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         <button class="cam-diag-btn" id="cam-diag-btn" title="Probe this camera's frame sources end-to-end">DIAG</button>
         <span class="side" id="cam-state">◉ LIVE</span>
       </div>
-      <div class="cam-sel" id="cam-sel"></div>
+      <div class="jh-cam-tabs">
+        <div class="cam-sel" id="cam-sel"></div>
+        <div class="jh-cam-move" id="cam-move" role="group" aria-label="Order of the camera tabs" hidden>
+          <button type="button" data-move="-1"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <button type="button" data-move="1"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7"/></svg></button>
+        </div>
+      </div>
       <div class="cam-feed" id="cam-feed">
         <div class="cam-none">NO CAMERA SELECTED</div>
         <div class="cam-tag" id="cam-tag"></div>
@@ -8825,7 +9099,9 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   </div>
   ` : ''}
 
-  ${this._currentTab === 'faces' ? `
+  ${this._jhWaitPage()}
+
+  ${this._currentTab === 'faces' && this._jhStored() ? `
   <!-- ═══ FACES TAB (#140) ═══ -->
   <div class="faces-page">
     <div class="panel faces-panel">
@@ -8866,7 +9142,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   </div>
   ` : ''}
 
-  ${this._currentTab === 'settings' ? `
+  ${this._currentTab === 'settings' && this._jhStored() ? `
   <!-- ═══ SETTINGS TAB ═══ -->
   <div class="settings-page">
 
@@ -8978,7 +9254,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         <div class="toggle-list">
           <div class="toggle-row">
             <span class="toggle-label">Announcements</span>
-            <span class="toggle-desc">Master switch — all proactive speech</span>
+            <span class="toggle-desc"><span>Master switch — all proactive speech</span> <span>Critical alerts are always spoken.</span></span>
             <button class="toggle-btn ${(d.config?.announcements_enabled) ? 'on' : 'off'}"
               data-cfg-key="announcements_enabled"
               data-cfg-val="${(d.config?.announcements_enabled) ? 'false' : 'true'}">
@@ -8987,7 +9263,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           </div>
           <div class="toggle-row">
             <span class="toggle-label">Notifications only</span>
-            <span class="toggle-desc">Mute speakers — proactive announcements go to your phone/text instead (incl. critical). No unsolicited speaker interruptions.</span>
+            <span class="toggle-desc">Mute speakers — proactive announcements go to your phone/text instead. Critical alerts are still spoken.</span>
             <button class="toggle-btn ${(d.config?.announce_notify_only) ? 'on' : 'off'}"
               data-cfg-key="announce_notify_only"
               data-cfg-val="${(d.config?.announce_notify_only) ? 'false' : 'true'}">
@@ -9024,7 +9300,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           <div class="toggle-row">
             <span class="toggle-label">Nighttime cover securing</span>
             <span class="toggle-desc">What JARVIS may close on its own at night once the house is asleep. <b>Doors, garage &amp; gate only</b> (default) secures perimeter openings but never rolls a motorized shutter/blind/shade down over a window or patio door you might need as a fire exit. <b>Every open cover</b> restores the old behaviour. <b>Never close covers</b> leaves them alone (locks still auto-lock). Excluded entities are never touched in any mode.</span>
-            <select class="cfg-field" data-cfg-key="nighttime_lockdown_covers">${this._optsLabeled([['secure','Doors, garage &amp; gate only (default)'],['all','Every open cover (legacy)'],['off','Never close covers']], d.config?.nighttime_lockdown_covers || 'secure')}</select>
+            <select class="cfg-field" data-cfg-key="nighttime_lockdown_covers">${this._optsLabeled([['secure','Doors, garage & gate only (default)'],['all','Every open cover (legacy)'],['off','Never close covers']], d.config?.nighttime_lockdown_covers || 'secure')}</select>
           </div>
           <div class="toggle-row">
             <span class="toggle-label">Cognition</span>
@@ -9216,7 +9492,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         </div>
         <div class="home-cfg">
           <div class="cfg-row">
-            <label>Departure alerts</label>
+            <label>Departure alerts<span class="cfg-hint">"time to head out" for your next calendar event. To work out the travel time its address and the position of the origin tracker below go to two public map services (OpenStreetMap and OSRM); nothing is sent while this is off, while no origin tracker is chosen, or while a travel sensor below gives the time</span></label>
             <button class="toggle-btn ${(d.config?.departure_alerts_enabled) ? 'on' : 'off'}" data-cfg-key="departure_alerts_enabled" data-cfg-val="${(d.config?.departure_alerts_enabled) ? 'false' : 'true'}">${(d.config?.departure_alerts_enabled) ? 'ON' : 'OFF'}</button>
           </div>
           <div class="cfg-row">
@@ -9306,7 +9582,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
             <input class="cfg-field cfg-num" type="number" min="0" max="1440" step="1" data-cfg-key="jh_fresh_chat_minutes" value="${this._esc(d.config?.jh_fresh_chat_minutes ?? '')}" placeholder="30">
           </div>
           <div class="cfg-row">
-            <label>Origin tracker <span class="cfg-hint">where you set out from for drive-time &mdash; your phone or car GPS (a zone or a location sensor works too); blank uses whoever&rsquo;s tracked, then home</span></label>
+            <label>Origin tracker <span class="cfg-hint">where you set out from for drive-time &mdash; your phone or car GPS (a zone or a location sensor works too); without one the departure lead above is used and no position is sent</span></label>
             <select class="cfg-field" data-cfg-key="departure_origin_entity">${this._trackerOptions(d.config?.departure_origin_entity || '')}</select>
           </div>
           <div class="cfg-row">
@@ -9386,6 +9662,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
             data-cfg-key="ollama_keep_alive" value="${this._esc(d.config?.ollama_keep_alive ?? '')}" placeholder="30m"
             title="How long Ollama keeps the model in VRAM between turns: a duration (30m, 1h), seconds, 0 to unload immediately, or -1 to keep it loaded indefinitely. Default 30m."/>
         </div>
+        ${this._jhEyeRows(d)}
       </div>
 
       <!-- NOTIFICATIONS -->
@@ -9418,7 +9695,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           <span>Muted Announcements</span>
           <span class="side">SHUSH</span>
         </div>
-        <div class="mem-sub">Things JARVIS has been told to stop announcing — a window that's often open, a decorative light, etc. Muting an entity silences announcements <b>about it</b> while JARVIS keeps observing it normally (not the same as excluding it). Persists across restarts.</div>
+        <div class="mem-sub">Things JARVIS has been told to stop announcing — a window that's often open, a decorative light, etc. Muting an entity silences announcements <b>about it</b> while JARVIS keeps observing it normally (not the same as excluding it). Persists across restarts. The first message of a smoke, fire, gas, CO or water alarm always comes; muting the sensor after that stops its repeats until it is clear.</div>
         <div class="mutes-body" id="mutes-body"><div class="mmwave-empty">Loading…</div></div>
         <div class="doclib-controls">
           <input class="cfg-field" id="mutes-add-entity" type="text" placeholder="entity_id to mute (e.g. binary_sensor.lounge_window)" style="flex:1;min-width:200px;"/>
@@ -9576,7 +9853,7 @@ ${this._renderExcludedEntities(d)}
         </div>
         <div class="mem-sub">Lets JARVIS read a connected wearable (heart rate, sleep, steps) so it can be quieter when you're resting. <strong>Context only — not medical.</strong> Off by default; health data stays private.</div>
         <div class="doclib-controls">
-          <button class="cam-diag-btn" id="bio-toggle">◉ ENABLE</button>
+          <button class="cam-diag-btn" id="bio-toggle" disabled>◉ ENABLE</button>
         </div>
         <div class="bio-body" id="bio-body">
           <div class="mmwave-empty">Loading…</div>
@@ -9589,7 +9866,7 @@ ${this._renderExcludedEntities(d)}
           <span>Energy Management</span>
           <span class="side" id="energy-draw">…</span>
         </div>
-        <div class="mem-sub">Whole-home power, peak awareness, and load advice. Pick how much JARVIS may act — it never sheds critical loads (fridge, medical, network).</div>
+        <div class="mem-sub"><span>Whole-home power, peak awareness, and load advice.</span> <span>JARVIS only advises, it switches nothing off: "opt-in" and "autonomous" also name the appliance to pause. Critical loads (fridge, medical, network) are never named.</span></div>
         <div class="energy-agency" id="energy-agency">
           <span class="energy-agency-label">Agency</span>
           <button class="mode-chip" data-agency="advisory">advisory</button>
@@ -9636,14 +9913,14 @@ ${this._renderExcludedEntities(d)}
         <div class="haz-loc" id="haz-loc">Location: using home coordinates.</div>
         <div class="haz-override">
           <span class="haz-label">Override (optional)</span>
-          <input class="cfg-field cfg-text haz-in" type="text" inputmode="decimal" data-cfg-key="hazard_lat" value="${this._esc(d.config?.hazard_lat || '')}" placeholder="latitude">
-          <input class="cfg-field cfg-text haz-in" type="text" inputmode="decimal" data-cfg-key="hazard_lon" value="${this._esc(d.config?.hazard_lon || '')}" placeholder="longitude">
+          <input class="cfg-field cfg-text haz-in" type="text" inputmode="decimal" data-cfg-key="hazard_lat" data-cfg-parse="num" value="${this._esc(d.config?.hazard_lat || '')}" placeholder="latitude">
+          <input class="cfg-field cfg-text haz-in" type="text" inputmode="decimal" data-cfg-key="hazard_lon" data-cfg-parse="num" value="${this._esc(d.config?.hazard_lon || '')}" placeholder="longitude">
         </div>
         <div class="haz-tune">
           <span class="haz-label">Quake radius (km)</span>
-          <input class="cfg-field cfg-text haz-in" type="text" inputmode="numeric" data-cfg-key="hazard_quake_radius_km" value="${this._esc(d.config?.hazard_quake_radius_km ?? 300)}">
+          <input class="cfg-field cfg-text haz-in" type="text" inputmode="numeric" data-cfg-key="hazard_quake_radius_km" data-cfg-parse="num" value="${this._esc(d.config?.hazard_quake_radius_km ?? 300)}">
           <span class="haz-label">Min magnitude</span>
-          <input class="cfg-field cfg-text haz-in" type="text" inputmode="decimal" data-cfg-key="hazard_quake_min_mag" value="${this._esc(d.config?.hazard_quake_min_mag ?? 2.5)}">
+          <input class="cfg-field cfg-text haz-in" type="text" inputmode="decimal" data-cfg-key="hazard_quake_min_mag" data-cfg-parse="num" value="${this._esc(d.config?.hazard_quake_min_mag ?? 2.5)}">
         </div>
         <div class="doclib-controls">
           <button class="cam-diag-btn" id="haz-scan">⟳ SCAN NOW</button>
@@ -9870,7 +10147,7 @@ ${this._renderExcludedEntities(d)}
         <span class="side">LAYOUT</span>
       </div>
       <div class="fp-editor" id="fp-editor-wrap">
-        ${this._renderFloorPlanEditor(d)}
+        ${this._jhFloorEditorHtml(d)}
       </div>
     </div>
 
@@ -9897,7 +10174,7 @@ ${this._renderExcludedEntities(d)}
   </div>
   ` : ''}
 
-  ${this._currentTab === 'intrusion' ? `
+  ${this._currentTab === 'intrusion' && this._jhStored() ? `
   <!-- ═══ INTRUSION TAB ═══ -->
   <div class="logs-tab">
     <!-- INTRUSION / SECURITY -->
@@ -9929,7 +10206,7 @@ ${this._renderExcludedEntities(d)}
   </div>
   ` : ''}
 
-  ${this._currentTab === 'suggestions' ? `
+  ${this._currentTab === 'suggestions' && this._jhStored() ? `
   <div class="logs-tab">
     <div class="panel">
       <div class="head"><span>SUGGESTIONS</span></div>
@@ -10568,6 +10845,35 @@ ${this._renderExcludedEntities(d)}
     return !!(u && !u.is_admin);
   }
 
+  // jh-camshare-913: this login gets no cameras (no administrator, and the switch "Cameras for everyone" is off)
+  _jhCamsHidden() {
+    const c = this._liveData && this._liveData.config;
+    return !!c && this._jhNonAdmin() && c.jh_overview_cams_all !== true;
+  }
+
+  _jhCamsCard() {   // the camera card for such a login: its text, no buttons, nothing is asked from a camera; true when it was shown
+    const feed = this.shadowRoot && this.shadowRoot.getElementById("cam-feed");
+    const card = feed && feed.closest(".c-camera"), off = this._jhCamsHidden();
+    if (card) card.classList.toggle("jh-cams-off", off);
+    if (!off || !feed) return false;
+    if (this._camMode !== "off") this._jhCamSuspend();
+    this._activeCam = null; this._lastCamKey = "";
+    feed.querySelectorAll("img, video, .cam-focus, .cam-dark").forEach((n) => n.remove());
+    let n = feed.querySelector(".cam-none");
+    if (!n) { n = document.createElement("div"); n.className = "cam-none"; feed.prepend(n); }
+    if (n.dataset.off !== "1") { n.dataset.off = "1"; n.textContent = "Only administrators see the cameras"; this._localizeDOM(n); }
+    return true;
+  }
+
+  _jhCamSettingsGone(page) {   // Settings for such a login: no Cameras section and no camera rows elsewhere
+    if (!this._jhCamsHidden()) return;
+    page.querySelectorAll('.settings-grid > .panel[data-section="cameras"], .settings-extra-panel[data-section="cameras"], .settings-subnav-btn[data-settings-section="cameras"]')
+      .forEach((el) => el.remove());
+    page.querySelectorAll('[data-cfg-key*="camera"], [data-cfg-key*="campreload"], [data-opt-row="campreload"], [data-cfg-key="package_detection"], [data-cfg-key="visitor_learning"], [data-cfg-key="vision_min_interval"]')
+      .forEach((el) => { const row = el.closest(".jh-opt-row, .toggle-row, .cfg-row"); if (row) row.remove(); });
+    if (this._settingsSection === "cameras") { this._settingsSection = "general"; this._applySettingsSections(); }
+  }
+
   // jh-nonadmin-522: the administrator-level Settings cards are removed for such a login (after wiring, so no handler misses its element)
   _jhAdminOnlyCards(page) {
     const ADMIN_ONLY = ["Persona & Core", "Identity", "Operational Mode", "System Diagnostics", "Sub-Agents & Automation", "AI Models",
@@ -10604,6 +10910,7 @@ ${this._renderExcludedEntities(d)}
       page.insertBefore(n, page.firstChild);
     }
     this._jhAdminOnlyCards(page);   // jh-nonadmin-522: removed, not only hidden
+    this._jhCamSettingsGone(page);   // jh-camshare-913
     page.querySelectorAll('.settings-subnav-btn[data-settings-section="governance"]').forEach(b => { b.style.display = "none"; });
     page.querySelectorAll('.settings-page [data-section="governance"], .settings-grid > [data-section="governance"]').forEach(p => { p.style.display = "none"; });
     if (this._settingsSection === "governance") { this._settingsSection = "general"; this._applySettingsSections(); return; }
@@ -10666,6 +10973,7 @@ ${this._renderExcludedEntities(d)}
     const ldBtn = this.shadowRoot.querySelector("#lockdown-btn");
     if (ldBtn) {
       ldBtn.addEventListener("click", async () => {
+        if (this._jhNonAdmin()) { this._toast("✗ Only an administrator can switch the lockdown", "err"); return; }   // jh-lockdown-782: never silent
         const active = !!this._liveData?.lockdown?.active;
         ldBtn.disabled = true;
         try {
@@ -10675,9 +10983,11 @@ ${this._renderExcludedEntities(d)}
             this._liveData.lockdown = res.lockdown;
             this._patchLockdown(this._liveData);   // flip the switch on the WS result, not the next poll
           }
+          if (!res || res.ok === false) this._toast(`✗ The lockdown was not ${active ? "lifted" : "engaged"}`, "err");
           await this._fetchLiveData();
         } catch (e) {
           console.warn("JARVIS: lockdown toggle failed", e);
+          this._toast(`✗ The lockdown was not ${active ? "lifted" : "engaged"} — ${this._jhErrText(e)}`, "err");
         } finally {
           ldBtn.disabled = false;
         }
@@ -10769,6 +11079,7 @@ ${this._renderExcludedEntities(d)}
       // first paint of the tab renders whatever we already have, then refresh
       this._renderKnowledgeList();
       this._renderPersonRoutines();
+      if (this._briefingsLoaded) this._renderBriefings();   // jh-firsttab-931: a redraw keeps them
     }
 
     // Log filter buttons
@@ -10865,7 +11176,7 @@ ${this._renderExcludedEntities(d)}
       this._wireResidenceControls();
       this._fetchMmwave();
     }
-    if (this._currentTab === 'settings') {
+    if (this._currentTab === 'settings' && this._jhStored()) {
       this._wireCameraSettings();
       this._wireMode();
       this._wireBio();
@@ -10876,10 +11187,10 @@ ${this._renderExcludedEntities(d)}
       this._wireDocLibrary();
       this._wireMutes();
     }
-    if (this._currentTab === 'faces') {
+    if (this._currentTab === 'faces' && this._jhStored()) {
       this._wireFaces();
     }
-    if (this._currentTab === 'intrusion') {
+    if (this._currentTab === 'intrusion' && this._jhStored()) {
       this._wireIntrusion();
       this._wireIntrusionLog();
     }
@@ -11000,27 +11311,7 @@ ${this._renderExcludedEntities(d)}
       detailOverlay.querySelector('.area-detail-close')?.addEventListener('click', close);
     }
 
-    // jh-weekly-511: the Weekly review card (switch, day, hour, run now, approve / dismiss)
-    this.shadowRoot.querySelectorAll('.jh-weekly-511 [data-wk]').forEach(el => {
-      const kind = el.getAttribute('data-wk'), card = el.closest('[data-wk-id]');
-      const reload = async () => { try { this._jhWeekly = await this._hass.callWS({ type: 'jarvis/weekly_review' }); } catch (e) { /* keep */ } this._render(); };
-      const set = async (extra) => {
-        try { await this._hass.callWS(Object.assign({ type: 'jarvis/weekly_review_settings' }, extra)); await reload(); }
-        catch (err) { this._toast(`\u2717 weekly review \u2014 ${err?.message || err}`, 'err'); }
-      };
-      if (kind === 'toggle') el.addEventListener('click', () => set({ enabled: !((this._jhWeekly || {}).settings || {}).enabled }));
-      else if (kind === 'advice') el.addEventListener('click', () => set({ advice: !((this._jhWeekly || {}).settings || {}).advice }));
-      else if (kind === 'day') el.addEventListener('change', () => set({ day: parseInt(el.value, 10) }));
-      else if (kind === 'hour') el.addEventListener('change', () => set({ hour: parseInt(el.value, 10) }));
-      else if (kind === 'run') el.addEventListener('click', () => { el.disabled = true; set({ run_now: true }); });
-      else if (card) el.addEventListener('click', async () => {
-        try {
-          const res = await this._hass.callWS({ type: 'jarvis/weekly_review_action', proposal_id: card.getAttribute('data-wk-id'), action: kind });
-          this._toast(kind === 'approve' ? (res.ok ? '\u2713 applied (backup kept)' : '\u2717 not applied: ' + (res.reason || '')) : '\u2713 dismissed', res.ok === false ? 'err' : 'ok');
-        } catch (err) { this._toast(`\u2717 weekly review \u2014 ${err?.message || err}`, 'err'); }
-        await reload();
-      });
-    });
+    this._jhWeeklyWire();
 
     // Pattern-engine suggestions: approve / dismiss / YAML reveal
     this.shadowRoot.querySelectorAll(".sug").forEach(card => {
@@ -11126,65 +11417,7 @@ ${this._renderExcludedEntities(d)}
       });
     }
 
-    // Goals: cancel an active goal
-    this.shadowRoot.querySelectorAll(".goal-cancel").forEach(btn => {
-      btn.addEventListener("click", async (e) => {
-        const card = e.currentTarget.closest(".goal");
-        const gid = parseInt(card?.getAttribute("data-goal-id"), 10);
-        if (!this._hass || isNaN(gid)) return;
-        e.currentTarget.disabled = true;
-        try {
-          await this._hass.callWS({ type: "jarvis/goal_action", goal_id: gid, action: "cancel" });
-          this._toast("✓ goal cancelled", "ok");
-          await this._fetchLiveData();
-        } catch (err) {
-          this._toast(`✗ cancel — ${err?.message || err}`, "err");
-          e.currentTarget.disabled = false;
-        }
-      });
-    });
-
-    // Goals: delete a finished/cancelled goal (tidy the list)
-    this.shadowRoot.querySelectorAll(".goal-delete").forEach(btn => {
-      btn.addEventListener("click", async (e) => {
-        const card = e.currentTarget.closest(".goal");
-        const gid = parseInt(card?.getAttribute("data-goal-id"), 10);
-        if (!this._hass || isNaN(gid)) return;
-        e.currentTarget.disabled = true;
-        try {
-          await this._hass.callWS({ type: "jarvis/goal_action", goal_id: gid, action: "delete" });
-          this._toast("✓ goal deleted", "ok");
-          await this._fetchLiveData();
-        } catch (err) {
-          this._toast(`✗ delete — ${err?.message || err}`, "err");
-          e.currentTarget.disabled = false;
-        }
-      });
-    });
-
-    // Goals: write in a new goal from the panel
-    const goalInput = this.shadowRoot.querySelector(".goal-new-input");
-    const goalBtn = this.shadowRoot.querySelector(".goal-new-btn");
-    const submitGoal = async () => {
-      const outcome = (goalInput?.value || "").trim();
-      if (!this._hass || !outcome) return;
-      if (goalBtn) goalBtn.disabled = true;
-      if (goalInput) goalInput.disabled = true;
-      try {
-        await this._hass.callWS({ type: "jarvis/goal_action", action: "create", outcome });
-        this._toast("✓ goal added", "ok");
-        if (goalInput) goalInput.value = "";
-        await this._fetchLiveData();
-      } catch (err) {
-        this._toast(`✗ add — ${err?.message || err}`, "err");
-        if (goalBtn) goalBtn.disabled = false;
-        if (goalInput) goalInput.disabled = false;
-      }
-    };
-    goalBtn?.addEventListener("click", submitGoal);
-    goalInput?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") { e.preventDefault(); submitGoal(); }
-    });
+    this._jhGoalsWire();
 
     // Local LLM base URL (Ollama / GPU server endpoint)
     const customLlmUrl = this.shadowRoot.querySelector(".custom-llm-url-input");
@@ -11300,6 +11533,7 @@ ${this._renderExcludedEntities(d)}
     this._wireConfigToggles(this.shadowRoot);
     this._jhQaWire();   // Jarvis Home patch (2026-11-14): Quick Actions editor in Settings
     this._jhPronounWire();   // Jarvis Home patch (2026-11-14): pronoun per person in Settings
+    this._jhEyeWire();
     this._jhOptWire();   // Clean Jarvis: jh-optional, Settings > Optional pages
     this._jhWatchWire();   // jh-optional: Answer watcher log
     this._jhLwWire();   // jh-loginwatch-517
@@ -11404,15 +11638,13 @@ ${this._renderExcludedEntities(d)}
     });
     const obGo = this.shadowRoot?.querySelector(".ob-go[data-tab-jump]");
     obGo?.addEventListener("click", () => {
-      this._currentTab = "settings";
-      this._render();
+      this._navigateTo("settings");   // also stops the camera picture
     });
     // Per-step jump: switch to Settings and scroll/flash the relevant card (v7.94.0)
     this.shadowRoot?.querySelectorAll(".ob-step-go[data-ob-jump]").forEach(btn => {
       btn.addEventListener("click", () => {
         const title = btn.getAttribute("data-ob-jump") || "";
-        this._currentTab = "settings";
-        this._render();
+        this._navigateTo("settings");
         requestAnimationFrame(() => {
           const panels = this.shadowRoot?.querySelectorAll(".settings-grid .panel") || [];
           for (const p of panels) {
@@ -11477,6 +11709,9 @@ ${this._renderExcludedEntities(d)}
         } else if (parse === "json") {
           try { value = this._cfgJson(value); }
           catch (_) { this._toast(`✗ ${key} — invalid JSON, not saved`, "err"); return; }
+        } else if (parse === "num") {   // jh-num-780
+          try { value = this._cfgNum(value); }
+          catch (_) { this._toast(`✗ ${key} — not a number, not saved`, "err"); return; }
         } else if (el.type === "number") {
           value = (value === "" ? null : Number(value));
         }
@@ -11794,6 +12029,7 @@ ${this._renderExcludedEntities(d)}
           this._house3dBoxKey = null;
           this._editingPlan = null; this._editingElements = null; this._editingCameras = null; this._editingEntities = null; this._editingProperty = null;
           this._toast("\u2713 Floor plan saved", "ok");
+          this._rerenderFloorEditor();   // jh-floor-save-784: the drawing works on the new copy, so the next drag is kept
         } catch (err) { this._toast("\u2717 Save failed \u2014 " + this._jhErrText(err), "err"); }
       });
     }
@@ -11969,24 +12205,26 @@ ${this._renderExcludedEntities(d)}
     const fpEntSel = this.shadowRoot.querySelector(".fp-import-entity");
     if (fpEntSel && !fpEntSel._loaded) {
       fpEntSel._loaded = true;
-      (async () => {
-        try {
-          const res = await this._hass.callWS({ type: "jarvis/floorplan_sources" });
-          const sources = (res && res.sources) || [];
-          for (const s of sources) {
-            const opt = document.createElement("option");
-            opt.value = s.entity_id;
-            opt.textContent = (s.name || s.entity_id) + " (" + s.domain + ")";
-            fpEntSel.appendChild(opt);
-          }
-          if (!sources.length) {
-            const opt = document.createElement("option");
-            opt.value = ""; opt.disabled = true;
-            opt.textContent = "no map/image entities found";
-            fpEntSel.appendChild(opt);
-          }
-        } catch (_) { /* best-effort */ }
-      })();
+      const fill = (sources) => {   // jh-small-784: kept for five minutes; the editor is drawn again on every change
+        for (const s of sources) {
+          const opt = document.createElement("option");
+          opt.value = s.entity_id;
+          opt.textContent = (s.name || s.entity_id) + " (" + s.domain + ")";
+          fpEntSel.appendChild(opt);
+        }
+        if (!sources.length) {
+          const opt = document.createElement("option");
+          opt.value = ""; opt.disabled = true;
+          opt.textContent = "no map/image entities found";
+          fpEntSel.appendChild(opt);
+        }
+        if (sources.some(s => s.entity_id === this._jhFpPick)) fpEntSel.value = this._jhFpPick;
+      };
+      fpEntSel.addEventListener("change", () => { this._jhFpPick = fpEntSel.value; });
+      if (!this._jhFpSources || Date.now() - this._jhFpSources.at > 300000) {
+        this._jhFpSources = { at: Date.now(), list: this._hass.callWS({ type: "jarvis/floorplan_sources" }).then(r => (r && r.sources) || []) };
+      }
+      this._jhFpSources.list.then(fill).catch(() => { this._jhFpSources = null; });   // best-effort
     }
     const fpEntBtn = this.shadowRoot.getElementById("fp-import-entity-btn");
     if (fpEntBtn) {
@@ -12058,14 +12296,15 @@ ${this._renderExcludedEntities(d)}
         if (!file) return;
         const reader = new FileReader();
         reader.onload = (ev) => {
+          const was = [this._editingPlan, this._editorFloor];
           try {
             const parsed = JSON.parse(ev.target.result);
-            if (!parsed || typeof parsed !== "object" || !Object.keys(parsed).length) throw new Error("empty");
+            if (!this._jhPlanOk(parsed)) throw new Error("no floor plan");
             this._editingPlan = parsed;
             if (!this._editingPlan[this._editorFloor]) this._editorFloor = Object.keys(parsed)[0];
             this._rerenderFloorEditor();
             this._toast("\u2713 Layout imported \u2014 review, then Save to apply", "ok");
-          } catch (err) { this._toast("\u2717 Invalid layout file", "err"); }
+          } catch (err) { [this._editingPlan, this._editorFloor] = was; this._toast("\u2717 Invalid layout file", "err"); }
         };
         reader.readAsText(file);
       });
@@ -12234,13 +12473,14 @@ ${this._renderExcludedEntities(d)}
   _jhHapticSync() {
     const c = this.shadowRoot && this.shadowRoot.querySelector("input[data-jh-haptics]");
     if (c && window.jhHapticOn) c.checked = window.jhHapticOn();
+    if (!this._jhHapticRead) { this._jhHapticRead = true; this._jhKnown(c, true); }   // jh-firsttab-931
   }
 
   _jhHapticSettings() {
     const on = window.jhHapticOn ? window.jhHapticOn() : true;
     return `<div class="panel" id="jh-haptic-card"><div class="head"><span>Haptic feedback</span><span class="side">THIS LOGIN</span></div>
       <div class="home-cfg"><div class="cfg-row"><label for="jh-haptic-on">Vibrate on taps and results <span class="cfg-sub">phones and tablets: the Home Assistant app, or an Android browser; kept for this login</span></label>
-      <input type="checkbox" id="jh-haptic-on" data-jh-haptics data-haptic="none"${on ? " checked" : ""}></div></div></div>`;
+      <input type="checkbox" id="jh-haptic-on" data-jh-haptics data-haptic="none"${on ? " checked" : ""}${window.jhHapticLoad && !this._jhHapticRead ? " disabled" : ""}></div></div></div>`;
   }
 
   async _jhHapticConfirm(ids, want, ms = 4000) {
@@ -12833,6 +13073,9 @@ ${this._renderExcludedEntities(d)}
   // ─── Styles (ported from HTML mockup; pared for panel) ──────────────────
 
   // ─── Camera Watch: live, selectable, event auto-focus ──────────────────
+  // jh-cam-disabled-783: switched off for JARVIS in Settings
+  _jhCamDisabled(id) { return ((this._liveData?.config?.cameras) || []).some(c => c.entity_id === id && c.enabled === false); }
+
   _setupCameras() {
     // jh-zoom-on-setup (review round 3): a rebuild of the same camera keeps its zoom; another camera starts unzoomed
     // (_renderCameraFeed) and a double-click resets
@@ -12841,7 +13084,16 @@ ${this._renderExcludedEntities(d)}
     this._cams = Array.isArray(cams) ? cams : [];
     // jh-r34-cam-order (step 178, step 209): cameras without controls left, with controls (pan / tilt) right, each group
     // alphabetical by display name; the camera that opens is still the login's own choice (below)
-    if (this._cams.length > 1) this._cams = JarvisPanelCamOrder(this._cams, (id) => this._camName(id));
+    if (this._cams.length > 1) this._cams = JarvisPanelCamOrder(this._cams, (id) => this._camName(id), this._jhPrefGet && this._jhPrefGet("jarvis_cam_order"));
+    if (d && d.config && Array.isArray(d.config.cameras)) {   // jh-cam-disabled-783: a camera that is no longer in use is let go
+      const gone = (id) => !!id && !this._cams.some(c => c.entity_id === id);
+      const event = this._camFocus && this._camFocus.entity === this._activeCam && !this._jhCamDisabled(this._activeCam);
+      if (gone(this._manualCam)) this._manualCam = null;
+      if (gone(this._activeCam) && !event) {
+        this._activeCam = null; this._camFocus = null;
+        try { this._jhCamSuspend(); } catch (e) {}
+      }
+    }
     if (!this._activeCam && this._cams.length) {
       // Persist the chosen camera across tab navigation / panel re-creation
       // (#231): restore the stored pick if it's still an enabled camera,
@@ -12979,13 +13231,64 @@ ${this._renderExcludedEntities(d)}
   _jhCamAway() { return this._camMode === "off" || this.isConnected === false || (typeof document !== "undefined" && !!document.hidden); }   // jh-leave-675: a panel that is not in the page asks nothing
   _jhCamResume() {
     if (this._currentTab !== 'dashboard' || document.hidden) return;
+    this._jhCamStreamInfo(this._activeCam, true);   // jh-cam-stream-783
     if (!this._jhCamOn()) { this._renderCameraFeed(); return; }   // jh-cam-onoff-499: switched off stays off
     this._lastCamKey = '';
     this._renderCameraFeed();
   }
+  // jh-camorder-921: the arrows next to the tab row; shown while there is a selected tab and another one to pass
+  _jhCamMoveShow() {
+    const box = this.shadowRoot?.getElementById("cam-move");
+    if (!box) return;
+    const i = this._jhCamsHidden() ? -1 : this._cams.findIndex(c => c.entity_id === this._activeCam);
+    box.hidden = i < 0 || this._cams.length < 2;
+    if (box.hidden) return;
+    const name = this._camName(this._activeCam);
+    box.querySelectorAll("button[data-move]").forEach(b => {
+      const dir = Number(b.dataset.move), text = "Move " + name + (dir < 0 ? " left" : " right");
+      b.title = text; b.setAttribute("aria-label", text);
+      b.disabled = dir < 0 ? i === 0 : i === this._cams.length - 1;
+      b.onclick = () => this._jhCamMove(dir);
+    });
+  }
+
+  // jh-camorder-921: one place left (-1) or right (1). Only the row changes: the picture, the selected camera and the
+  // event focus stay as they are
+  _jhCamMove(dir) {
+    const ids = this._cams.map(c => c.entity_id);
+    const i = ids.indexOf(this._activeCam), j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [this._cams[i], this._cams[j]] = [this._cams[j], this._cams[i]];
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    // a saved camera that is not in the row but still exists (switched off in Settings) stays behind the same neighbour
+    const old = this._jhPrefGet("jarvis_cam_order"), known = (this._liveData?.config?.cameras) || [];
+    let after = 0;
+    for (const id of (Array.isArray(old) ? old : [])) {
+      const at = ids.indexOf(id);
+      if (at >= 0) after = at + 1;
+      else if (known.some(c => c.entity_id === id) || this._hass?.states?.[id]) ids.splice(after++, 0, id);
+    }
+    this._jhPrefSet("jarvis_cam_order", ids);
+    const sel = this.shadowRoot?.getElementById("cam-sel"), left = sel ? sel.scrollLeft : 0;
+    this._renderCamSelector();
+    const chip = sel && sel.querySelector(".camchip.on");
+    if (chip) {   // a phone's row scrolls sideways: the moved tab stays in sight
+      sel.scrollLeft = left;
+      const r = chip.getBoundingClientRect(), s = sel.getBoundingClientRect();
+      if (r.left < s.left) sel.scrollLeft -= s.left - r.left;
+      else if (r.right > s.right) sel.scrollLeft += r.right - s.right;
+    }
+    // at an end the pressed arrow goes dim and would lose the keyboard: the other one takes it
+    const box = this.shadowRoot?.getElementById("cam-move");
+    const pressed = box && box.querySelector(`button[data-move="${dir}"]`);
+    if (pressed) (pressed.disabled ? box.querySelector(`button[data-move="${-dir}"]`) : pressed).focus({ preventScroll: true });
+  }
+
   _renderCamSelector() {
     const sel = this.shadowRoot?.getElementById("cam-sel");
     if (!sel) return;
+    this._jhCamMoveShow();
+    if (this._jhCamsHidden()) { sel.innerHTML = ""; return; }   // jh-camshare-913
     if (!this._cams.length) { sel.innerHTML = '<span class="camchip">— no cameras —</span>'; return; }
     sel.innerHTML = this._cams.map(c => {
       const on = c.entity_id === this._activeCam;
@@ -13168,17 +13471,21 @@ ${this._renderExcludedEntities(d)}
   // jh-cam-stream-501: the switch is the shown camera's stream at the relay, for everyone (replaces step 499's per-login view switch)
   _jhCamOn() { const i = (this._jhCamStreams || {})[this._activeCam]; return !(i && i.stream && i.on === false); }
 
+  // jh-cam-stream-783: asked again when the page comes back and once a minute, because another device can switch the stream. A
+  // failed question keeps what is known, and an answer that crossed a switch made here is dropped.
   async _jhCamStreamInfo(cam, force) {
     this._jhCamStreams = this._jhCamStreams || {};
-    if (!cam || !this._hass || (!force && this._jhCamStreams[cam])) return;
+    const asked = this._jhCamStreamAsked = this._jhCamStreamAsked || new Set(), was = this._jhCamStreams[cam];
+    if (!cam || !this._hass || asked.has(cam) || (was && (!force || Date.now() - (this._jhCamStreamSetAt || 0) < 30000))) return;
+    asked.add(cam);
     try {
-      const r = await this._hass.callWS({ type: "jarvis/camera_stream", entity_id: cam, action: "info" });
-      const was = this._jhCamStreams[cam];
-      this._jhCamStreams[cam] = r || { stream: null };
-      if (cam === this._activeCam && (!was || was.on !== this._jhCamStreams[cam].on || was.stream !== this._jhCamStreams[cam].stream)) {
+      const r = (await this._hass.callWS({ type: "jarvis/camera_stream", entity_id: cam, action: "info" })) || { stream: null };
+      if (this._jhCamStreamBusy || this._jhCamStreams[cam] !== was) return;
+      this._jhCamStreams[cam] = r;
+      if (cam === this._activeCam && (!was || was.on !== r.on || was.stream !== r.stream)) {
         this._lastCamKey = ""; this._renderCameraFeed();
       }
-    } catch (e) { this._jhCamStreams[cam] = { stream: null }; }
+    } catch (e) { /* asked again later */ } finally { asked.delete(cam); }
   }
 
   async _jhCamOnSet(on) {
@@ -13190,6 +13497,7 @@ ${this._renderExcludedEntities(d)}
     try {
       const r = await this._hass.callWS({ type: "jarvis/camera_stream", entity_id: cam, action: on ? "on" : "off" });
       this._jhCamStreams[cam] = r;
+      this._jhCamStreamSetAt = Date.now();
       this._toast((on ? "\u2713 Stream on: " : "\u2713 Stream off for everyone: ") + this._camName(cam), "ok");
     } catch (err) { this._toast("\u2717 " + (err && err.message ? err.message : err), "err"); }
     this._jhCamStreamBusy = false;
@@ -13432,12 +13740,13 @@ ${this._renderExcludedEntities(d)}
   _renderCameraFeed() {
     const feed = this.shadowRoot?.getElementById("cam-feed");
     if (!feed) return;
-    const entity = this._activeCam;
+    const off = this._jhCamsCard(), entity = this._activeCam;   // jh-camshare-913
     try { this._jhPtzRefresh(); } catch (e) { /* the pad is optional */ }   // jh-ptz (step 145)
     if (this._jhZoomFor !== entity) {   // jh-zoom-on-camera-change: another camera (an event, the timer back) starts unzoomed
       this._jhZoomFor = entity;
       if (this._jhZ && this._jhCamZoomReset) { try { this._jhCamZoomReset(); } catch (e) {} }
     }
+    if (off) return;
     const stateEl = this.shadowRoot.getElementById("cam-state");
     const tagEl = this.shadowRoot.getElementById("cam-tag");
     const stripEl = this.shadowRoot.getElementById("cam-strip");
@@ -13502,6 +13811,7 @@ ${this._renderExcludedEntities(d)}
         // tiers (no MJPEG; no stills while idle), which used to leave the
         // tile blank in an error loop.
         img.addEventListener("error", () => {
+          const entity = this._activeCam;   // jh-cam-error-783: the element is used again for every camera picked after this one
           if (this._camMode === "stream") this._camFallback(entity);
           else if (this._camMode === "still" && !this._camStillDarkRecent(img)) this._camJarvisFallback(entity);   // Jarvis Home (round 5)
         });
@@ -13603,6 +13913,7 @@ ${this._renderExcludedEntities(d)}
     const btn = this.shadowRoot?.getElementById("bio-toggle");
     if (!body) return;
     const b = this._bio || {};
+    this._jhKnown(btn, !b.error);   // jh-firsttab-931
     if (b.error) {
       body.innerHTML = `<div class="mmwave-empty">${this._esc(this._jhLoadFail('the health readings', b.why))}</div>`;
       if (statusEl) statusEl.textContent = "—";
@@ -13843,6 +14154,19 @@ ${this._renderExcludedEntities(d)}
     // (vision-confirm, require-confinement) need wiring here or they do nothing
     // when clicked (issue #111).
     this._wireConfigToggles(body);
+    const wait = body.querySelector(".intr-timeout");   // jh-intr-timeout-782: the same for its select
+    wait?.addEventListener("change", async () => {
+      const value = Number(wait.value);
+      try {
+        await this._jhSaveWS({ type: "jarvis/update_config", key: "intrusion_response_timeout", value });
+        this._intrTimeout = value;
+        if (this._liveData && this._liveData.config) this._liveData.config.intrusion_response_timeout = value;
+        this._toast(`✓ intrusion_response_timeout → ${value}`, "ok");
+      } catch (err) {
+        wait.value = String(this._intrTimeout || 120);
+        this._toast(`✗ intrusion_response_timeout — ${this._jhErrText(err)}`, "err");
+      }
+    });
     const btn = body.querySelector(".intr-dismiss");
     btn?.addEventListener("click", async () => {
       if (!this._hass) return;
@@ -14047,7 +14371,7 @@ ${this._renderExcludedEntities(d)}
     const cats = Array.isArray(m.categories) ? m.categories : [];
     let html = "";
     if (m.all) {
-      html += `<div class="intr-fa">Blanket mute is ON — <b>all</b> announcements are suppressed. <button class="btn mutes-x" data-unmute-all="1">Turn off</button></div>`;
+      html += `<div class="intr-fa">Blanket mute is ON — <b>all</b> announcements except critical alerts are suppressed. <button class="btn mutes-x" data-unmute-all="1">Turn off</button></div>`;
     }
     if (ents.length || cats.length) {
       html += `<div class="mutes-chips">`;
@@ -14545,14 +14869,17 @@ ${this._renderExcludedEntities(d)}
   // falls back to a fresh frame from the card's camera.
   async _captureFaceImage(cardEl) {
     if (!cardEl) return null;
-    const img = cardEl.querySelector("img.faces-thumb-img");
+    // the stored reference photo is no sighting: with only that on the card, the camera is asked
+    const img = cardEl.querySelector("img.faces-thumb-img:not([data-faces-refimg])");
     const src = img && img.getAttribute("src");
     // A live frame already loaded into the card is a base64 data URL — use as-is.
     if (src && src.startsWith("data:")) return src;
     // A pinned snapshot is a same-origin URL (served by HA) — read its bytes.
     if (src) {
       try {
-        const blob = await (await fetch(src)).blob();
+        const res = await fetch(src);
+        if (res.ok === false) throw new Error("the picture is gone");
+        const blob = await res.blob();
         return await new Promise((resolve, reject) => {
           const fr = new FileReader();
           fr.onload = () => resolve(String(fr.result || ""));
@@ -14628,7 +14955,7 @@ ${this._renderExcludedEntities(d)}
         ov.innerHTML = "";
         document.removeEventListener("keydown", ov._onKey);
       };
-      ov._onKey = (e) => { if (e.key === "Escape") ov._close(); };
+      ov._onKey = (e) => { if (e.key === "Escape" || !ov.isConnected) ov._close(); };   // also when a redraw took the viewer away
       ov.addEventListener("click", () => ov._close());
       this.shadowRoot.appendChild(ov);
     }
@@ -14834,7 +15161,7 @@ ${this._renderExcludedEntities(d)}
   // Only cameras that exist; one that went unavailable is shown greyed out as "(offline)" and cannot be chosen.
   _facesCamOptions(selected) {
     const st = (this._hass && this._hass.states) || {};
-    const opts = Object.keys(st).filter(e => e.startsWith("camera.")).sort().map(e => {
+    const opts = (this._jhCamsHidden() ? [] : Object.keys(st)).filter(e => e.startsWith("camera.")).sort().map(e => {   // jh-camshare-913
       const s = st[e], fn = (s && s.attributes && s.attributes.friendly_name) || e, off = !s || s.state === "unavailable";
       return '<option value="' + this._esc(e) + '"' + (off ? ' disabled class="faces-cam-off"' : (e === selected ? " selected" : ""))
         + ">" + this._esc(fn) + (off ? " (offline)" : "") + "</option>";
@@ -14893,7 +15220,8 @@ ${this._renderExcludedEntities(d)}
   async _loadFaceSnap(cameraEntity, img) {
     if (!cameraEntity || !img || !this._hass) return;
     this._faceSnaps = this._faceSnaps || {};
-    const cached = this._faceSnaps[cameraEntity];
+    // jh-face-fresh-784: a camera picture (or "none") is used again for a minute only, so a page left open shows no old frame
+    const kept = this._faceSnaps[cameraEntity], cached = kept && Date.now() - kept.at < 60000 ? kept.url : undefined;
     const show = (dataUrl) => {
       if (!dataUrl || !img.isConnected) return;
       img.src = dataUrl;
@@ -14907,13 +15235,13 @@ ${this._renderExcludedEntities(d)}
       const res = await this._hass.callWS({ type: "jarvis/camera_snapshot", entity_id: cameraEntity });
       if (res?.image) {
         const url = `data:image/jpeg;base64,${res.image}`;
-        this._faceSnaps[cameraEntity] = url;
+        this._faceSnaps[cameraEntity] = { url, at: Date.now() };
         show(url);
       } else {
-        this._faceSnaps[cameraEntity] = null;
+        this._faceSnaps[cameraEntity] = { url: null, at: Date.now() };
       }
     } catch (_) {
-      this._faceSnaps[cameraEntity] = null;  // leave the placeholder
+      this._faceSnaps[cameraEntity] = { url: null, at: Date.now() };  // leave the placeholder
     }
   }
 
@@ -14959,7 +15287,8 @@ ${this._renderExcludedEntities(d)}
         if (!this._hass || mode === active) return;
         grid.querySelectorAll(".mode-chip").forEach(b => b.disabled = true);
         try {
-          await this._hass.callWS({ type: "jarvis/mode", action: "set", mode });
+          const res = await this._hass.callWS({ type: "jarvis/mode", action: "set", mode });
+          if (res && res.ok === false) throw new Error(res.error || "refused");
           this._toast(`✓ ${mode} mode`, "ok");
           await this._fetchMode();
         } catch (err) {
@@ -15322,26 +15651,37 @@ ${this._renderExcludedEntities(d)}
 
     // ── watch folders (config field + scan button) ──
     const watchField = this.shadowRoot?.getElementById("doclib-watch");
+    // jh-watch-folders-782: the field shows what is stored, and is saved only when its text was changed
+    let saveWatch = async () => true;
     if (watchField && this._hass) {
-      // prefill from config
-      this._hass.callWS({ type: "jarvis/get_panel_data" }).then(pd => {
-        const wf = pd?.config?.document_watch_folders;
-        if (wf && !watchField.value) watchField.value = Array.isArray(wf) ? wf.join("\n") : wf;
-      }).catch(() => {});
-      const saveWatch = async () => {
-        try {
-          await this._jhSaveWS({ type: "jarvis/update_config", key: "document_watch_folders", value: watchField.value.trim() });
-        } catch (_) {}
+      const clean = (v) => (Array.isArray(v) ? v : String(v == null ? "" : v).split(/[\n,]/)).map(s => String(s).trim()).filter(Boolean).join(", ");
+      let stored = "", busy = Promise.resolve();
+      const fill = () => {
+        const was = stored;
+        stored = clean(this._liveData?.config?.document_watch_folders);
+        if (clean(watchField.value) === was) watchField.value = stored;
       };
+      if (this._liveData) fill(); else this._fetchLiveData().then(fill).catch(() => {});
+      const save = async () => {
+        const text = clean(watchField.value);
+        if (text === stored) return true;
+        try {
+          await this._jhSaveWS({ type: "jarvis/update_config", key: "document_watch_folders", value: text });
+          stored = text;
+          if (this._liveData?.config) this._liveData.config.document_watch_folders = text;
+          return true;
+        } catch (err) {
+          this._toast(`✗ watch folders not saved — ${this._jhErrText(err)}`, "err");
+          return false;
+        }
+      };
+      saveWatch = () => (busy = busy.then(save));   // leaving the field for the button saves once
       watchField.addEventListener("blur", saveWatch);
     }
     const scanBtn = this.shadowRoot?.getElementById("doclib-scan");
     scanBtn?.addEventListener("click", async () => {
       if (!this._hass) return;
-      // persist the field first so the scan sees current folders
-      if (watchField) {
-        try { await this._jhSaveWS({ type: "jarvis/update_config", key: "document_watch_folders", value: watchField.value.trim() }); } catch (_) {}
-      }
+      if (!(await saveWatch())) return;   // the scan sees the current folders
       scanBtn.disabled = true;
       const orig = scanBtn.textContent;
       scanBtn.textContent = "⟳ SCANNING…";
@@ -15488,7 +15828,7 @@ ${this._renderExcludedEntities(d)}
             this._liveData.config.camera_names = res?.camera_names || {};
             if (Array.isArray(res?.cameras)) {
               this._liveData.config.cameras = res.cameras;
-              this._cams = JarvisPanelCamOrder(res.cameras, (id) => this._camName(id));   // jh-cam-order-360
+              this._cams = JarvisPanelCamOrder(res.cameras, (id) => this._camName(id), this._jhPrefGet && this._jhPrefGet("jarvis_cam_order"));   // jh-cam-order-360
             }
           }
           this._toast(`✓ ${name.trim() ? `renamed to "${name.trim()}"` : "name reverted"}`, "ok");
@@ -15514,7 +15854,7 @@ ${this._renderExcludedEntities(d)}
           });
           if (Array.isArray(res?.cameras) && this._liveData?.config) {
             this._liveData.config.cameras = res.cameras;
-            this._cams = JarvisPanelCamOrder(res.cameras, (id) => this._camName(id));   // jh-cam-order-360
+            this._cams = JarvisPanelCamOrder(res.cameras, (id) => this._camName(id), this._jhPrefGet && this._jhPrefGet("jarvis_cam_order"));   // jh-cam-order-360
           }
           const fresh = (this._cams || []).find(c => c.entity_id === entity);
           const resolved = fresh && fresh.outdoor ? "outdoor" : "indoor";
@@ -15536,6 +15876,7 @@ ${this._renderExcludedEntities(d)}
   }
 
   async _runCamDiagnostics() {
+    if (this._jhNonAdmin()) { this._toast("✗ Only an administrator can test a camera", "err"); return; }
     const feed = this.shadowRoot?.getElementById("cam-feed");
     const btn = this.shadowRoot?.getElementById("cam-diag-btn");
     if (!feed || !this._hass) return;
@@ -16359,20 +16700,26 @@ ${this._renderExcludedEntities(d)}
 
   _onCamEvent(data) {
     const entity = data.entity_id;
-    if (!entity) return;
-    if (this._camStillTimer) { clearInterval(this._camStillTimer); this._camStillTimer = null; }
+    if (!entity || this._jhCamDisabled(entity)) return;
+    // the camera already on screen plays on: only the mark is set and the time is extended
+    const shown = this._activeCam === entity && !this.shadowRoot?.querySelector("#cam-feed .cam-none");
+    if (!shown && this._camStillTimer) { clearInterval(this._camStillTimer); this._camStillTimer = null; }
     if (!this._cams.find(c => c.entity_id === entity)) this._cams.push({ entity_id: entity, name: entity });
     this._manualCam = this._manualCam || this._activeCam;
     this._activeCam = entity;
     this._camFocus = { entity, label: data.label || "EVENT", conf: (data.confidence != null ? data.confidence : null) };
-    this._lastCamKey = "";  // force the stream to re-attach to the event camera
+    if (!shown) this._lastCamKey = "";  // force the stream to re-attach to the event camera
     this._renderCamSelector();
     this._renderCameraFeed();
     this._toast(`◉ EVENT · ${this._camName(entity)} — camera focused`, "ok");   // jh-ha-names
     if (this._camFocusTimer) clearTimeout(this._camFocusTimer);
     this._camFocusTimer = setTimeout(() => {
-      this._camFocus = null;
-      if (this._manualCam) { this._activeCam = this._manualCam; this._lastCamKey = ""; }
+      this._camFocus = null; this._camFocusTimer = null;
+      if (!this._manualCam) { this._activeCam = null; this._setupCameras(); return; }
+      if (this._manualCam !== this._activeCam) {
+        if (this._camStillTimer) { clearInterval(this._camStillTimer); this._camStillTimer = null; }
+        this._activeCam = this._manualCam; this._lastCamKey = "";
+      }
       this._renderCamSelector();
       this._renderCameraFeed();
     }, 25000);
@@ -18882,6 +19229,16 @@ ${this._renderExcludedEntities(d)}
 
   .c-camera { display: flex; flex-direction: column; }
   .cam-sel { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .jh-cam-tabs { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }   /* jh-camorder-921 */
+  .jh-cam-tabs > .cam-sel { flex: 1 1 auto; min-width: 0; }
+  .jh-cam-move { display: flex; gap: 4px; flex: 0 0 auto; margin-bottom: 10px; }
+  .jh-cam-move[hidden] { display: none; }
+  .jh-cam-move button { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; min-height: 26px;
+    padding: 0; background: none; color: var(--text-dim); border: 1px solid var(--line); cursor: pointer; }
+  .jh-cam-move button:hover:enabled, .jh-cam-move button:focus-visible { color: var(--cyan); border-color: var(--line-hot); }
+  .jh-cam-move button:disabled { opacity: 0.35; cursor: default; }
+  .jh-cam-move svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.5; }
+  @media (pointer: coarse) { .jh-cam-move button { min-width: 44px; min-height: 44px; } }
   .camchip {
     font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.05em; color: var(--text-dim);
     border: 1px solid var(--line); padding: 4px 9px; cursor: pointer; transition: all 0.2s; white-space: nowrap;
@@ -19093,20 +19450,22 @@ ${this._renderExcludedEntities(d)}
   .door-map { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
   .door-map-head { font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.18em; color: var(--text-dim); margin-bottom: 10px; }
   .door-map-hint { color: var(--line-hot); letter-spacing: 0.08em; }
-  .door-map-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; }
-  .door-map-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .door-map-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px 16px; }
+  .door-map-row { display: flex; flex-direction: column; justify-content: space-between; gap: 6px; min-width: 0; }
   .door-map .door-map-row > label { white-space: normal; overflow-wrap: anywhere; }   /* jh-doors */
   .door-area { color: var(--text-dim); opacity: 0.7; letter-spacing: 0.04em; }
-  .door-state { border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; margin-left: 4px; }
+  .door-state { display: inline-block; white-space: nowrap; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; margin-left: 4px; }
   .door-state.open { color: var(--warn, #ff9d2e); border-color: currentColor; }
   .door-map-none { font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); }
   .door-map-row > label { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em; color: var(--text-dim); white-space: nowrap; }
   .door-map-sel {
     background: var(--bg); color: var(--cyan); border: 1px solid var(--line);
     font-family: var(--font-mono); font-size: 10px; padding: 5px 9px;
-    border-radius: var(--radius); outline: none; cursor: pointer; flex: 1 1 auto; min-width: 0;
+    border-radius: var(--radius); outline: none; cursor: pointer; flex: 0 0 auto; min-width: 0;
   }
-  .door-map-sel:hover { border-color: var(--line-hot); }
+  .door-map-sel:hover:not(:disabled) { border-color: var(--line-hot); }
+  .door-map-sel:disabled { opacity: 0.55; cursor: not-allowed; }
+  .door-map .jh-ro-note { margin-bottom: 12px; }
   .res-wrap-big { min-height: 560px; }
   .res-wrap-big .house3d-scene { height: 560px; }
   .h3d-roof { position: absolute; }
@@ -19745,6 +20104,11 @@ ${this._renderExcludedEntities(d)}
   .cam-feed > img, .cam-feed > video, .cam-feed > video.jh-rtc { position: absolute; inset: 0; width: 100%; height: 100%;
     max-width: none; max-height: none; object-fit: contain; object-position: 50% 50%; background: #000; }
   .cam-feed > .cam-none { background: #05090f; }
+  /* jh-camshare-913: the card as high as its neighbours (alone: as its text), without the buttons of a picture that is not there */
+  .c-camera.jh-cams-off { align-self: stretch; }
+  .c-camera.jh-cams-off :is(.cam-sel, .cam-strip, .jh-cam-pin, .cam-diag-btn, .jh-cam-snd, #cam-state, .cam-tag, .cam-vig) { display: none; }
+  .c-camera.jh-cams-off .cam-feed { aspect-ratio: auto; max-width: none; flex: 1 1 auto; height: auto; min-height: 120px; touch-action: auto; }
+  .c-camera.jh-cams-off .cam-none { padding: 0 16px; text-align: center; font-size: 12px; color: var(--text-dim); }
   .cam-strip { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; box-sizing: border-box; height: 24px; line-height: 14px;
     gap: 8px; min-width: 0; max-width: 100%; }
   .cam-strip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }

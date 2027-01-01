@@ -242,10 +242,10 @@ async def db_job(hass, func, *args):
     return await run(func, *args)
 
 
-def gather(hass, now: float) -> tuple:
-    """(devices, rooms) read from Home Assistant's registries, states and the recorder history. Runs in the executor."""
+def gather(hass, now: float, history_days: int = HISTORY_DAYS) -> tuple:
+    """(devices, rooms) read from Home Assistant's registries, states and the recorder history. Runs in the executor.
+    history_days 0: the present states only, the database is not read."""
     from datetime import datetime, timezone
-    from homeassistant.components.recorder import history
     from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er, label_registry as lr
     ereg, dreg, areg, lreg = er.async_get(hass), dr.async_get(hass), ar.async_get(hass), lr.async_get(hass)
     label_names = {x.label_id: x.name for x in lreg.async_list_labels()}
@@ -291,9 +291,12 @@ def gather(hass, now: float) -> tuple:
     for d in devs.values():
         area = areg.async_get_area(d["area_id"]) if d["area_id"] else None
         d["room"] = area.name if area else ""
-    start = datetime.fromtimestamp(now - HISTORY_DAYS * 86400, timezone.utc)
-    hist = history.get_significant_states(hass, start, datetime.fromtimestamp(now, timezone.utc), ids, include_start_time_state=False,
-                                          significant_changes_only=False, no_attributes=True) if ids else {}
+    hist = {}
+    if history_days and ids:
+        from homeassistant.components.recorder import history
+        hist = history.get_significant_states(hass, datetime.fromtimestamp(now - history_days * 86400, timezone.utc),
+                                              datetime.fromtimestamp(now, timezone.utc), ids, include_start_time_state=False,
+                                              significant_changes_only=False, no_attributes=True)
     by_entity = {eid: sorted(s.last_updated.timestamp() for s in rows) for eid, rows in hist.items()}
     steady = drop_bursts(by_entity)   # step 537: no restart bursts in the rhythm
     for d in devs.values():
@@ -364,9 +367,12 @@ class Runner:
     def lang(self) -> str:
         return str(getattr(getattr(self.hass, "config", None), "language", "") or "en")
 
-    async def findings(self, now: float | None = None) -> list:
+    async def findings(self, now: float | None = None, history_days: int = HISTORY_DAYS) -> list:
         now = time.time() if now is None else now
-        devices, rooms = await db_job(self.hass, gather, self.hass, now)
+        if history_days:
+            devices, rooms = await db_job(self.hass, gather, self.hass, now, history_days)
+        else:
+            devices, rooms = await self.hass.async_add_executor_job(gather, self.hass, now, 0)
         return collect(devices, rooms, now)
 
     async def run(self, now: float | None = None, post: bool = True) -> dict:
@@ -387,7 +393,8 @@ class Runner:
         s = self.data["settings"]
         if not (s["enabled"] and s["urgent"]) or now - self.started < START_GRACE_S:
             return 0
-        found = [f for f in await self.findings(now) if f.get("urgent")]
+        # unavailable sensors are seen in the present states: no history read every 10 minutes
+        found = [f for f in await self.findings(now, 0) if f.get("urgent")]
         sent = self.data["urgent_sent"]
         self.data["urgent_sent"] = sent = {k: t for k, t in sent.items() if now - t < URGENT_GAP_S}
         n = 0

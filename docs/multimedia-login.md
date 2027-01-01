@@ -17,8 +17,8 @@ Request: `Content-Type: application/json`, body `{"username": "...", "password":
 for LAN addresses).
 
 The service should check the pair against Home Assistant's own login flow (`/auth/login_flow`, the `homeassistant` provider),
-refuse accounts that need MFA, never store or log the password, and rate-limit failures (the reference helper locks an address
-after 5 failures in 15 minutes).
+refuse accounts that need MFA, never store or log the password, and rate-limit failures (for example, lock an address after 5 failures
+in 15 minutes).
 
 Answers (JSON):
 - `200 {"code": "<one-time code>"}`: the user is signed in on the service's side; the code is single use and lives about 60 s.
@@ -31,9 +31,3 @@ The page opens this address (top-level navigation, so the service is on its own 
 the media server's session, stores it where that web app expects it (Jellyfin: `localStorage.jellyfin_credentials`, written by
 a small page on the same origin) and redirects to the app (Jellyfin: `/web/`). An unknown or used code answers `410`.
 No password and no token is ever put in an address; only the one-time code is.
-
-## Reference helper (private to one install)
-
-JarvisSubs `signin.py` behind Caddy on `home.example.com:88` does exactly this for Jellyfin: the Home Assistant user's display name
-becomes the Jellyfin user (created when missing) and gets a token through Quick Connect, like the Movies app. The address stays
-LAN-only.

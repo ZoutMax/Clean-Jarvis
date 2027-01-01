@@ -44,6 +44,8 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
+from .optional_pages import sees_cameras
+
 _LOGGER = logging.getLogger(__name__)
 _REGISTERED = "jh_camera_ptz_registered"
 
@@ -381,6 +383,8 @@ def _enabled_camera(hass: HomeAssistant, entity_id: str) -> bool:
 async def ws_ptz_info(hass: HomeAssistant, connection, msg):
     eid = msg["entity_id"]
     allowed, control = _resolve(hass, eid)   # step 410: the camera shown, or a twin of the control that moves it
+    if not sees_cameras(hass, getattr(connection, "user", None)):   # 1.0.30: not shared with this login
+        eid, allowed, control = "", False, None
     info = ptz_info(hass, control) if allowed and control else {"ptz": False, "relative": False, "continuous": False, "presets": []}
     info["can_control"] = bool(info["ptz"]) and _may(hass, getattr(connection, "user", None), eid, control)
     info["flip"] = flips(hass, control or eid)   # step 149
@@ -401,6 +405,9 @@ async def ws_ptz_info(hass: HomeAssistant, connection, msg):
 async def ws_ptz(hass: HomeAssistant, connection, msg):
     eid = msg["entity_id"]
     user = getattr(connection, "user", None)
+    if not sees_cameras(hass, user):
+        connection.send_error(msg["id"], "unauthorized", "Only administrators see the cameras")
+        return
     allowed, control = _resolve(hass, eid)   # step 410
     if not allowed:
         connection.send_error(msg["id"], "not_found", "Not a Camera Watch camera")
@@ -631,6 +638,9 @@ def pad_map(hass: HomeAssistant, enabled=None, streams=None) -> dict:
 async def ws_pad_map(hass: HomeAssistant, connection, msg):
     """Step 370: the camera views that get the control pad -> the camera that moves them (only ones this login may control)."""
     user = getattr(connection, "user", None)
+    if not sees_cameras(hass, user):
+        connection.send_result(msg["id"], {"map": {}})
+        return
     try:
         full = pad_map(hass, _enabled_ids(hass), await _fetch_streams(hass, relay_servers(hass)))
     except Exception:  # noqa: BLE001 - registries unreadable: no pads
@@ -706,7 +716,7 @@ async def _svc_move(hass: HomeAssistant, call, kind: str) -> dict:
     moved = []
     for eid in ids:
         control = control_for(hass, eid) or (eid if hass.states.get(eid) is None and eid in onvif_controls(hass) else None)   # step 410
-        if uid and not _may(hass, user, eid, control):
+        if uid and not (sees_cameras(hass, user) and _may(hass, user, eid, control)):   # 1.0.30: as the pad (ws_ptz)
             raise Unauthorized()
         info = ptz_info(hass, control or eid)
         if not info.get("ptz"):
@@ -745,7 +755,7 @@ async def _svc_raw(hass: HomeAssistant, call) -> None:
     uid = getattr(getattr(call, "context", None), "user_id", None)
     if uid:
         user = await hass.auth.async_get_user(uid)
-        if not _may(hass, user, eid, control):
+        if not (sees_cameras(hass, user) and _may(hass, user, eid, control)):   # 1.0.30: as the pad (ws_ptz)
             raise Unauthorized()
     await device_ptz(hass, control, data)
 

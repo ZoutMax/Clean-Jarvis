@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 import aiohttp
@@ -26,6 +26,13 @@ from homeassistant.helpers.network import get_url
 _LOGGER = logging.getLogger(__name__)
 
 MIN_IMAGE_SIZE = 2_000
+
+
+def _event_is_fresh(cached: dict) -> bool:   # jh-camstale-796
+    """False once the cached event is too old to stand for what the camera sees now."""
+    from .camera import EVENT_FRESH_SECONDS
+    ts = cached.get("ts")
+    return ts is not None and (datetime.now(timezone.utc).replace(tzinfo=None) - ts).total_seconds() < EVENT_FRESH_SECONDS
 
 
 # ─── Base class ──────────────────────────────────────────────────────────────
@@ -73,7 +80,7 @@ class FrigateBackend(CameraBackend):
             base_url = "http://127.0.0.1:8123"
 
         cached = event_cache.get(entity_id)
-        if cached and cached.get("source") == "frigate":
+        if cached and cached.get("source") == "frigate" and _event_is_fresh(cached):
             event_id = cached.get("event_id")
             if event_id:
                 url = f"{base_url}/api/frigate/notifications/{event_id}/snapshot.jpg"
@@ -102,7 +109,7 @@ class NestBackend(CameraBackend):
 
     async def fetch_best_image(self, hass, entity_id, event_cache):
         cached = event_cache.get(entity_id)
-        if not cached or cached.get("source") != "nest":
+        if not cached or cached.get("source") != "nest" or not _event_is_fresh(cached):
             return None
 
         device_id = cached.get("device_id")

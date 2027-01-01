@@ -267,6 +267,11 @@ def channel_data(category, tag=None) -> dict:
     return out
 
 
+def silent_data() -> dict:
+    """Companion-app data for a message that arrives without sound: the quiet Info channel on Android, passive on iOS."""
+    return {"channel": CHANNELS[INFO], "importance": "low", "push": {"sound": "none", "interruption-level": "passive"}}
+
+
 def with_channel(payload: dict, category, tag=None) -> dict:
     """A copy of the notify payload with the category's data merged in (what the caller set, e.g. an image, is kept)."""
     out = dict(payload or {})
@@ -295,11 +300,35 @@ def alert_forget(tag, message) -> None:
     _SENT.pop((str(tag or ""), str(message or "")), None)
 
 
+_PICTURE_KEYS = ("image", "attachment", "video", "entity_id")   # entity_id: the live camera an iPhone opens in the message
+
+
+async def without_pictures(hass, services, payload) -> dict:
+    """{notify service: its payload}. With the switch "Cameras for everyone" off, a phone that is not surely an administrator's gets
+    the alert without the camera picture and without a link to it; the text and everything else stay. Never raises."""
+    data = (payload or {}).get("data")
+    linked = [k for k in ("url", "clickAction") if str((data or {}).get(k) or "").startswith(("/api/camera_proxy", "/api/jarvis/"))]
+    if not isinstance(data, dict) or not (linked or any(data.get(k) for k in _PICTURE_KEYS)):
+        return {s: payload for s in services}
+    if _opt(hass, "jh_overview_cams_all", False) is True:
+        return {s: payload for s in services}
+    try:
+        from .jh_notify import admin_phones
+        admins = set(await admin_phones(hass))
+    except Exception:  # noqa: BLE001 - then every phone gets the text only
+        admins = set()
+    plain = dict(payload, data={k: v for k, v in data.items() if k not in _PICTURE_KEYS and k not in linked})
+    if not plain["data"]:
+        del plain["data"]
+    return {s: payload if str(s).split(".", 1)[-1] in admins else plain for s in services}
+
+
 async def _push(hass, services, payload, blocking=False) -> list:
     sent = []
+    each = await without_pictures(hass, services, payload)
     for service in services:
         try:
-            await hass.services.async_call("notify", service, dict(payload), blocking=blocking)
+            await hass.services.async_call("notify", service, dict(each[service]), blocking=blocking)
             sent.append("notify." + service)
         except Exception as exc:  # noqa: BLE001
             _LOGGER.warning("JARVIS: a push to notify.%s failed: %s", service, type(exc).__name__)
@@ -331,9 +360,10 @@ def log_private(payload, why) -> list:
     return [LOG]
 
 
-async def alert_all(hass, payload, tag=None, blocking=False):
+async def alert_all(hass, payload, tag=None, blocking=False, spaced=False):
     """A household ALERT to every resident's phone. None when routing is off or no resident phone is known (the caller then
-    keeps its old way); [] when it was a repeat within 30 minutes or alert pushes are off."""
+    keeps its old way); [] when it was a repeat within 30 minutes or alert pushes are off. spaced: the
+    caller spaces its alerts itself (a safety sensor), none of them is a repeat."""
     if not routing_on(hass):
         return None
     phones = resident_phones(hass)
@@ -341,7 +371,7 @@ async def alert_all(hass, payload, tag=None, blocking=False):
         return None
     if not push_allowed(hass, ALERT):
         return []
-    if alert_repeat(tag, (payload or {}).get("message")):
+    if not spaced and alert_repeat(tag, (payload or {}).get("message")):
         _LOGGER.debug("JARVIS: alert %s repeated within 30 minutes, not pushed again", tag)
         return []
     sent = await _push(hass, phones, with_channel(payload, ALERT, tag), blocking)
@@ -386,6 +416,26 @@ async def route_message(hass, user_id, payload, blocking=False):
     if not push_allowed(hass, MESSAGE):
         return log_private(payload, "message push off or quiet hours")
     return await _push(hass, phones, with_channel(payload, MESSAGE), blocking)
+
+
+async def to_asker(hass, user_id, payload) -> list:
+    """The result of something one person asked JARVIS to do later (a follow-up, a goal): to that login's own phones, also with
+    routing off. Without such a phone (or with message pushes off): in their private chat with JARVIS. Never to anyone else and
+    never spoken; [] when neither took it, the text is then only in the activity log, under their name."""
+    sent = []
+    if not routing_on(hass) or push_allowed(hass, MESSAGE):
+        sent = await _push(hass, user_phones(hass, user_id), with_channel(payload, MESSAGE))
+    if sent:
+        return sent
+    try:
+        from .household_chat.const import DATA as CHAT
+        hub = hass.data.get(CHAT)
+        mine = [p.entity_id for p in hass.states.async_all("person") if p.attributes.get("user_id") == user_id]
+        if hub is not None and mine and await hub.post(str(payload.get("message") or ""), str(payload.get("title") or ""), "persons", mine):
+            return ["chat"]
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("JARVIS: a personal result was not written in the chat: %s", type(exc).__name__)
+    return []
 
 
 async def route_info(hass, payload, kind=None, tag=None, household=True):

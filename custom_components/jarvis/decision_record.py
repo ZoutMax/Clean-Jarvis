@@ -166,6 +166,23 @@ def ensure_schema(db_path: Optional[str] = None) -> None:
         pass
 
 
+_JH_KEEP_DAYS = 365   # jh-130-804b
+_JH_PRUNED: dict = {}
+
+
+def _jh_prune(conn, db) -> None:
+    """Once a day: decisions older than a year go, so the table does not grow for ever."""
+    now = time.time()
+    if now - _JH_PRUNED.get(str(db), 0.0) < 86400:
+        return
+    _JH_PRUNED[str(db)] = now
+    try:
+        conn.execute("DELETE FROM decision_records WHERE ts < ?", (now - _JH_KEEP_DAYS * 86400,))
+        conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def record(
     kind: str,
     observation=None,
@@ -199,6 +216,7 @@ def record(
         conn = _connect(db)
     except Exception:
         return None
+    _jh_prune(conn, db)
     try:
         cur = conn.execute(
             "INSERT INTO decision_records "

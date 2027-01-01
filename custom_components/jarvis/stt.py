@@ -13,11 +13,12 @@ Hard safety rules (this sits in the critical speech path):
     voice recognition is enabled, a delegate STT is configured, and the
     embedding backend is present. A default install adds no entity at all.
   • **Fail-open.** Transcription is returned from the delegate verbatim; the
-    embedding runs as a *background task after* the result is returned, so it
-    adds no latency and any embedding error can never affect what the user said.
+    embedding runs as a task the result waits for only briefly, and any
+    embedding error can never affect what the user said.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -32,6 +33,7 @@ _LOGGER = logging.getLogger(__name__)
 # How much teed audio to keep for the embedding (bounded so a long/stuck stream
 # can never grow without limit). 30s at 16 kHz 16-bit mono ≈ ~960 KB.
 _MAX_BUFFER_BYTES = 16000 * 2 * 30
+_EMBED_WAIT_S = 3.0   # the longest the text waits for the speaker match
 
 
 def _cfg(hass: HomeAssistant, key: str, default):
@@ -156,7 +158,7 @@ class JarvisSpeakerIdStt(_SttBase):
 
     async def async_process_audio_stream(self, metadata, stream):
         """Forward the audio to the delegate for transcription while buffering a
-        copy; embed the copy afterwards, off the critical path. On any trouble,
+        copy; embed the copy afterwards, waiting only briefly. On any trouble,
         the delegate's result is what the user gets."""
         delegate = _delegate_entity(self.hass, self._delegate_id)
         if delegate is None:
@@ -166,6 +168,10 @@ class JarvisSpeakerIdStt(_SttBase):
             return _ha_stt.SpeechResult("", _ha_stt.SpeechResultState.ERROR)
 
         buf = bytearray()
+        # jh-voice-769: a new utterance: the last speaker is not this one, and an older match may no longer be published
+        from . import voice_recognition
+        self._jh_utterance = seq = getattr(self, "_jh_utterance", 0) + 1
+        voice_recognition.note_local_speaker(None)
 
         async def _tee():
             async for chunk in stream:
@@ -179,17 +185,18 @@ class JarvisSpeakerIdStt(_SttBase):
             _LOGGER.warning("speaker-ID STT: delegate transcription failed: %s", exc)
             return _ha_stt.SpeechResult("", _ha_stt.SpeechResultState.ERROR)
 
-        # Fire-and-forget: embed + publish the speaker AFTER returning text.
+        # Embed + publish the speaker before the text goes on, so the turn sees its own speaker; a slow one finishes later.
         try:
             sr = getattr(getattr(metadata, "sample_rate", None), "value", None)
-            self.hass.async_create_background_task(
-                self._embed_and_publish(bytes(buf), int(sr or 16000)),
+            task = self.hass.async_create_background_task(
+                self._embed_and_publish(bytes(buf), int(sr or 16000), seq),
                 name="jarvis_speaker_embed")
+            await asyncio.wait({task}, timeout=_EMBED_WAIT_S)
         except Exception as exc:
             _LOGGER.debug("speaker embed scheduling skipped: %s", exc)
         return result
 
-    async def _embed_and_publish(self, pcm: bytes, sample_rate: int) -> None:
+    async def _embed_and_publish(self, pcm: bytes, sample_rate: int, seq: int) -> None:
         try:
             from . import speaker_id, voice_recognition
             emb = await self.hass.async_add_executor_job(
@@ -197,6 +204,7 @@ class JarvisSpeakerIdStt(_SttBase):
             if not emb:
                 return
             match = await self.hass.async_add_executor_job(speaker_id.identify, emb)
-            voice_recognition.note_local_speaker(match)  # None clears
+            if seq == self._jh_utterance:
+                voice_recognition.note_local_speaker(match)  # None clears
         except Exception as exc:  # never affects the completed transcription
             _LOGGER.debug("speaker embed/publish failed: %s", exc)

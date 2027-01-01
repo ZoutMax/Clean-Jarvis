@@ -294,7 +294,7 @@ nap:
 
 shush:
   name: Shush (mute an entity or category)
-  description: "Tell JARVIS to stop announcing a specific entity or category going forward. With no arguments, silences whatever he just said."
+  description: "Tell JARVIS to stop announcing a specific entity or category going forward. With no arguments, silences whatever he just said. all: true mutes everything until unshush (administrators only; use nap to mute for a while). Critical alerts are always spoken, but a smoke, fire, gas, CO or water alarm that stays on is repeated, and a mute given after its first message stops its repeats until the sensor is clear."
   fields:
     entity_id:
       name: Entity ID

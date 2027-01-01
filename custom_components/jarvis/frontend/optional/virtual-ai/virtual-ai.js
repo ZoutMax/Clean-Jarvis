@@ -9,8 +9,10 @@
 //             While he talks the face follows each sentence (step 738): first a hint from its words (HINTS), then the model's word; the time
 //             of a sentence comes from the length of the voice, else from a speaking rate. Nods, brows, eyes and a slight tilt go with it
 //   eyes      left a machine with a red light, right a human eye: a blue iris painted on a canvas, its pupil follows the state (step 741)
-//   me        the button ME (step 750): the whole head as the dark face of the right half, mirrored, without net, dots and lines; per login
-//   breath    he breathes (step 751), in both views: the head rises a little and leans back with the inhale; the pattern follows his expression
+//             and has the light and the colour of the machine, in every view (step 930)
+//   me        the button ME (step 750): the whole head as the dark face of the right half, mirrored, without net, dots and lines; per login. All that moves or lights is the same in every view
+//   you       the button YOU (step 753): the same for the left half: the net and the machine's eye on both halves; it and ME release each other
+//   breath    he breathes (step 751), in every view: the head rises a little and leans back with the inhale; the pattern follows his expression
 //             (AIR), and while he speaks he breathes in between the sentences
 //   log       jarvis/virtual_ai_subscribe (virtual_ai.py decides who sees what, sends each change, and after it the moods of an answer, from
 //             JARVIS's model), newest at the top, plus this visit's own questions. CLEAN deletes this login's conversation (jarvis/virtual_ai_clear)
@@ -26,7 +28,7 @@
   const STATES = { idle: "Idle", listening: "Listening", thinking: "Thinking", speaking: "Speaking" };
   const SATELLITE = { responding: "speaking", processing: "thinking", listening: "listening" };   // most active first
   const RETRY = 10000, SAME = 120000, SLACK = 5000;   // ms: a log that was refused is asked for again; a stored turn may be this tab's own question (not one from before it was sent, but for SLACK), and an answer is new enough to show its mood
-  const KNOWN = 1500; // ms: the head waits this long at most for the login's saved choices, so that the other view is not shown first
+  const KNOWN = 3000; // ms: the head waits this long at most for the login's saved choices, the assistants and their eye colours, so that another view or colour is not shown first
   const AGAIN = [5000, 15000, 30000, 60000];   // ms: a 3D head that did not come up is tried again after each of these
   const MIC = "M12,2A3,3 0 0,1 15,5V11A3,3 0 0,1 12,14A3,3 0 0,1 9,11V5A3,3 0 0,1 12,2M19,11C19,14.53 16.39,17.44 13,17.93V21H11V17.93C7.61,17.44 5,14.53 5,11H7A5,5 0 0,0 12,16A5,5 0 0,0 17,11H19Z";
 
@@ -81,13 +83,15 @@
   const SPOKEN = [12, 0.12, 0, 0.02], RISE = 0.026, LEAN = 0.011, AIR_EASE = 1.5;
   const soft = (x) => x * x * (3 - 2 * x), chance = (n) => { const x = Math.sin(n * 12.9898 + 4.1) * 43758.5453; return 2 * (x - Math.floor(x)) - 1; };   // chance: -1 to 1, the same for the same n
   const THINKING_LOOK = [0.022, 0.016];   // where the eyes go while he thinks
-  // the light of the mechanical eye (steps 740 and 743), one colour per assistant: JARVIS's own red; another one by a word in its
-  // conversation entity's id or else in its pipeline's name; any other the next colour of spare, by its place among those. The white
-  // one is a warm off-white. A list of colours is shown in turn: each pulse of the eye fades to the next one while it is dark. _eyeFor decides
-  const EYES = { own: [1, 0, 0], named: [["claude", [1, 0.38, 0]], ["bank", [0.1, 0.42, 1]], ["custom", [[0, 0.2, 1], [1, 1, 1], [1, 0, 0]]], ["anonym", [1, 0.94, 0.85]]],
+  // the light of the mechanical eye (steps 740, 743 and 841), one colour per assistant: JARVIS's own red; another one the colour of `by`
+  // chosen for it in Settings > AI Models (virtual_ai.py sends the choices); any other the next colour of spare, by its place among those.
+  // The white one is a warm off-white. A list of colours is shown in turn: each pulse of the eye fades to the next one while it is dark. _eyeFor decides
+  const EYES = { own: [1, 0, 0], by: { red: [1, 0, 0], orange: [1, 0.38, 0], blue: [0.1, 0.42, 1], tricolour: [[0, 0.2, 1], [1, 1, 1], [1, 0, 0]], white: [1, 0.94, 0.85],
+    magenta: [1, 0, 0.75], cyan: [0, 0.85, 1], violet: [0.55, 0.22, 1], yellow: [1, 0.82, 0] },
     spare: [[1, 0, 0.75], [0, 0.85, 1], [0.55, 0.22, 1], [1, 0.82, 0]] };   // magenta, cyan, violet, yellow
   // EASE: seconds from one colour to the next. TURN: the share of a pulse, from its dimmest point to its brightest, a list's change takes
-  const EASE = 0.5, TURN = 0.5, PICK = "jarvis_vai_pipeline", USED = "jarvis_vai_used", ME = "jarvis_vai_me";   // USED: the other assistants this login asked from here, for CLEAN
+  const EASE = 0.5, TURN = 0.5, PICK = "jarvis_vai_pipeline", USED = "jarvis_vai_used";   // USED: the other assistants this login asked from here, for CLEAN
+  const VIEWS = { me: "jarvis_vai_me", you: "jarvis_vai_you" };   // the views of the head beside "normal": the class of the button and the saved choice; of two saved ones the first counts
 
   // ------------------------------------------------------------------------------------------ what he says, sentence by sentence (step 738)
   const RATE = 15, PAUSE = 6;   // characters spoken in a second when no voice tells the length; the pause after a sentence, in characters
@@ -279,32 +283,37 @@
   // the eye: the centre of the mechanical one (the human eye is its mirror image) and the radius of the socket; RIM: the middle of the
   // glowing rim and of the frame around the right eye
   const EYE = { x: 0.3372, y: 0.1761, z: 0.8493, r: 0.1565 }, RIM = [0.347, 0.18];
-  const AHEAD = 0.0116;   // the plain face (step 750): how far from its ball's middle, away from the nose, each iris is in the middle of its eye opening, looking at the viewer
+  const AHEAD = 0.0116;   // how far from its ball's middle, away from the nose, each iris is in the middle of its eye opening, looking at the viewer
   const HUE = `
     uniform vec3 eyeCol; vec3 hue(vec3 c) { return c + max(0.0, c.r - c.g) * (eyeCol - vec3(1.0, 0.0, 0.0)); }
 `;   // moves what is red to the eye's colour
   const LIGHT = HUE + `
     vec3 violet(vec3 p) { float v = smoothstep(0.62, 1.0, p.y) + smoothstep(-0.42, -0.78, p.y) + exp(-pow((p.x + 0.13) * 11.0, 2.0) - pow((p.y + 0.28) * 7.0, 2.0)); return mix(vec3(0.22, 0.33, 1.0), vec3(0.60, 0.24, 1.0), clamp(v, 0.0, 1.0)); }
     uniform float red; float ember(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / vec2(0.165, 0.125); return red * exp(-dot(d, d)); }
-    bool orbit(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / ${EYE.r}; return dot(d, d) < 0.97 && p.z < ${EYE.z} + 0.146 * sqrt(1.0 - dot(d, d)); }   // the red eye's light on the skin and the net around it`;
+    bool orbit(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / ${EYE.r}; return dot(d, d) < 0.97 && p.z < ${EYE.z} + 0.146 * sqrt(1.0 - dot(d, d)); }   // the red eye's light on the skin and the net around it
+    uniform float you; uniform vec3 lampL; uniform vec3 lampR;
+    vec3 leftward(vec3 p) { return you > 0.5 ? vec3(-abs(p.x), p.yz) : p; }   // the place on the left half
+    vec3 lampAt(float x) { return mix(lampL, lampR, you * smoothstep(-0.25, 0.0, x)); }   // the lamp that shines on the dotted half there`;
   // me (step 750): 1 shows the right half's skin on both halves, the left one lit as its mirror image, without the printed dots
+  // you (step 753): 1 shows the left half's skin and net on both halves, the right one drawn and lit as its mirror image
   const SKIN_V = `
-    uniform float me;
+    uniform float me; uniform float you;
     attribute vec3 open; attribute vec3 bend; attribute float light; varying vec3 vO; varying vec3 vN; varying vec3 vT; varying vec3 vV; varying float vL;   // vT: the normal as it is, for the edge
-    void main() { vec4 v = modelViewMatrix * vec4(position + open, 1.0); vO = position; vL = light; vec3 b = normal + bend; vT = normalMatrix * b; if (me > 0.5 && position.x < 0.0) b.x = -b.x; vN = normalMatrix * b; vV = -v.xyz; gl_Position = projectionMatrix * v; }`;
+    void main() { vec4 v = modelViewMatrix * vec4(position + open, 1.0); vO = position; vL = light; vec3 b = normal + bend; vT = normalMatrix * b; if (me > 0.5 && position.x < 0.0 || you > 0.5 && position.x > 0.0) b.x = -b.x; vN = normalMatrix * b; vV = -v.xyz; gl_Position = projectionMatrix * v; }`;
   const SKIN_F = LIGHT + `
-    uniform float me; uniform float glow; uniform float scan; uniform float unit; uniform vec3 lampL; uniform vec3 lampR; varying vec3 vO; varying vec3 vN; varying vec3 vT; varying vec3 vV; varying float vL;
+    uniform float me; uniform float glow; uniform float scan; uniform float unit; varying vec3 vO; varying vec3 vN; varying vec3 vT; varying vec3 vV; varying float vL;
     float spot(vec2 p, vec2 c, vec2 s) { vec2 d = (p - c) / s; return exp(-dot(d, d)); }
     void main() {
-      if (me < 0.5 && orbit(vO)) discard;   // inside the socket there is only the machine
+      vec3 o = leftward(vO);
+      if (me < 0.5 && orbit(o)) discard;   // inside the socket there is only the machine
       vec3 n = normalize(vN), e = normalize(vV), h = normalize(vec3(-0.45, 0.42, 0.8) + (me > 0.5 && vO.x < 0.0 ? vec3(-e.x, e.yz) : e));
       float rim = 1.0 - clamp(dot(normalize(vT), e), 0.0, 1.0), open = smoothstep(0.25, 0.95, vL), shade = open * (0.35 + 0.65 * open);
       vec3 c;
-      if (me < 0.5 && -vV.x < 0.0) {   // the left half: deep blue under the net, lighter where the face comes forward
+      if (you > 0.5 || me < 0.5 && -vV.x < 0.0) {   // the left half: deep blue under the net, lighter where the face comes forward
         float lit = pow(max(0.0, dot(n, normalize(vec3(0.42, 0.18, 0.9)))), 5.0);
-        vec3 v = violet(vO);
-        c = vec3(0.016, 0.016, 0.062) + mix(vec3(0.10, 0.17, 0.42), v * 0.35, 0.35) * lit * shade * (0.75 + 0.35 * glow) + v * (0.10 * rim + 0.55 * pow(rim, 4.0)) * (0.7 + 0.5 * glow) + hue(vec3(0.26, 0.008, 0.02)) * ember(vO) * (0.35 + 0.65 * max(0.0, dot(n, normalize(vec3(-${EYE.x}, ${EYE.y}, 1.12) - vO))));
-        c += lampL * (0.11 * pow(max(0.0, dot(n, normalize(vec3(-0.85, 0.4, 0.35)))), 2.0) * (0.3 + 0.7 * shade) + 0.10 * rim * rim);
+        vec3 v = violet(o);
+        c = vec3(0.016, 0.016, 0.062) + mix(vec3(0.10, 0.17, 0.42), v * 0.35, 0.35) * lit * shade * (0.75 + 0.35 * glow) + v * (0.10 * rim + 0.55 * pow(rim, 4.0)) * (0.7 + 0.5 * glow) + hue(vec3(0.26, 0.008, 0.02)) * ember(o) * (0.35 + 0.65 * max(0.0, dot(n, normalize(vec3(-${EYE.x}, ${EYE.y}, 1.12) - o))));
+        c += lampAt(vO.x) * (0.11 * pow(max(0.0, dot(n, normalize(vec3(-0.85, 0.4, 0.35)))), 2.0) * (0.3 + 0.7 * shade) + 0.10 * rim * rim);
       } else {   // the right half: dark skin in a cool light from above, in the middle
         float key = max(0.0, dot(n, normalize(vec3(-0.45, 0.42, 0.8)))), side = max(0.0, dot(n, normalize(vec3(0.3, 0.1, 0.95))));
         c = vec3(0.024, 0.034, 0.046) + vec3(0.27, 0.33, 0.40) * pow(key, 2.6) * shade + vec3(0.075, 0.098, 0.122) * side * shade + vec3(0.17, 0.22, 0.27) * pow(max(0.0, dot(n, h)), 16.0) * shade;
@@ -314,7 +323,7 @@
         c += vec3(0.12, 0.30, 0.33) * dots * min(1.0, where) * 0.55 * (1.0 - me);
         c += mix(lampR, lampL, me * smoothstep(0.0, -0.25, vO.x)) * (0.26 * pow(max(0.0, dot(n, normalize(vec3(0.85, 0.4, 0.35)))), 2.0) * (0.3 + 0.7 * shade) + 0.14 * rim * rim);   // the plain face: each lamp on its own side, the two meet softly left of the middle
       }
-      c += mix(vec3(0.35, 0.3, 1.0), vec3(0.1, 0.9, 0.7), step(0.0, -vV.x)) * exp(-pow((vO.y - scan) * 11.0, 2.0)) * 0.22;
+      c += mix(vec3(0.35, 0.3, 1.0), vec3(0.1, 0.9, 0.7), max(me, step(0.0, -vV.x) * (1.0 - you))) * exp(-pow((vO.y - scan) * 11.0, 2.0)) * 0.22;
       gl_FragColor = vec4(c, smoothstep(-1.22, -1.0, vO.y) * smoothstep(0.75, 0.6, abs(vO.x) - max(0.0, vO.y + 0.9) * 3.0));
     }`;
   const NET_V = `
@@ -328,16 +337,17 @@
       gl_Position = projectionMatrix * v; gl_PointSize = max(2.0, unit * mix(3.2, 6.4, vH));
     }`;
   const NET_F = LIGHT + `
-    uniform float glow; uniform float scan; uniform float dots; uniform vec2 room; uniform vec3 lampL; varying vec3 vO; varying float vA; varying float vR; varying float vX; varying float vH;
+    uniform float glow; uniform float scan; uniform float dots; uniform vec2 room; varying vec3 vO; varying float vA; varying float vR; varying float vX; varying float vH;
     void main() {
-      if (vX > 0.0 || gl_FragCoord.x > room.x * 0.5 || orbit(vO)) discard;   // pixel by pixel too: a point is wide
-      vec3 v = violet(vO); float a = vA, eye = exp(-pow((length((vO.xy - vec2(-${RIM[0]}, ${RIM[1]})) / vec2(0.165, 0.085)) - 1.0) * 4.0, 2.0));   // the rim of the empty eye glows
+      vec3 o = leftward(vO), lamp = lampAt(vO.x);
+      if (you < 0.5 && (vX > 0.0 || gl_FragCoord.x > room.x * 0.5) || orbit(o)) discard;   // pixel by pixel too: a point is wide
+      vec3 v = violet(o); float a = vA, eye = exp(-pow((length((o.xy - vec2(-${RIM[0]}, ${RIM[1]})) / vec2(0.165, 0.085)) - 1.0) * 4.0, 2.0));   // the rim of the empty eye glows
       if (dots > 0.5) {
         float d = length(gl_PointCoord - 0.5) * 2.0, core = smoothstep(0.52, 0.2, d);
         v = mix(v * 1.1, vec3(0.70, 0.76, 1.0), core); a *= (core * (0.6 + 0.4 * vH) + 0.22 * pow(max(0.0, 1.0 - d), 2.0)) * (0.75 + 0.5 * eye);
       } else { v = mix(v, vec3(0.50, 0.58, 1.0), 0.3); a *= (0.50 * vH + 0.25 * eye) * (1.0 - 0.6 * vR); }
-      v = mix(v, v * 0.55 + lampL * 0.8, 0.45 * smoothstep(0.1, -0.6, vO.x) * max(lampL.r, max(lampL.g, lampL.b)));
-      v = mix(v, hue(vec3(1.0, 0.15, 0.13)), min(0.7, 0.75 * ember(vO)));
+      v = mix(v, v * 0.55 + lamp * 0.8, 0.45 * smoothstep(0.1, -0.6, o.x) * max(lamp.r, max(lamp.g, lamp.b)));
+      v = mix(v, hue(vec3(1.0, 0.15, 0.13)), min(0.7, 0.75 * ember(o)));
       gl_FragColor = vec4(v * (0.9 + 0.35 * glow), a * (1.0 + exp(-pow((vO.y - scan) * 11.0, 2.0))));
     }`;
   // lines with a width, a soft edge and a glow: each is a thin strip that faces the viewer. size: the line, its glow (units of the sheet)
@@ -372,7 +382,8 @@
       gl_FragColor = vec4(mix(vT.rgb, vec3(0.62, 1.0, 0.82), 0.35 * smoothstep(0.9, 0.0, d)), max(disc, (0.5 + 0.35 * glow) * pow(max(0.0, 1.0 - d / 2.6), 2.2)) * vT.a);
     }`;
   // the human eye's iris, painted once, the same each time (step 741): blue-grey, radial fibres, a few darker crypts, a darker ring at its
-  // edge and a black pupil of PUPIL_DRAWN of its radius. The shader squeezes the fibres when the pupil widens, as a real iris does
+  // edge and a black pupil of PUPIL_DRAWN of its radius. The shader squeezes the fibres when the pupil widens, as a real iris does, and lights
+  // the pupil in the colour of the mechanical eye (step 930)
   const PUPIL_DRAWN = 0.36, PUPIL = { idle: 0.36, listening: 0.44, thinking: 0.43, speaking: 0.30 };
   const paintIris = () => {
     const c = document.createElement("canvas"), N = 256, R = N / 2, TAU = 2 * Math.PI;
@@ -403,7 +414,7 @@
   };
   const EYE_V = `varying vec3 vO; varying vec3 vN; void main() { vO = position; vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
   const EYE_F = `
-    uniform float me; uniform float red; uniform vec3 eyeCol; uniform float glow; uniform float unit; uniform vec2 look; uniform float pupil; uniform sampler2D irisMap; varying vec3 vO; varying vec3 vN;
+    uniform float me; uniform float red; uniform vec3 eyeCol; uniform vec2 look; uniform float pupil; uniform sampler2D irisMap; varying vec3 vO; varying vec3 vN;
     void main() {
       vec2 p = vO.xy * 0.161 - look; float d = length(p), r = 0.0715;
       vec3 n = normalize(vN), c = vec3(0.20, 0.225, 0.285) * (0.35 + 0.65 * pow(max(0.0, dot(n, normalize(vec3(-0.35, 0.05, 0.95)))), 2.0));
@@ -413,7 +424,7 @@
       iris *= (0.56 + 0.28 * max(0.0, dot(n, normalize(vec3(-0.35, 0.3, 0.9))))) * (1.0 + 0.18 * smoothstep(0.02, -0.05, p.y));   // lit from above, the light gathers low
       c = mix(iris, c, smoothstep(r, r + 0.003, d));
       if (me < 0.5) c += vec3(0.18, 0.85, 0.88) * exp(-pow((d - r) * 330.0, 2.0)) * 0.95;
-      else c = mix(c, eyeCol * (0.80 - 0.30 * out1 * out1 / pupil / pupil) * (0.45 + 0.50 * red), smoothstep(1.06, 0.88, out1 / pupil));   // the plain face: no ring around the iris, and a pupil in the light of the mechanical eye
+      c = mix(c, eyeCol * (0.80 - 0.30 * out1 * out1 / pupil / pupil) * (0.45 + 0.50 * red), smoothstep(1.06, 0.88, out1 / pupil));   // jh-pupil-930: a pupil in the light of the mechanical eye, in every view; the plain face has no ring around the iris
       c *= smoothstep(0.075, 0.03, vO.y * 0.161) * 0.75 + 0.25;
       c = mix(c, vec3(0.93, 0.97, 1.0), 0.92 * smoothstep(0.017, 0.004, length(p - vec2(-0.027, 0.025))));   // the catchlight
       gl_FragColor = vec4(c, 1.0);
@@ -444,10 +455,10 @@
     }`;
   const HALO_V = `varying vec2 vP; varying float vX; void main() { vec4 v = modelViewMatrix * vec4(position, 1.0); vP = position.xy; vX = v.x; gl_Position = projectionMatrix * v; }`;
   const HALO_F = HUE + `
-    uniform float red; varying vec2 vP; varying float vX;
+    uniform float you; uniform float red; varying vec2 vP; varying float vX;
     void main() {
       float d = length(vP) / (0.15 + 0.12 * red), streak = exp(-pow(vP.y * 130.0, 2.0)) * exp(-pow(vP.x * 6.5, 2.0));   // grows and shrinks with the breath
-      gl_FragColor = vec4(hue(vec3(1.0, 0.07, 0.06)), (0.30 * exp(-d * d * 3.2) * smoothstep(0.02, 0.075, length(vP)) + 0.13 * streak) * red * smoothstep(0.0, -0.06, vX));
+      gl_FragColor = vec4(hue(vec3(1.0, 0.07, 0.06)), (0.30 * exp(-d * d * 3.2) * smoothstep(0.02, 0.075, length(vP)) + 0.13 * streak) * red * max(you, smoothstep(0.0, -0.06, vX)));
     }`;
   const GREEN = [0.25, 1, 0.62], CYAN = [0.16, 0.86, 0.93], DIM = [0.13, 0.52, 0.48], PALE = [0.36, 0.86, 0.76];
   const COAT = [   // the drawn lines: colour, strength, line, glow, half of the face
@@ -468,10 +479,13 @@
       this.T = T; this.m = m;
       this.renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: "low-power" });
       this.scene = new T.Scene();
+      try { this._build(T, m); } catch (e) { this.gone(); throw e; }   // it is tried again: the browser has only a few places for 3D pictures
+    }
+    _build(T, m) {
       this.camera = new T.PerspectiveCamera(10, 1, 1, 60);   // from far away, as in a drawing
       this.group = new T.Group();
       this.weights = new Float32Array(RIG.length); this._was = new Float32Array(RIG.length).fill(-1);
-      this.uniforms = { glow: { value: 0 }, scan: { value: 9 }, me: { value: 0 }, aim: { value: 0 }, unit: { value: 1 }, room: { value: new T.Vector2(1, 1) }, look: { value: new T.Vector2() }, red: { value: 0.7 }, iris: { value: 0 }, pupil: { value: PUPIL.idle }, irisMap: { value: new T.CanvasTexture(paintIris()) }, lampL: { value: new T.Color() }, lampR: { value: new T.Color() }, eyeCol: { value: new T.Vector3(...EYES.own) } };
+      this.uniforms = { glow: { value: 0 }, scan: { value: 9 }, me: { value: 0 }, you: { value: 0 }, aim: { value: 0 }, unit: { value: 1 }, room: { value: new T.Vector2(1, 1) }, look: { value: new T.Vector2() }, red: { value: 0.7 }, iris: { value: 0 }, pupil: { value: PUPIL.idle }, irisMap: { value: new T.CanvasTexture(paintIris()) }, lampL: { value: new T.Color() }, lampR: { value: new T.Color() }, eyeCol: { value: new T.Vector3(...EYES.own) } };
       this.lamps(0);
       const part = (vertexShader, fragmentShader, own, extra) => new T.ShaderMaterial(Object.assign({ vertexShader, fragmentShader: "precision highp float;\n" + fragmentShader, transparent: true, depthWrite: false,
         blending: T.AdditiveBlending, uniforms: Object.assign({}, this.uniforms, own) }, extra));
@@ -479,7 +493,7 @@
       const add = (o, order, to) => { o.renderOrder = order; o.frustumCulled = false; (to || this.group).add(o); return o; };
 
       // the skin
-      const count = m.light.length, skin = new T.BufferGeometry(), at = m.at, tri = [], wire = [], left = [], gap = new Float32Array(count), many = new Uint8Array(count), seen = new Set();
+      const count = m.light.length, skin = new T.BufferGeometry(), at = m.at, tri = [], wire = [], left = [], wires = [], gap = new Float32Array(count), many = new Uint8Array(count), seen = new Set();
       const moving = (k) => { const a = new T.BufferAttribute(new Float32Array(k * 3), 3); a.setUsage(T.DynamicDrawUsage); return a; };
       this.open = moving(count); this.bend = moving(count);
       skin.setAttribute("position", new T.BufferAttribute(at, 3)); skin.setAttribute("normal", new T.BufferAttribute(m.normal, 3)); skin.setAttribute("light", new T.BufferAttribute(m.light, 1));
@@ -493,6 +507,7 @@
           seen.add(key);
           const long = Math.hypot(at[a * 3] - at[b * 3], at[a * 3 + 1] - at[b * 3 + 1], at[a * 3 + 2] - at[b * 3 + 2]);
           gap[a] += long; gap[b] += long; many[a]++; many[b]++;
+          wires.push(a, b);
           if (at[a * 3] < 0.12 && at[b * 3] < 0.12) wire.push(a, b);   // a little past the middle: the head turns, the middle line does not
         }
       }
@@ -500,12 +515,13 @@
       skin.setIndex(tri);
       const face = add(new T.Mesh(skin, part(SKIN_V, SKIN_F, {}, { depthWrite: true, blending: T.NormalBlending, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 })), 1);
 
-      // the left half: a fine net of lines and points
-      for (const [Kind, index, dots, order] of [[T.LineSegments, wire, 0, 2], [T.Points, left, 1, 3]]) {
+      // the left half: a fine net of lines and points; all of it for both halves (step 753)
+      const nets = this._nets = [];
+      for (const [Kind, index, all, dots, order] of [[T.LineSegments, wire, wires, 0, 2], [T.Points, left, Array.from({ length: count }, (_, i) => i), 1, 3]]) {
         const g = new T.BufferGeometry();
         for (const n of ["position", "normal", "open", "bend"]) g.setAttribute(n, skin.getAttribute(n));
-        g.setAttribute("gap", new T.BufferAttribute(gap, 1)); g.setIndex(index);
-        add(new Kind(g, part(NET_V, NET_F, { dots: { value: dots } })), order);
+        g.setAttribute("gap", new T.BufferAttribute(gap, 1)); g.setIndex(all); const whole = g.index; g.setIndex(index);
+        nets.push({ o: add(new Kind(g, part(NET_V, NET_F, { dots: { value: dots } })), order), half: g.index, whole });
       }
 
       // the lines a face is read by, the net between the landmarks, and the landmarks
@@ -521,20 +537,24 @@
         if (stroke[0][3][2] === 1 && [stroke[0][0], stroke[stroke.length - 1][1]].some((i) => Math.abs(restX(i)) < 0.005)) strips.push(...stroke.map((s) => [...s, -1]));
       }
       this.lines = add(this._strips(strips.map(([, , tint, size]) => [[0, 0, 0], [0, 0, 0], tint, size]), part(LINE_V, LINE_F, { show: { value: 1 } }, BRIGHT)), 4);
+      // the left half's lines and their mirror image (step 753); the outline stops just before the middle of the crown and goes on there to its mirror image
+      const lefts = strips.filter((s) => s[3][2] === -1), ends = lefts.flatMap((s) => [s[0], s[1]]), last = (i) => onSkin(m.corners, m.ties, i, 1, at) > 0.9 && ends.filter((e) => e === i).length === 1;
+      this._pairs = lefts.flatMap((s) => [[...s, 1], [...s, -1], ...[s[0], s[1]].filter(last).map((i) => [i, i, s[2], s[3], 1, -1])]);
+      this.pairs = add(this._strips(this._pairs.map(([, , tint, [line, halo]]) => [[0, 0, 0], [0, 0, 0], tint, [line, halo, 0]]), part(LINE_V, LINE_F, { show: { value: 1 } }, BRIGHT)), 4);
       this._wiring(m, at, part, add);
       const dots = new T.BufferGeometry(), big = [], tint = [];
       for (const v of m.look) { big.push(v % 100); tint.push(...[GREEN, CYAN, DIM][Math.floor(v / 100)], 1); }
       this.dots = moving(m.nodes);
       dots.setAttribute("position", this.dots); dots.setAttribute("big", new T.Float32BufferAttribute(big, 1)); dots.setAttribute("tint", new T.Float32BufferAttribute(tint, 4));
-      add(new T.Points(dots, part(NODE_V, NODE_F, {}, { depthTest: false, blending: T.NormalBlending })), 6);
+      const marks = add(new T.Points(dots, part(NODE_V, NODE_F, {}, { depthTest: false, blending: T.NormalBlending })), 6);
 
-      // the eyes: a machine in the dark socket on the left, a human eye on the right
+      // the eyes of the normal head: a machine in the dark socket on the left, a human eye on the right
       const eye = add(new T.Mesh(new T.SphereGeometry(1, 40, 28), part(EYE_V, EYE_F, {}, { depthWrite: true, transparent: false, blending: T.NoBlending })), 0);
       eye.position.set(EYE.x, EYE.y, EYE.z); eye.scale.set(EYE.r, EYE.r, 0.148);
       this._machine(part, add);
       this._lookL = new T.Vector2();   // the left eye of the plain face (step 750), at the place of the machine; it looks the same way as the right one
       const twin = add(new T.Mesh(eye.geometry, part(EYE_V, EYE_F, { look: { value: this._lookL } }, { depthWrite: true, transparent: false, blending: T.NoBlending })), 0);
-      twin.position.set(-EYE.x, EYE.y, EYE.z); twin.scale.copy(eye.scale); twin.visible = false;
+      twin.position.set(-EYE.x, EYE.y, EYE.z); twin.scale.copy(eye.scale);
 
       // the frame around the right eye: faint at rest, bright while he listens or thinks
       const bar = (list, x0, y0, x1, y1, c, a, line, halo) => list.push([[...sheet(x0, y0), 0.5], [...sheet(x1, y1), 0.5], [...c, a], [line, halo, 0]]);
@@ -551,8 +571,14 @@
       for (const [y0, y1, c, a, w, g] of [[-60, 28, [0.40, 0.36, 0.8], 0.45, 1.5, 0], [28, 200, [0.24, 0.62, 0.72], 0.8, 2, 10], [200, 470, [0.30, 0.86, 0.95], 1, 2.6, 18], [470, 679, [0.34, 0.72, 1], 0.9, 2.4, 16], [679, 780, [0.2, 0.5, 0.6], 0.5, 1.5, 0]]) bar(fixed, 603, y0, 603, y1, c, a, w, g);
       add(this._strips(fixed, part(LINE_V, LINE_F, { show: { value: 1 } }, BRIGHT)), 7, stands);
       this.scene.add(this.group, stands);
-      this.plain = false; this._twin = twin;
-      this._drawn = this.group.children.filter((o) => ![face, eye, twin].includes(o)).concat(stands);   // what the plain face goes without
+      const home = this.machine.parent, other = add(home.clone(), 0);   // the machine in the right socket (step 753): the mirror image of the left one
+      other.position.x = EYE.x; other.scale.x = -1;
+      this.machine2 = other.children[home.children.indexOf(this.machine)]; this.ember2 = this.machine2.children.find((o) => o.isPointLight);
+      // what is drawn in each view; the shaders have the rest of the difference (the uniforms me and you)
+      const net = nets.map((n) => n.o);
+      this._shown = { normal: [face, ...net, home, this.lines, this.net, marks, eye, this.frame, stands], me: [face, eye, twin], you: [face, ...net, home, other, this.pairs] };
+      this._parts = [...new Set(Object.values(this._shown).flat())];
+      this.show("normal");
       this.camera.position.set(0, 1 - 318.5 / 324, 13);
       this.pose({});
     }
@@ -561,6 +587,7 @@
     _machine(part, add) {
       const T = this.T, home = new T.Group(), look = this.machine = new T.Group();
       home.position.set(-EYE.x, EYE.y, EYE.z); this.group.add(home); home.add(look);
+      look.position.set(-AHEAD * (EYE.r / 0.161), -0.0142 * (EYE.r / 0.161), 0);   // in the middle of the eye opening, as the human eyes (draw)
       let mirror = null;
       try {
         const studio = new T.Scene(), pm = new T.PMREMGenerator(this.renderer);
@@ -600,14 +627,20 @@
       this.ember = new T.PointLight(0xff1408, 1, 0.42, 1.4); this.ember.position.set(0, 0, 0.135); look.add(this.ember);
       const key = new T.DirectionalLight(0xe6efff, 0.7); key.position.set(-2, 3, 4); this.scene.add(key);
     }
-    // the whole head as the plain face, or back (step 750): the same skin and light, only what is shown on it changes
-    me(on) {
-      if (on === this.plain) return;
-      this.plain = on; this.uniforms.me.value = on ? 1 : 0;
-      for (const o of this._drawn) o.visible = !on;
-      this._twin.visible = on;
-      this._was.fill(-1);   // the lines and landmarks were not moved meanwhile: the next pose() does
+    // the view: "normal"; "me", the whole head as the plain face (step 750); "you", the whole head as its left half, with the net, its lines
+    // and the machine on both halves (step 753). The same skin and light, only what is shown changes
+    show(view) {
+      if (view === this.view) return;
+      this.view = view;
+      this.uniforms.me.value = view === "me" ? 1 : 0; this.uniforms.you.value = view === "you" ? 1 : 0;
+      for (const o of this._parts) o.visible = this._shown[view].includes(o);
+      for (const n of this._nets) n.o.geometry.setIndex(view === "you" ? n.whole : n.half);
+      this._was.fill(-1);   // what is not shown was not moved meanwhile: the next pose() does
     }
+    get plain() { return this.view === "me"; }
+    get dotted() { return this.view === "you"; }
+    me(on) { this.show(on ? "me" : this.dotted ? "you" : "normal"); }   // one view on or off, whatever the other is
+    you(on) { this.show(on ? "you" : this.plain ? "me" : "normal"); }
     eye(rgb) { this.uniforms.eyeCol.value.set(...rgb); }
     // which pairs of landmarks may be linked, worked out once, and the slots the links are drawn from
     _wiring(m, skin, part, add) {
@@ -697,7 +730,7 @@
     }
     // past: seconds since the last picture. With reduce motion the net is the one of head.bin and stays
     rewire(past, calm) {
-      if (this.plain) return;
+      if (this.view !== "normal") return;
       const w = this.wires;
       if (calm) { if (w.changed) this._asBuilt(); return; }
       for (let k = 0; k < w.size; k++) {
@@ -739,16 +772,17 @@
         for (let i = 0, k = 0; i < id.length; i++) for (let c = id[i] * 3, e = c + 3; c < e; c++, k++) { o[c] += dp[k] * w; b[c] += dn[k] * w; }
       }
       open.needsUpdate = bend.needsUpdate = true;
-      if (this.plain) return;
+      if (this.view === "me") return;   // only the skin and the eyes are seen
       const p = this.at, s = m.at;
       for (let i = 0; i < m.points; i++) for (let c = 0; c < 3; c++) p[i * 3 + c] = onSkin(m.corners, m.ties, i, c, s, o) + m.ties[i * 5 + 2 + c];
-      this.dots.array.set(p.subarray(0, m.nodes * 3)); this.dots.needsUpdate = true;
-      const from = this.lines.geometry.getAttribute("position"), to = this.lines.geometry.getAttribute("to");
-      for (let i = 0; i < this._tied.length; i++) {
-        const stroke = this._tied[i], side = stroke[4] || 1;
-        for (let k = 0; k < 4; k++) for (let c = 0; c < 3; c++) { from.array[(i * 4 + k) * 3 + c] = strokeEnd(p, stroke[0], c, side); to.array[(i * 4 + k) * 3 + c] = strokeEnd(p, stroke[1], c, side); }
+      const [lines, tied] = this.view === "you" ? [this.pairs, this._pairs] : [this.lines, this._tied], from = lines.geometry.getAttribute("position"), to = lines.geometry.getAttribute("to");
+      for (let i = 0; i < tied.length; i++) {
+        const stroke = tied[i], side = stroke[4] || 1;   // [5]: the side of its end, when that is another one
+        for (let k = 0; k < 4; k++) for (let c = 0; c < 3; c++) { from.array[(i * 4 + k) * 3 + c] = strokeEnd(p, stroke[0], c, side); to.array[(i * 4 + k) * 3 + c] = strokeEnd(p, stroke[1], c, stroke[5] || side); }
       }
       from.needsUpdate = to.needsUpdate = true;
+      if (this.view !== "normal") return;   // the landmarks and the links between them are on the normal head only
+      this.dots.array.set(p.subarray(0, m.nodes * 3)); this.dots.needsUpdate = true;
       for (let k = 0; k < this.wires.size; k++) this._ends(k);
     }
     size(w, h) {
@@ -772,21 +806,19 @@
     }
     draw(glow, scan, aim, turn, nod, look, red, iris, tilt = 0, air = 0) {   // red: the light of the mechanical eye, 0 to 1; iris: 0 open, 1 small; air: how full his lungs are (step 751)
       const u = this.uniforms;
-      u.red.value = red; u.iris.value = iris; this.ember.intensity = 0.1 + 1.15 * u.red.value;
-      this.machine.rotation.set(look ? -9 * look[1] : 0, look ? 9 * look[0] : 0, 0);
-      u.glow.value = glow; u.scan.value = this.plain ? 9 : scan; u.aim.value = aim;
-      u.look.value.set(-0.0043 - turn * 0.1 + (look ? look[0] : 0), -0.0142 + nod * 0.1 + (look ? look[1] : 0));   // the look stays with you
-      if (this.plain) {   // both eyes ahead, at the viewer, and to the same side when they move
-        const x = u.look.value.x + 0.0043;
-        this._lookL.set(x - AHEAD, u.look.value.y); u.look.value.x = x + AHEAD;
-      }
+      u.red.value = red; u.iris.value = iris; this.ember.intensity = this.ember2.intensity = 0.1 + 1.15 * u.red.value;
+      u.glow.value = glow; u.scan.value = scan; u.aim.value = aim;
+      // the eyes, the same in every view (step 753): each in the middle of its eye opening, at the viewer, also when the head turns, and both to the same side
+      const x = (look ? look[0] : 0) - turn * 0.1, y = (look ? look[1] : 0) + nod * 0.1;
+      u.look.value.set(x + AHEAD, y - 0.0142); this._lookL.set(x - AHEAD, y - 0.0142);
+      this.machine.rotation.set(-9 * y, 9 * x, 0); this.machine2.rotation.set(-9 * y, -9 * x, 0);   // the right one is mirrored: the other sign is the same side
       this.group.rotation.set(nod - LEAN * air, turn, tilt); this.group.position.y = RISE * air;
       this.renderer.render(this.scene, this.camera);
     }
     gone() {
       this.scene.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
       if (this.mirror) this.mirror.dispose();
-      this.uniforms.irisMap.value.dispose();
+      if (this.uniforms) this.uniforms.irisMap.value.dispose();   // not there when it was not built to its end
       this.renderer.dispose();
       try { this.renderer.forceContextLoss(); } catch (e) { /* already lost */ }
     }
@@ -872,12 +904,14 @@
     .wave { flex: 0 0 auto; width: 100%; height: 44px; display: block; filter: drop-shadow(0 0 6px rgba(0, 242, 254, 0.8)); }
     .state { flex: 0 0 auto; padding: 2px 0 14px; text-align: center; font-family: var(--font-display); font-size: 14px; font-weight: 700; letter-spacing: 0.42em; text-indent: 0.42em;
       text-transform: uppercase; color: var(--cyan); text-shadow: 0 0 12px var(--cyan-glow); }
-    .me, .me:hover:not(:disabled) { position: absolute; top: 0; right: 0; z-index: 1; min-width: 0; width: 44px; height: 44px; padding: 8px 8px 0 0; align-items: flex-start; justify-content: flex-end; background: none; border: 0; }   /* the finger's room; what is seen is half of it */
-    .me span { width: 24px; height: 22px; display: flex; align-items: center; justify-content: center; letter-spacing: 0; background: var(--cyan-faint); border: 1px solid var(--cyan-dim); border-radius: 4px; }
-    .me:hover span { background: rgba(0, 242, 254, 0.16); }
-    .me[aria-pressed="true"] span { background: rgba(0, 242, 254, 0.24); border-color: var(--cyan); }
-    .me:focus-visible { outline: none; }
-    .me:focus-visible span { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    .me, .you, .me:hover:not(:disabled), .you:hover:not(:disabled) { position: absolute; top: 0; right: 0; z-index: 1; min-width: 0; width: 44px; height: 44px; padding: 8px 8px 0 0; align-items: flex-start; justify-content: flex-end; background: none; border: 0; }   /* the finger's room; what is seen is half of it */
+    .you, .you:hover:not(:disabled) { right: auto; left: 0; padding: 8px 0 0 8px; justify-content: flex-start; }
+    .you b { font-weight: inherit; transform: scaleX(0.78); }   /* three letters as high as those of ME, in the same room */
+    .me span, .you span { width: 24px; height: 22px; display: flex; align-items: center; justify-content: center; letter-spacing: 0; background: var(--cyan-faint); border: 1px solid var(--cyan-dim); border-radius: 4px; }
+    .me:hover span, .you:hover span { background: rgba(0, 242, 254, 0.16); }
+    .me[aria-pressed="true"] span, .you[aria-pressed="true"] span { background: rgba(0, 242, 254, 0.24); border-color: var(--cyan); }
+    .me:focus-visible, .you:focus-visible { outline: none; }
+    .me:focus-visible span, .you:focus-visible span { outline: 2px solid var(--cyan); outline-offset: 2px; }
     .play { flex: 0 0 auto; align-self: center; height: 44px; padding: 0 22px; margin: 0 0 8px; }
     .state[data-s="idle"] { color: var(--cyan-dim); text-shadow: none; }
     .state.loading { color: var(--red); text-shadow: none; }
@@ -980,6 +1014,7 @@
         <div class="page">
           <section class="box face" aria-label="JARVIS">
             <div class="stage"><canvas class="back" aria-hidden="true"></canvas><canvas class="head" aria-hidden="true"></canvas><p hidden></p></div>
+            <button class="you" type="button" aria-pressed="false" title="You: the whole head as a dotted net" hidden><span><b>You</b></span></button>
             <button class="me" type="button" aria-pressed="false" title="Me: the whole head as a plain face" hidden><span>Me</span></button>
             <canvas class="wave" aria-hidden="true"></canvas>
             <div class="state" role="status" data-s="idle">Idle</div>
@@ -1018,6 +1053,9 @@
       this._move = { nod: 0, tilt: 0, side: 1 }; this._nodAt = -9; this._lift = -9; this._slow = 0;
       this._stick = true;
       this._pipes = null; this._eye = null; this._eyeWant = EYES.own;
+      this._eyes = null;      // {pipeline: colour name}, the choices; null until the server has sent them
+      this._eyesSent = false; // the server has sent them; a log that was refused says nothing
+      this._eyeTold = null;   // the head waits for its colour (_eyeWait)
       this.$(".ask").addEventListener("submit", (e) => { e.preventDefault(); this._send(); });
       this.$(".aloud").addEventListener("submit", (e) => { e.preventDefault(); this._announce(); });
       this.$(".aloud select").addEventListener("change", (e) => { this.panel._announceSpeaker = e.currentTarget.value; });
@@ -1038,7 +1076,7 @@
       this.$(".mic").addEventListener("click", () => this._speak());
       this.$(".stop").addEventListener("click", () => this.interrupt());
       this.$(".play").addEventListener("click", () => this._replay());
-      this.$(".me").addEventListener("click", () => { this.panel._jhPrefSet(ME, !this._me); this._meShow(); });
+      for (const view in VIEWS) this.$("." + view).addEventListener("click", () => this._viewPress(view));
       this.$(".stage").addEventListener("click", () => { if (this._failed) this._start3d(); });
       this.$(".list").addEventListener("scroll", (e) => { this._stick = e.currentTarget.scrollTop < 40; }, { passive: true });   // at the top = following the newest
     }
@@ -1046,7 +1084,7 @@
     set hass(hass) {
       const first = !this._hass;
       this._hass = hass;
-      this._selected(); this._meShow();   // the login's choices may have just arrived
+      this._selected(); this._viewShow();   // the login's choices may have just arrived
       if (this._states !== hass.states) { this._states = hass.states; this._follow(); this._lampsRead(); this._speakersSoon(); }
       const run = this._run;
       if (run && !(run.audio && run.playing) && hass.connected === false) { this._stopAudio(run); this._fail(run, "The connection to Home Assistant was lost"); }   // also a voice still loading
@@ -1069,7 +1107,10 @@
       this._motionEv = () => { this._still = this._motion.matches; this._wake(); };
       this._motion.addEventListener("change", this._motionEv);
       this._seenEv = () => { if (document.hidden) this._rest(); else { if (this._failed) this._start3d(); if (this._logBad) this._watchLog(); else this._paint(); this._wake(); } };   // painted again: "today" may be another day
-      this._readyEv = () => this._watchLog();   // connected again: asked for anew, which brings what was missed
+      this._readyEv = () => {   // connected again: asked for anew, which brings what was missed
+        if (!this._pipes) this._pipeline().then((p) => this._abilities(p), () => {});
+        this._watchLog();
+      };
       document.addEventListener("visibilitychange", this._seenEv);
       this._fit();
       this._start3d();
@@ -1195,12 +1236,13 @@
       this._trying = true;
       const p = this.$(".stage p");
       try {
-        const saved = Promise.race([this.panel && this.panel._jhPrefsReady, new Promise((done) => setTimeout(done, KNOWN))]);
-        const [T, m] = await Promise.all([loadThree(), loadMesh(), saved]);
+        const [T, m] = await Promise.all([loadThree(), loadMesh(), this._eyeWait()]);
         if (!this._on || this._head) return;
+        this._selected();   // the login's choice of assistant is known now
         const c = this._canvas();   // a canvas that was once refused is not used again
         this._head = new Head(T, c, m);
-        this._meShow();   // before its first picture
+        this._viewShow();   // before its first picture
+        if (this.panel && this.panel._jhPrefsReady) this.panel._jhPrefsReady.then(() => this._viewShow(), () => {});   // choices that come later than KNOWN
         c.addEventListener("webglcontextlost", (e) => e.preventDefault());   // so that the browser gives it back
         c.addEventListener("webglcontextrestored", () => { if (this._head && c === this.$(".head")) { this._drop(); this._start3d(); } });
         p.hidden = true;
@@ -1222,15 +1264,21 @@
       this.$(".head").replaceWith(c);
       return c;
     }
-    _drop() { this._head.gone(); this._head = null; this._canvas(); this._meShow(); }
+    _drop() { this._head.gone(); this._head = null; this._canvas(); this._viewShow(); }
 
-    // ME (step 750): the choice of this login; without a 3D head there is nothing to switch
-    get _me() { return !!this.panel && this.panel._jhPrefGet(ME) === true; }
-    _meShow() {
-      const on = this._me, b = this.$(".me");
-      b.hidden = !this._head;
-      if (b.getAttribute("aria-pressed") !== String(on)) b.setAttribute("aria-pressed", String(on));
-      if (this._head && this._head.plain !== on) { this._head.me(on); this._wake(); }
+    // ME (step 750) and YOU (step 753): the choice of this login, one of the two at most; without a 3D head there is nothing to switch
+    get _headView() { return Object.keys(VIEWS).find((view) => this.panel && this.panel._jhPrefGet(VIEWS[view]) === true) || "normal"; }
+    _viewPress(view) {   // on, which releases the other one, or off again
+      const on = this._headView !== view;
+      for (const each in VIEWS) this.panel._jhPrefSet(VIEWS[each], on && each === view);   // both are saved: another device may have saved the other one
+      this._viewShow();
+    }
+    _viewShow() {   // the head and its buttons follow the choice
+      const view = this._headView, head = this._head;
+      if (view === this._viewWas && head === this._viewHead) return;   // asked with every change in the home
+      this._viewWas = view; this._viewHead = head;
+      for (const name in VIEWS) { const b = this.$("." + name); b.hidden = !head; b.setAttribute("aria-pressed", String(name === view)); }
+      if (head) { head.show(view); this._wake(); }
     }
 
     _fit() {
@@ -1330,7 +1378,9 @@
       if (!talk || !talk.plan.length) return null;
       if (this._state === "speaking" || talk.quiet) {
         const a = talk.run && talk.run === this._run && talk.run.audio, pos = a ? a.currentTime : t - talk.t0;
-        const ends = timeline(talk.plan.map((p) => p.chars), a && Number.isFinite(a.duration) ? a.duration : 0);
+        const long = a && Number.isFinite(a.duration) ? a.duration : 0;
+        if (talk.timed !== talk.plan || talk.long !== long) { talk.timed = talk.plan; talk.long = long; talk.ends = timeline(talk.plan.map((p) => p.chars), long); }   // worked out again only for another text or length
+        const ends = talk.ends;
         let i = ends.findIndex((end) => pos < end);
         if (i < 0) i = ends.length - 1;
         if (i !== talk.cur || !talk.started) {
@@ -1485,7 +1535,7 @@
       this._unwatchLog();
       if (!this._on || !this._conn) return;
       const mine = this._watch = { unsub: null, retry: 0 };
-      const refused = () => { if (this._watch !== mine) return; this._logBad = true; this._paint(); mine.retry = setTimeout(() => this._watchLog(), RETRY); };
+      const refused = () => { if (this._watch !== mine) return; this._logBad = true; this._eyesRead(this._eyes); this._paint(); mine.retry = setTimeout(() => this._watchLog(), RETRY); };
       Promise.resolve()
         .then(() => this._conn.subscribeMessage((m) => { if (this._watch === mine) this._logged(m); }, { type: "jarvis/virtual_ai_subscribe" }, { resubscribe: false }))
         .then((unsub) => { if (this._watch === mine) mine.unsub = unsub; else Promise.resolve().then(unsub).catch(() => {}); }, refused);
@@ -1507,6 +1557,9 @@
       }
       this._logBad = !!r.error;
       if (!r.error) { this._light = r.head_light || null; this._lampsRead(); }
+      if (!r.error) this._eyesSent = true;
+      this._eyesRead(r.error ? this._eyes : r.eyes);
+      this._eyeTell();
       if (r.now) this._skew = Date.now() - Date.parse(r.now);   // a time of this device less _skew is one of Home Assistant's
       if (!r.error) {
         this._entries = r.entries || [];
@@ -1700,6 +1753,7 @@
         this._pickedKey = null;
       }
       this._selected();
+      this._eyeTell();
     }
     _selected() {   // the selector, the message box, the microphone and the eye follow the pick
       const p = this._pick;
@@ -1717,13 +1771,24 @@
       this._paint();   // the log follows (step 749)
       this._wake();
     }
-    _eyeFor(p) {   // the eye's colour for this pipeline (step 743)
+    _eyesRead(eyes) {   // the chosen colours arrived, or were changed in Settings
+      const was = JSON.stringify(this._eyes), p = this._pick;
+      this._eyes = eyes || {};
+      if (p && JSON.stringify(this._eyes) !== was) this._eyeSet(this._eyeFor(p));
+    }
+    // the first picture has the right view and colour: it waits for the login's choices, the assistants and, unless JARVIS himself is picked, for the colours
+    get _eyeKnown() { const p = this._pick; return !!this._pipes && (this._eyesSent || !p || this._isJarvis(p)); }
+    _eyeWait() {
+      const known = () => new Promise((done) => { if (this._eyeKnown) done(); else this._eyeTold = done; });
+      return Promise.race([Promise.resolve(this.panel && this.panel._jhPrefsReady).then(known, known), new Promise((done) => setTimeout(done, KNOWN))]);
+    }
+    _eyeTell() { if (this._eyeTold && this._eyeKnown) { this._eyeTold(); this._eyeTold = null; } }
+    _eyeFor(p) {   // the eye's colour for this pipeline (steps 743 and 841)
       if (this._isJarvis(p)) return EYES.own;
-      const has = (text, word) => String(text || "").toLowerCase().includes(word);   // the engine first: a rename keeps the colour
-      const named = (x) => EYES.named.find(([word]) => has(x.conversation_engine, word)) || EYES.named.find(([word]) => has(x.name, word));
-      const hit = named(p);
-      if (hit) return hit[1];
-      const rest = this._pipes.all.filter((x) => !this._isJarvis(x) && !named(x));
+      const chosen = (x) => EYES.by[(this._eyes || {})[x.id]];
+      const hit = chosen(p);
+      if (hit) return hit;
+      const rest = this._pipes.all.filter((x) => !this._isJarvis(x) && !chosen(x));
       return EYES.spare[Math.max(0, rest.findIndex((x) => x.id === p.id)) % EYES.spare.length];
     }
     _eyeSet(colour) {   // one colour is eased to; of a list the first is there at once, each pulse brings the next (_eyeBeat, _eyeNow)
@@ -1737,7 +1802,7 @@
     }
     _eyeNow(past, calm) {   // eases to the colour wanted; the first one, and with reduce motion every one, is there at once
       const want = this._eyeWant;
-      if (!this._pipes) return EYES.own;
+      if (!this._pipes || !this._eyes) return EYES.own;
       if (this._turns) {   // in step with the pulse, whatever its length now: from the colour before at its trough to the new one at its peak
         const k = this._hueStep && !calm ? Math.min(1, this._lungs.at / TURN) : 1, from = this._turns[(this._hueStep + this._turns.length - 1) % this._turns.length];
         return this._eye = k < 1 ? from.map((x, i) => x + (want[i] - x) * k) : want.slice();

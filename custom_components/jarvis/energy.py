@@ -5,16 +5,13 @@ The appliance monitor already SENSES power — it finds the whole-home meter,
 fingerprints appliances by wattage, and tracks what's running. This module is
 the MANAGEMENT layer on top: it reads current draw, understands what's drawing,
 and helps run the house efficiently — surfacing high-draw situations, warning
-before a configured peak, and (at higher agency levels) deferring or staggering
-high-draw loads.
+before a configured peak, and naming loads that could be staggered. It switches
+nothing itself (jh-energywords-839).
 
 Configurable agency ladder (energy_agency config key):
   - "advisory"  (default) — only surfaces insights; never touches a load.
-  - "opt_in"              — may propose deferring/staggering a load; acts only
-                            after approval (routed through the normal suggestion
-                            path — no new approval UI).
-  - "autonomous"          — may auto-defer high-draw loads when over the peak
-                            threshold, within user-set limits.
+  - "opt_in"              — also names the load that could be paused.
+  - "autonomous"          — the same, worded as a direct advice.
 
 Mode-aware: the active operational mode can raise the effective agency — e.g.
 "away" enables more aggressive saving than the household would want while home.
@@ -206,11 +203,10 @@ def _mode_agency_bonus() -> int:
 def effective_agency() -> str:
     """The agency level in force right now.
 
-    Baseline is exactly what the user configured in `energy_agency` — no
-    surprises: choose 'autonomous' and you get autonomy, choose 'advisory' and
-    JARVIS only ever advises. Separately, a mode listed in `energy_mode_bump`
-    (e.g. 'away') can raise the level ONE step for the duration of that mode —
-    letting the house save more aggressively while you're out. The bump is
+    Baseline is exactly what the user configured in `energy_agency`; every level
+    only advises. Separately, a mode listed in `energy_mode_bump`
+    (e.g. 'away') can raise the level ONE step for the duration of that mode.
+    The bump is
     additive and purely opt-in (empty bump list → mode never changes agency),
     and it's capped at 'autonomous'. A user who wants zero mode influence simply
     leaves `energy_mode_bump` empty.
@@ -542,8 +538,9 @@ def _jh_watts(state) -> Optional[float]:
 
 def evaluate_for_proactive(hass) -> Optional[dict]:
     """Called by the cognitive loop: returns a proactive offer dict when the
-    home is over peak with sheddable loads, shaped by the effective agency —
-    advisory just informs; opt_in proposes an action; autonomous flags auto.
+    home is over peak with sheddable loads, shaped by the effective agency.
+    jh-peak-772a: it is advice at every level. A declared appliance is known by its
+    power sensor, so nothing here can hold it and the text must not say so.
     Returns None when nothing warrants surfacing. Never raises."""
     try:
         st = power_status(hass)
@@ -566,16 +563,16 @@ def evaluate_for_proactive(hass) -> Optional[dict]:
         return {
             "type": "energy_shed", "urgency": "low", "auto_act": True,
             "entity_id": defer["entity"],
-            "message": f"{names} are both running at {kw:.1f} kW. I'll ease the "
-                       f"peak by holding {defer['name']} for now.",
+            "message": f"{names} are both running and the home draws {kw:.1f} kW, over "
+                       f"your peak. Pausing {defer['name']} for now would ease it.",
             "energy": True,
         }
     if agency == AGENCY_OPT_IN:
         return {
             "type": "energy_shed_offer", "urgency": "low", "auto_act": False,
             "entity_id": defer["entity"],
-            "message": f"{names} are drawing {kw:.1f} kW together. Want me to "
-                       f"hold {defer['name']} until the load drops?",
+            "message": f"{names} are both running and the home draws {kw:.1f} kW, over "
+                       f"your peak. You could pause {defer['name']} until the load drops.",
             "energy": True,
         }
     # advisory

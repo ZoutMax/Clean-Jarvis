@@ -223,19 +223,27 @@ async def logbook(hass, entity: str | None = None, hours: float = 24.0) -> dict:
                 continue
         return None
 
-    try:
-        rows = await get_instance(hass).async_add_executor_job(_fetch)
+    try:   # jh-130-804c: Home Assistant reads the logbook through its EventProcessor
+        try:
+            from homeassistant.components.logbook.helpers import async_determine_event_types
+            from homeassistant.components.logbook.processor import EventProcessor
+        except ImportError:
+            rows = await get_instance(hass).async_add_executor_job(_fetch)
+        else:
+            ids = [ent_id] if ent_id else None
+            proc = EventProcessor(hass, async_determine_event_types(hass, ids, None), ids, timestamp=False)
+            rows = list(await get_instance(hass).async_add_executor_job(proc.get_events, start, end))
     except Exception as exc:
-        _LOGGER.debug("activity: logbook fetch failed: %s", exc)
+        _LOGGER.warning("activity: logbook fetch failed: %s", exc)
         rows = None
 
+    if rows is None:
+        return {"error": "the logbook could not be read"}
     if not rows:
-        return {"hours": hours, "entries": [],
-                "note": "no logbook entries for that window (or logbook "
-                        "unavailable on this HA build)"}
+        return {"hours": hours, "entries": [], "note": "no logbook entries for that window"}
 
     entries: list[dict] = []
-    for r in rows[:_MAX_LOGBOOK]:
+    for r in rows[-_MAX_LOGBOOK:]:   # the newest ones
         try:
             if isinstance(r, dict):
                 entries.append({

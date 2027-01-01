@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 
 from .fault_log import FaultLog
 from .heartbeat import HeartbeatMonitor
@@ -26,6 +27,8 @@ _REDACT_KEYS = {
     "openai_api_key", "llm_api_key", "token", "access_token", "refresh_token",
     "client_secret", "client_id", "password", "secret", "notify_service",
     "floor_plan_address", "imap_user",
+    "credential", "call_turn",   # jh-130-804d
+    "floor_plan_bg",   # jh-diag-878: the picture of the floor plan
 }
 
 
@@ -94,6 +97,47 @@ def _json_safe(obj, _depth: int = 0, _seen: frozenset = frozenset()):
         return "**unserializable**"
 
 
+# jh-130-804d: the file is shared, so no address, key inside a text, or home position goes into it
+_JH_POSITION = re.compile(r"(^|_)(lat|lon|lng|latitude|longitude)$")
+_JH_HIDE = re.compile(
+    r"(?<![a-z])[a-z][a-z0-9+.-]{0,20}://[^\s,;'\"<>]+"           # jh-diag-891
+    r"|\b(?:bearer|basic)\s+[\w.~+/=-]{8,}"
+    r"|\b(?:api[_-]?key|token|password|passwd|secret)\s*[=:]\s*[^\s,;&'\"]+"
+    r"|\b(?:sk-|gsk_|AIza)[\w-]{10,}"
+    r"|\b[\w.%+-]{1,64}:[^\s@/]{1,256}@[\w.-]+"
+    r"|\b[\w.%+-]{1,64}@[\w-]+(?:\.[\w-]+)+"                      # e-mail
+    r"|\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b"                      # hardware address
+    r"|(?:(?<![\w:.])|(?<=\w:))(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}(?::[0-9a-f]{1,4}){1,6}|(?:[0-9a-f]{1,4}:){1,7}:)(?:%\w+)?(?![\w:])"
+    r"|\b[a-z0-9][\w-]{0,62}(?:\.[\w-]{1,63}){0,3}\.local\b(?::\d+)?"
+    r"|\[[0-9a-f]*:[0-9a-f:]+\](?::\d+)?|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"
+    r"|\b[a-z][\w-]{0,62}(?:\.[\w-]{1,63}){1,8}:\d{2,5}\b", re.I)
+
+
+def _jh_secret_values(obj, out: set, secret: bool = False) -> set:
+    """The stored secret texts, so that one echoed in an error message is masked too."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            _jh_secret_values(v, out, secret or any(r in str(k).lower() for r in _REDACT_KEYS))
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            _jh_secret_values(v, out, secret)
+    elif secret and isinstance(obj, str) and len(obj) >= 6:
+        out.add(obj)
+    return out
+
+
+def _jh_scrub(obj, known):
+    if isinstance(obj, str):
+        for value in known:
+            obj = obj.replace(value, "**REDACTED**")
+        return _JH_HIDE.sub("**REDACTED**", obj)
+    if isinstance(obj, dict):
+        return {_jh_scrub(k, known): _jh_scrub(v, known) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_jh_scrub(v, known) for v in obj]
+    return obj
+
+
 def _redact(obj):
     """Recursively redact sensitive values by key name. Never raises."""
     try:
@@ -101,7 +145,7 @@ def _redact(obj):
             out = {}
             for k, v in obj.items():
                 lk = str(k).lower()
-                if any(r in lk for r in _REDACT_KEYS):
+                if any(r in lk for r in _REDACT_KEYS) or _JH_POSITION.search(lk):
                     out[k] = "**REDACTED**" if v not in (None, "") else v
                 else:
                     out[k] = _redact(v)
@@ -290,5 +334,12 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict:
     # valid, parseable JSON file. HA serialises this with json.dumps; a non-string
     # key or a NaN/Infinity from a live subsystem would otherwise fail the download
     # or produce a file a strict parser rejects. (v9.78.0)
-    return _json_safe(diag)
+    known: set = set()
+    try:
+        _jh_secret_values([dict(getattr(entry, "data", {}) or {}), dict(getattr(entry, "options", {}) or {})], known)
+        from .. import jarvis_config as _jh_jc
+        _jh_secret_values(_jh_jc.get_all(), known)
+    except Exception:  # noqa: BLE001
+        pass
+    return _jh_scrub(_json_safe(diag), known)
 

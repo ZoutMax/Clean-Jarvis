@@ -423,6 +423,12 @@ def _jh_person_address_cfg(hass, entry) -> dict:
         return {}
 
 
+def _jh_eyes_cfg(hass) -> dict:
+    """jh-eyes-841: the assistants and their eye colour on the VIRTUAL AI tab, for Settings > AI Models."""
+    from .virtual_ai import eye_assistants, eye_colours
+    return {"jh_eye_assistants": eye_assistants(hass), "jh_eye_colours": eye_colours(hass)}
+
+
 def _jh_person_pronouns_cfg(hass, entry) -> dict:
     """Jarvis Home patch (2026-11-14): the saved person_pronouns setting, clean ({} when unset or broken)."""
     from .presence import jh_clean_pronouns
@@ -494,6 +500,11 @@ def _is_admin(connection) -> bool:
     default (CWE-862 hardening for the panel's websocket commands)."""
     user = getattr(connection, "user", None)
     return bool(user is not None and getattr(user, "is_admin", False))
+
+
+def _jh_sees_cams(hass, connection) -> bool:   # jh-camshare-912
+    from .optional_pages import sees_cameras
+    return sees_cameras(hass, getattr(connection, "user", None))
 
 
 def _deny_non_admin(connection, msg) -> bool:
@@ -1204,7 +1215,7 @@ async def ws_get_panel_data(
         )
 
         try:   # jh-r34-llm-tile (step 178); step 179: the tile never takes the panel down
-            llm_servers_tile = await _jh_llm_servers_status(hass, entry)
+            llm_servers_tile = await _jh_llm_tile(hass, entry)
         except Exception:  # noqa: BLE001
             llm_servers_tile = {"state": "UNSET", "level": "warn"}
         configured_providers = await _configured_providers(hass, entry)
@@ -1223,7 +1234,7 @@ async def ws_get_panel_data(
             hass.async_add_executor_job(_get_doorbell_training),
             hass.async_add_executor_job(_get_knowledge_stats),
             hass.async_add_executor_job(_get_suggestions),
-            hass.async_add_executor_job(_get_goals),
+            hass.async_add_executor_job(_get_goals, None if _is_admin(connection) else connection.user.id),
             _async_get_observer_stats(hass),
             hass.async_add_executor_job(_get_memory_stats),
             hass.async_add_executor_job(_get_camera_overrides),
@@ -1429,6 +1440,10 @@ async def ws_get_panel_data(
                 "directive_presets": list(_DIR_PRESETS.keys()),
                 "use_hass_api": bool(_runtime_opt(hass, entry, "use_hass_api", True)),
                 "events_retention_days": _runtime_opt(hass, entry, "events_retention_days", None),   # jh-events-retention-256
+                "db_retention_days": _runtime_opt(hass, entry, "db_retention_days", None),   # jh-stored-789
+                "db_source_retention_days": _runtime_opt(hass, entry, "db_source_retention_days", None),
+                "db_storage_path": str(_runtime_opt(hass, entry, "db_storage_path", "") or ""),
+                "document_watch_folders": _runtime_opt(hass, entry, "document_watch_folders", ""),
                 "extra_llm_apis": _as_csv(_runtime_opt(hass, entry, "extra_llm_apis", [])),
                 "identity_enabled": bool(_runtime_opt(hass, entry, "identity_enabled", True)),
                 "identity_voice_fingerprint": bool(_runtime_opt(hass, entry, "identity_voice_fingerprint", False)),
@@ -1473,7 +1488,7 @@ async def ws_get_panel_data(
                 "direct_reasoning": bool(_runtime_opt(hass, entry, "direct_reasoning", False)),
                 "light_control_enabled": bool(_runtime_opt(hass, entry, "light_control_enabled", True)),
                 "appliance_power_guessing": bool(_runtime_opt(hass, entry, "appliance_power_guessing", False)),
-                "departure_alerts_enabled": bool(_runtime_opt(hass, entry, "departure_alerts_enabled", True)),
+                "departure_alerts_enabled": bool(_runtime_opt(hass, entry, "departure_alerts_enabled", False)),
                 "departure_require_location": bool(_runtime_opt(hass, entry, "departure_require_location", True)),
                 "routine_alerts_enabled": bool(_runtime_opt(hass, entry, "routine_alerts_enabled", True)),
                 "door_window_alerts_enabled": bool(_runtime_opt(hass, entry, "door_window_alerts_enabled", True)),
@@ -1582,6 +1597,7 @@ async def ws_get_panel_data(
             "camera_watch_default": _jh_cam_default(hass, entry),
             "quick_actions": _jh_quick_actions(hass, entry),
             "person_pronouns": _jh_person_pronouns_cfg(hass, entry),
+            **(_jh_eyes_cfg(hass) if _is_admin(connection) else {}),
             "person_address": _jh_person_address_cfg(hass, entry),
             "location_sharing": _jh_location_sharing_cfg(hass, entry),
                 "jh_strict_actions": bool(_runtime_opt(hass, entry, "jh_strict_actions", True)),
@@ -1717,7 +1733,8 @@ async def ws_get_panel_data(
         if not _is_admin(connection):
             # Jarvis Home patch (2026-11-06): the panel stays open to everyone, the owner's connection details do not.
             for _jh_key in ("imap_host", "imap_user", "llm_base_url", "custom_base_url", "ollama_base_url",
-                            "searxng_url", "departure_osrm_url", "hazard_lat", "hazard_lon"):
+                            "searxng_url", "departure_osrm_url", "hazard_lat", "hazard_lon",
+                            "db_storage_path", "document_watch_folders"):   # jh-stored-789: folders of this home
                 if _jh_key in result.get("config", {}):
                     result["config"][_jh_key] = ""
             if "directive" in result.get("config", {}):   # jh-nonadmin-522: the identity directive is administrator content
@@ -1728,6 +1745,7 @@ async def ws_get_panel_data(
             try:   # jh-modeltile-251: the model providers tooltip (servers and models) is for administrators only
                 _jh_lt = dict(result["status"]["llm_providers"])
                 _jh_lt.pop("why", None)
+                _jh_lt.pop("models", None)   # jh-members-877
                 result["status"]["llm_providers"] = _jh_lt
             except Exception:  # noqa: BLE001
                 pass
@@ -1772,6 +1790,9 @@ async def ws_get_panel_data(
                 result["suggestions"] = await hass.async_add_executor_job(_jh_adv718, hass, result.get("suggestions"))
             except Exception as _jh_exc:  # noqa: BLE001
                 _LOGGER.debug("suggestion advice not shown: %s", type(_jh_exc).__name__)
+        if not _jh_sees_cams(hass, connection):   # jh-camshare-912
+            from .optional_pages import panel_without_cameras
+            result = panel_without_cameras(result)
         connection.send_result(msg["id"], _jh_panel_end(hass, connection, result))   # jh-panel-speed-231
     except Exception as exc:
         _LOGGER.exception("ws_get_panel_data failed: %s", exc)
@@ -2084,12 +2105,13 @@ def _get_suggestions() -> list[dict]:
         return []
 
 
-def _get_goals() -> list[dict]:
+def _get_goals(owner=None) -> list[dict]:   # jh-owngoals-789: owner = only that login's goals
     """Active + recently closed goals, panel-shaped. Never raises."""
     try:
         from . import goals
         out = []
-        for g in goals.recent(limit=20):
+        rows = goals.recent(limit=100 if owner else 20)
+        for g in ([r for r in rows if r.get("user_id") == owner][:20] if owner else rows):
             steps = g.get("steps") or []
             done = sum(1 for s in steps if s.get("status") == "done")
             out.append({
@@ -2423,8 +2445,8 @@ def _jh_owner_status(hass, connection, status):
 
 @websocket_api.websocket_command({
     vol.Required("type"): "jarvis/get_activity_log",
-    vol.Optional("hours", default=24): int,
-    vol.Optional("limit", default=50): int,
+    vol.Optional("hours", default=24): vol.All(int, vol.Range(min=1, max=8784)),   # a year
+    vol.Optional("limit", default=50): vol.All(int, vol.Range(min=1, max=500)),
     vol.Optional("dismissed", default=True): bool,   # jh-feed-dismissed-207: False leaves out what the observer dismissed
 })
 @websocket_api.async_response
@@ -2451,6 +2473,9 @@ async def ws_get_activity_log(
                 entries = _jh_strip311(entries)
             except Exception:  # noqa: BLE001 - fail closed: rows that carry a still are left out
                 entries = [e for e in entries if not (isinstance(e, dict) and (e.get("snapshot_url") or e.get("snapshot_path")))]
+        if not _jh_sees_cams(hass, connection):   # jh-camshare-912
+            from .optional_pages import without_cameras
+            entries = without_cameras(entries)
         entries = _jh_owner_rows(hass, connection, entries)   # jh-owner-240: owner-only data, every login
         try:   # jh-feedtidy-243 (step 243): no phone/app or diagnostic rows; one line per device and minute
             from .gui_text import tidy_feed as _jh_tidy
@@ -2573,6 +2598,7 @@ PANEL_WRITABLE_KEYS = {
     # Persona (v6.51.0)
     "camera_watch_default",      # str: camera Camera Watch opens on
     "quick_actions",             # JSON list: Command Center Quick Actions buttons (checked on save)
+    "jh_eye_colours",            # JSON dict: {Assist pipeline id: colour} (checked on save)
     "person_pronouns",           # JSON dict: {person entity: she | he | they} (checked on save)
     "person_address",            # JSON dict: {person entity: sir | madam | name | none} (checked on save)
     "location_sharing",          # str: household | private - who may ask where someone is (checked on save)
@@ -3086,6 +3112,8 @@ async def ws_get_knowledge(
             mine = [identity.subject_for_user(hass, connection.user.id), knowledge.DEFAULT_SUBJECT]
             wanted = [msg["subject"]] if msg.get("subject") else mine
             allowed = [s for s in wanted if s in mine]
+            if not _jh_sees_cams(hass, connection):   # jh-camfacts-926b
+                allowed = knowledge.NoCameraSubjects(allowed)
             facts = await hass.async_add_executor_job(lambda: knowledge.all_facts(subjects=allowed)) if allowed else []
             connection.send_result(msg["id"], {"facts": facts, "stats": {"total": len(facts), "by_kind": {}, "by_subject": {}}})
             return
@@ -3114,11 +3142,14 @@ async def ws_add_knowledge(
 ) -> None:
     """Teach JARVIS a fact from the Memory panel."""
     try:
-        from . import knowledge
+        from . import knowledge, identity
+        subject = msg.get("subject", knowledge.DEFAULT_SUBJECT)
+        if subject == identity.DEFAULT_PERSONAL_SUBJECT:   # jh-aboutme-789: the signed-in person, as in chat
+            subject = identity.subject_for_user(hass, connection.user.id) or subject
         f = await hass.async_add_executor_job(
             lambda: knowledge.remember(
                 msg["key"], msg["value"],
-                subject=msg.get("subject", knowledge.DEFAULT_SUBJECT),
+                subject=subject,
                 kind=msg.get("kind", "fact"), source="stated"))
         if f:   # jh-memtidy-teach-534: what an administrator teaches here is never tidied away (step 534)
             try:
@@ -3187,6 +3218,11 @@ async def ws_root_cause(
             _jh_uid = getattr(getattr(connection, "user", None), "id", "") or ""
             _jh_hid, _jh_leak, _jh_ok = await _jh_ag.jh_viewer_hidden(hass, _jh_uid)
             _jh_eid = str(msg["entity_id"])
+            from .optional_pages import is_camera as _jh_is_cam   # jh-camlearned-924: also camera_event.*
+            if not _jh_sees_cams(hass, connection) and _jh_is_cam(_jh_eid):   # jh-camshare-912
+                connection.send_result(msg["id"], {"entity_id": "", "event": {}, "candidates": [], "timeline": [], "private": True,
+                                                   "summary": "Only administrators see the cameras."})
+                return
             if _jh_hid(_jh_eid) or _jh_leak(_jh_eid):
                 connection.send_result(msg["id"], {
                     "entity_id": _jh_eid, "event": {}, "candidates": [], "timeline": [], "private": True,
@@ -3203,6 +3239,9 @@ async def ws_root_cause(
             result = await _jh_ag.jh_viewer_private(hass, _jh_uid, result)
             if not _jh_ok:   # the rule could not be read: no timeline, no candidates
                 result = {**result, "timeline": [], "candidates": []}
+            if not _jh_sees_cams(hass, connection):   # jh-camshare-912
+                from .optional_pages import without_cameras
+                result = without_cameras(result)
         connection.send_result(msg["id"], result)
     except Exception as exc:
         _LOGGER.exception("root_cause failed: %s", exc)
@@ -3274,6 +3313,13 @@ async def ws_update_config(
             _jh_qa_manual(hass, value)
         except ValueError as exc:
             connection.send_error(msg["id"], "invalid_quick_actions", str(exc))
+            return
+    if key == "jh_eye_colours":
+        try:
+            from .virtual_ai import clean_eyes
+            value = clean_eyes(value)
+        except ValueError as exc:
+            connection.send_error(msg["id"], "invalid_" + key, str(exc))
             return
     if key == "person_pronouns":   # Jarvis Home patch (2026-11-14): she, he or they per person entity
         try:
@@ -3518,12 +3564,16 @@ async def ws_update_config(
         if key in {"review_provider", "review_model"} and value not in (None, ""):
             updates["review_enabled"] = True
         rc.update(updates)
-        _LOGGER.info("JARVIS panel: set %s = %s", key, str(value)[:80])
+        _LOGGER.info("JARVIS panel: set %s", key)   # jh-logkey-789: never the value
 
         # Persist via centralized config module (survives restarts)
+        _jh_saved = True   # jh-savefail-838
         try:
             from . import jarvis_config
-            await hass.async_add_executor_job(jarvis_config.set_many, updates)
+            _jh_saved = await hass.async_add_executor_job(jarvis_config.set_many, updates)
+        except OSError as exc:
+            _LOGGER.warning("JARVIS config save error: %s", exc)
+            _jh_saved = False
         except Exception as exc:
             _LOGGER.debug("Config persist note: %s", exc)
 
@@ -3621,6 +3671,13 @@ async def ws_update_config(
         if key == "jh_faces_from_profile" and value is True:   # jh-faces-profile: check the persons now
             from .recognition import jh_profile_sync
             hass.async_create_task(jh_profile_sync(hass, entry))
+        if key == "jh_eye_colours":   # the head on every open page follows
+            from .virtual_ai import SIGNAL, async_dispatcher_send
+            async_dispatcher_send(hass, SIGNAL, None)
+        if _jh_saved is False:
+            connection.send_error(msg["id"], "not_saved", "It counts now, but could not be written to disk: after a restart the old "
+                                                          "value is back. Check the free space and the log.")
+            return
         connection.send_result(msg["id"], {"key": key, "value": value})
     except Exception as exc:
         _LOGGER.warning("ws_update_config failed: %s", exc)
@@ -3795,12 +3852,12 @@ def _jh_server_root(url: str) -> str:
     return base[: -len("/v1")].rstrip("/") if base.endswith("/v1") else base
 
 
-async def _jh_model_rows(hass: HomeAssistant, entry, session, only=None) -> list:   # jh-ready-711: only = one role, or one assistant's sub-entry id
+async def _jh_model_rows(hass: HomeAssistant, entry, session, only=None, down=()) -> list:   # jh-ready-711: only = one role, or one assistant's sub-entry id
     """jh-modelrows-251: [{"role", "model", "state"}] for every role that has a model, read live (see step 251d). Never an
     address. Each server is asked once (/api/ps, 4 s)."""
     import asyncio as _jh_aio
     from .const import resolve_provider_base_url
-    ps_cache = {}
+    ps_cache = dict.fromkeys(down)
 
     async def loaded(root: str):
         """The model names a server holds in memory, None when it does not answer."""
@@ -3866,6 +3923,27 @@ async def _jh_model_rows(hass: HomeAssistant, entry, session, only=None) -> list
     return rows
 
 
+_JH_LLM_TASKS: dict = {}   # jh-llmbg-787: entry_id -> the running check
+_JH_LLM_FIRST_WAIT = 2.0
+
+
+async def _jh_llm_tile(hass: HomeAssistant, entry) -> dict:
+    """The model server tile without waiting for the servers."""
+    import time as _t
+    key = getattr(entry, "entry_id", id(entry))
+    cached = _JH_LLM_STATUS_CACHE.get(key)
+    if cached and _t.monotonic() - cached[0] < _JH_LLM_STATUS_TTL:
+        return cached[1]
+    task = _JH_LLM_TASKS.get(key)
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = _JH_LLM_TASKS[key] = asyncio.get_running_loop().create_task(_jh_llm_servers_status(hass, entry))
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    if cached:
+        return cached[1]
+    done, _ = await asyncio.wait({task}, timeout=_JH_LLM_FIRST_WAIT)
+    return task.result() if done else {"state": "checking", "level": "warn"}
+
+
 async def _jh_llm_servers_status(hass: HomeAssistant, entry) -> dict:
     """Check which local LLM servers are up and return a tile dict.
 
@@ -3888,13 +3966,19 @@ async def _jh_llm_servers_status(hass: HomeAssistant, entry) -> dict:
 
     session = aiohttp_client.async_get_clientsession(hass)
 
+    dead = set()   # server roots that gave no answer at all
+
     async def _ping(url: str) -> bool:
+        root = _jh_server_root(url.removesuffix("/api/tags"))   # jh-deadroot-906: as the model rows name it
+        if root in dead:
+            return False
         try:
             _validate_fetch_url(url)
             async with _jh_aio.timeout(5):
                 async with session.get(url) as resp:
                     return resp.status == 200
         except Exception:  # noqa: BLE001
+            dead.add(root)
             return False
 
     # --- JARVIS server ---
@@ -3946,7 +4030,7 @@ async def _jh_llm_servers_status(hass: HomeAssistant, entry) -> dict:
     down_names = [k for k, v in servers.items() if not v]
     _jh_models = lambda n: f"{n} model" + ("" if n == 1 else "s")   # jh-modeltile-251: "2 models" / "1 model"
     try:   # jh-modelrows-251: the models in use, one row per role (no addresses)
-        _jh_rows = await _jh_model_rows(hass, entry, session)
+        _jh_rows = await _jh_model_rows(hass, entry, session, down=dead)
     except Exception:  # noqa: BLE001
         _jh_rows = []
     # jh-modeltile-251b (2026-12-25): the number is the distinct models in use (the rows below), not the servers that answer
@@ -4401,6 +4485,19 @@ def _jh_mark_manual(hass, rows) -> None:
             r["manual"] = True
 
 
+def _jh_names_host(text, host) -> bool:   # jh-camhost-785: the address as a whole, never part of a longer one
+    import re as _re785
+    return bool(_re785.search(r"(?<![\w.-])" + _re785.escape(host) + r"(?![\w-]|\.\w)", str(text or ""), _re785.I))
+
+
+def _jh_url_host(url) -> str:
+    from urllib.parse import urlsplit
+    try:
+        return urlsplit(str(url or "")).hostname or ""
+    except ValueError:
+        return ""
+
+
 def _jh_cam_privacy_of(hass, entity_id):
     """jh-cam-privacy-502: the camera's own privacy switch, found by the camera's network address: the relay stream the camera
     comes from has the camera's address (attribute host of binary_sensor.jarvis_pc_stream_<stream>, from the computer's reader),
@@ -4413,10 +4510,10 @@ def _jh_cam_privacy_of(hass, entity_id):
     if not host:
         return None
     ereg, dreg = er.async_get(hass), dr.async_get(hass)
-    entries = {e.entry_id for e in hass.config_entries.async_entries() if host in (e.title or "") or host == str((e.data or {}).get("ip_address", ""))}
+    entries = {e.entry_id for e in hass.config_entries.async_entries() if _jh_names_host(e.title, host) or host == str((e.data or {}).get("ip_address", ""))}
     from .integration_sync import jh_devices   # jh-devreg-536: the supported iteration (the mapping use is deprecated)
     for d in jh_devices(dreg):
-        if host in str(d.configuration_url or ""):
+        if _jh_url_host(d.configuration_url) == host.lower():
             from .integration_sync import jh_entry_ids   # step 571
             entries |= set(jh_entry_ids(d))
     hits = [e.entity_id for e in ereg.entities.values() if e.entity_id.startswith("switch.") and e.entity_id.endswith("_privacy")
@@ -4448,6 +4545,12 @@ def _jh_cam_stream_of(hass, entity_id):
 @websocket_api.async_response
 async def ws_camera_stream(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     """jh-cam-stream-501: a camera's stream at the relay: its state (every login) or on / off (administrators only)."""
+    if not _jh_sees_cams(hass, connection):   # jh-camshare-912
+        if msg["action"] == "info":
+            connection.send_result(msg["id"], {"stream": None})
+        else:
+            connection.send_error(msg["id"], "unauthorized", "Only an administrator can switch a camera's stream.")
+        return
     priv = _jh_cam_privacy_of(hass, msg["entity_id"])   # jh-cam-privacy-502: the camera's own switch first
     if priv:
         pst = hass.states.get(priv)
@@ -4737,6 +4840,9 @@ async def ws_get_cognitive_status(
         if not _is_admin(connection):   # jh-r16-cog (review round 16): no other person's routines for a member
             status = await _jh_member_cognitive(hass, getattr(getattr(connection, "user", None), "id", "") or "", status)
         status = _jh_owner_status(hass, connection, status)   # jh-owner-240: owner-only data, administrators too
+        if not _jh_sees_cams(hass, connection):   # jh-camshare-912
+            from .optional_pages import without_cameras
+            status = without_cameras(status)
         connection.send_result(msg["id"], status)
     except Exception as exc:
         connection.send_result(msg["id"], {
@@ -4915,7 +5021,7 @@ async def ws_camera_snapshot(
                       "(Nest: check integration is loaded and events enabled)")
             connection.send_result(msg["id"], {"image": None})
             return
-        img = cam._downscale_jpeg(img, 960)
+        img = await hass.async_add_executor_job(cam._downscale_jpeg, img, 960)   # jh-snapexec-787
         connection.send_result(
             msg["id"], {"image": base64.b64encode(img).decode()})
     except Exception as exc:
@@ -5240,10 +5346,10 @@ async def ws_faces(
             await hass.async_add_executor_job(recognition.jh_profile_note_added, msg["name"])   # jh-faces-profile
             jarvis_log("CAMERA", f"Household resident added: {msg['name']}")
         elif action == "remove_resident" and msg.get("name"):
+            # Drop the enrollment reference photo too, so it can't linger. jh-facerm-834: first, while the aliases are still known.
+            await hass.async_add_executor_job(recognition.remove_face_reference, msg["name"])
             await hass.async_add_executor_job(face_roster.remove_resident, msg["name"])
             await hass.async_add_executor_job(recognition.jh_profile_note_removed, msg["name"])   # removed on purpose
-            # Drop the enrollment reference photo too, so it can't linger.
-            await hass.async_add_executor_job(recognition.remove_face_reference, msg["name"])
             jarvis_log("CAMERA", f"Household resident removed: {msg['name']}")
         elif action == "set_reference" and msg.get("name") and msg.get("image"):
             import base64
@@ -5558,6 +5664,19 @@ async def ws_voice_confirm_test(
         connection.send_error(msg["id"], "test_failed", str(exc))
 
 
+async def _jh_announce_view(hass, user_id, to_name: str, res: dict) -> dict:
+    """The announce answer for a member: home or away is left out for a recipient hidden from this login."""
+    try:
+        from . import presence, relay
+        hidden = await presence.jh_hidden_people(hass, user_id)
+        who = relay.resolve_recipient(to_name, presence.get_presence_summary(hass).get("people", []))
+        if who is None or str(who.get("name") or "").strip().lower() not in {n for s in hidden.values() for n in s}:
+            return res
+    except Exception:  # noqa: BLE001 - not known: say nothing about the recipient
+        pass
+    return {k: v for k, v in res.items() if k not in ("recipient_state", "note")}
+
+
 @websocket_api.websocket_command({
     vol.Required("type"): "jarvis/announce",
     vol.Required("message"): str,
@@ -5610,6 +5729,8 @@ async def ws_announce(
             # Don't log the user-typed recipient — the debug log is readable by
             # non-admins (jarvis/get_debug_log), so keep household names out of it.
             jarvis_log("AGENT", "panel announce sent")
+            if not _is_admin(connection):   # jh-announcewhere-785: the where-is rule
+                res = await _jh_announce_view(hass, connection.user.id, str(msg.get("to", "")).strip(), res)
             connection.send_result(msg["id"], res)
         else:
             connection.send_error(msg["id"], "announce_failed",
@@ -5636,6 +5757,8 @@ async def ws_diagnostics(
         res = await diagnostics.run_service_health(hass)
         if not _is_admin(connection):
             res = jh_redact_secrets(_jh_hide_addresses(res))   # connection details are for admins (jh-r20-secrets, step 162)
+            if not _jh_sees_cams(hass, connection) and isinstance(res, dict):   # jh-camshare-912
+                res = {**res, "services": [s for s in res.get("services") or [] if s.get("key") != "cameras"]}
         connection.send_result(msg["id"], res)
     except Exception as exc:
         _LOGGER.exception("ws_diagnostics failed: %s", exc)
@@ -5948,6 +6071,8 @@ async def ws_camera_diagnostics(
     """End-to-end probe of one camera's frame sources, plus a platform
     summary of every camera entity HA has — answers both "why is this tile
     blank" and "do my Nest entities even exist" in one call (v6.46.2)."""
+    if _deny_non_admin(connection, msg):   # jh-camtest-842
+        return
     import asyncio as _aio
     try:
         summary = []
@@ -6104,6 +6229,9 @@ async def ws_get_person_routines(
             routines = {k: v for k, v in routines.items() if identity.normalize(k) == mine}
             from . import agent as _jh_ag   # jh-r20-private (step 162)
             routines = await _jh_ag.jh_viewer_private(hass, connection.user.id, routines)
+            if not _jh_sees_cams(hass, connection):   # jh-camlearned-924
+                from .optional_pages import without_cameras
+                routines = without_cameras(routines)
         connection.send_result(msg["id"], {"routines": routines})
     except Exception as exc:
         _LOGGER.exception("get_person_routines failed: %s", exc)

@@ -243,13 +243,18 @@ def _mirror_situation_sync(hass, action: str, *, reason: str = "",
                 mgr.transition(cur.id, S.CONFIRMED, reason=reason or "confirmed")
             episode_id = _situation_id
 
-        elif action == "unresolved":
+        elif action == "unresolved" and cur is not None and cur.state == S.CONFIRMED:
+            pass   # jh-settled-917d: a later "please check" does not end what is confirmed; the end of the investigation does
+
+        elif action in ("unresolved", "settled"):
             if cur is not None and not cur.terminal:
                 episode_id = cur.id
                 mgr.transition(cur.id, S.RESOLVED, reason=reason or "unresolved")
             _situation_id = None
 
         elif action == "dismissed":
+            if cur is None or cur.terminal:   # jh-settled-917d: called off after its end: still known after a reload
+                cur = mgr.open("intrusion", location=breach_area)
             if cur is not None and not cur.terminal:
                 episode_id = cur.id
                 if cur.state in (S.POSSIBLE, S.INVESTIGATING, S.CONFIRMED):
@@ -284,6 +289,31 @@ def _mirror_situation_sync(hass, action: str, *, reason: str = "",
                 events.publish_situation(hass, sit_after, action=action)
     except Exception as exc:
         _LOGGER.debug("intrusion: situation mirror failed (%s): %s", action, exc)
+
+
+async def async_settled(hass) -> None:
+    """jh-settled-917d: nothing is investigated: an episode that is still open is over. A call-off closes its own. Never raises."""
+    if _situation_id is None or is_called_off():
+        return
+    await hass.async_add_executor_job(functools.partial(
+        _mirror_situation_sync, hass, "settled", reason="the investigation ended"))
+
+
+def close_left_open_sync(hass) -> None:
+    """jh-settled-917d: at a start nothing is investigated. Episodes an earlier run or version left open are closed, in the store and in
+    what holds JARVIS's own actions back. SYNC, run via the executor. Never raises."""
+    global _situation_id
+    try:
+        from . import actuation
+        mgr = _get_situation_manager(hass)
+        for sit in mgr.open_situations("intrusion"):
+            mgr.resolve(sit.id, reason="left open by an earlier run")
+        for sid, kind in list(actuation._active_safety_situations.items()):
+            if kind == "intrusion":
+                actuation._active_safety_situations.pop(sid, None)
+        _situation_id = None
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("intrusion: open episodes not closed: %s", exc)
 
 
 def begin_decision_generation() -> int:
@@ -325,6 +355,9 @@ async def capture_snapshot(hass, camera_entity: str,
     if not camera_entity:
         return None
     try:
+        from .camera_enable import camera_enabled
+        if not camera_enabled(camera_entity):   # jh-camoff-832: switched off in Settings > Cameras
+            return None
         global SNAPSHOT_DIR
         if has_hass_config_path(hass):
             SNAPSHOT_DIR = config_path_str("jarvis", "intrusion", hass=hass)   # jh-private-snaps-303

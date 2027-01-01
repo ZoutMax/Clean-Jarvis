@@ -18,7 +18,22 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["tidy_address"]
+__all__ = ["tidy_address", "live_honorific"]
+
+
+def live_honorific(hass, config=None) -> str:
+    """jh-honorific-835: proactive_audio._resolve_honorific for a caller that has no entry at hand. ``config`` (the settings the
+    caller was started with) counts only when the live value cannot be read: a safety message never fails over its first word."""
+    try:
+        from .const import DOMAIN
+        from .proactive_audio import _resolve_honorific
+        entries = hass.config_entries.async_entries(DOMAIN)
+        if isinstance(entries, (list, tuple)) and entries:
+            return _resolve_honorific(hass, entries[0])
+    except Exception:  # noqa: BLE001
+        pass
+    value = (config or {}).get("honorific")
+    return "sir" if value is None else str(value).strip()
 
 # A comma stranded before an inset dash: "Worth mentioning,  — the screen…"
 #   → "Worth mentioning — the screen…"  (em-dash, en-dash or spaced hyphen)

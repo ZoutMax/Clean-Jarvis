@@ -171,12 +171,12 @@ async def detect_on_camera(hass, groq_client, entity_id: str) -> Optional[dict]:
     # wake-up frame or corrupt event thumbnail fed to the vision model is a
     # classic hallucinated-package source — classify nothing instead.
     try:
-        if cam._looks_blank(img):
+        if await hass.async_add_executor_job(cam._looks_blank, img):   # jh-pkgexec-797
             _LOGGER.debug("JARVIS package: blank frame from %s — skipping", entity_id)
             return None
     except Exception:
         pass
-    img = cam._downscale_jpeg(img)
+    img = await hass.async_add_executor_job(cam._downscale_jpeg, img)
     provider = cam._cfg_opt(hass, "vision_provider", "groq") or "groq"
     model = cam._cfg_opt(hass, "vision_model", cam.VISION_MODEL) or cam.VISION_MODEL
     client = await cam.async_make_client(hass, provider, model, groq_client)

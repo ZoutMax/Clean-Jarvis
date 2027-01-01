@@ -6,7 +6,7 @@
 param(
     [string[]]$HomeAssistant = @(),
     [string]$Root = $PSScriptRoot,
-    [string]$Secrets = 'C:\ProgramData\ZoutMax',
+    [string]$Secrets = '',
     [string]$User = 'JarvisCoder',
     [int]$Port = 8906,
     [switch]$Remove
@@ -14,6 +14,10 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')) { throw 'Run this as administrator.' }
 $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+if (-not $Secrets) {   # a PC set up by an earlier version keeps its folder, and with it its key
+    $Secrets = Join-Path $env:ProgramData 'ZoutMax'
+    if (-not (Test-Path (Join-Path $Secrets "$($User.ToLower())-key.txt"))) { $Secrets = Join-Path $env:ProgramData 'JarvisCoder' }
+}
 $keyFile = Join-Path $Secrets "$($User.ToLower())-key.txt"
 $pwFile = Join-Path $Secrets "$($User.ToLower())-user.txt"
 $rule = "Jarvis Coder ($User)"

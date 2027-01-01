@@ -26,7 +26,7 @@ import sqlite3
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 try:   # jh-r23-tz (step 165, review round 23 #8)
     from .const import jh_local_now as _jh_tz_now, jh_local_dt as _jh_tz_dt
 except ImportError:   # a stubbed const (tests): the process clock
@@ -40,6 +40,38 @@ from pathlib import Path
 from typing import Optional
 
 from .paths import config_path_str
+
+
+def _jh_epoch(when) -> Optional[float]:   # jh-130-802a: minimal_response rows carry the time as text
+    """Seconds since 1970 of a history row's time: a State's datetime, a number or an ISO text. jh-onehelper-911: without a zone it is UTC,
+    as Home Assistant's recorder keeps it. None when it cannot be read."""
+    try:
+        if isinstance(when, (int, float)):
+            return float(when)
+        if isinstance(when, str):
+            when = datetime.fromisoformat(when.replace("Z", "+00:00"))
+        if not hasattr(when, "timestamp"):
+            return None
+        return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+# jh-history-873: the kinds of device a routine can act on
+_JH_ACTED_ON = ("light", "switch", "fan", "input_boolean", "humidifier", "siren", "lock", "cover", "scene", "climate", "media_player",
+                "water_heater", "valve")
+
+
+def _jh_habit(conn) -> str:
+    """SQL that leaves out what automations did, and what the imported history says of a device a routine can act on: it does not
+    say who switched it (an old table may not have the column yet)."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(state_changes)")}
+    if "triggered_by" not in cols:
+        return ""
+    own = " AND COALESCE(triggered_by, '') != 'automation'"
+    if "domain" in cols:
+        own += " AND NOT (COALESCE(triggered_by, '') = 'history' AND domain IN (%s))" % ",".join("'%s'" % d for d in _JH_ACTED_ON)
+    return own
 from .sqlite_utils import ClosingConnection
 
 from homeassistant.core import HomeAssistant
@@ -1099,12 +1131,12 @@ def _is_dark_at(epoch: float, lat: float, lon: float) -> Optional[bool]:
     stays testable without astral."""
     try:
         from astral import LocationInfo
-        from astral.sun import sun as astral_sun
+        from astral.sun import elevation as astral_elevation
         from datetime import timezone
         dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
         loc = LocationInfo(latitude=float(lat), longitude=float(lon))
-        s = astral_sun(loc.observer, date=dt.date(), tzinfo=timezone.utc)
-        return dt < s["sunrise"] or dt > s["sunset"]
+        # jh-130-802d: sunrise and sunset of one UTC date are in the wrong order far from Greenwich
+        return astral_elevation(loc.observer, dt) < 0
     except Exception:
         return None
 
@@ -1709,6 +1741,24 @@ class PatternAnalyzer:
             self._jh_noise = jh_noise_entities(hass)   # jh-learn-noise (step 184): forget device settings and self-reports first
             self._jh_keys = jh_device_keys(hass)   # jh-learn-pairs-206: one device / twins
             await hass.async_add_executor_job(self.jh_forget_noise, self._jh_noise, self._jh_keys)
+            try:   # the one barrier rule of the kit: no garage door, gate or door, nothing labelled as manual
+                from .local_engine import jh_bulk_barrier
+                self._jh_coverings = {st.entity_id for st in hass.states.async_all("cover")
+                                      if not jh_bulk_barrier(hass, st.entity_id, "open_cover")}
+                self._jh_barrier_covers = {st.entity_id for st in hass.states.async_all("cover")
+                                           if jh_bulk_barrier(hass, st.entity_id, "open_cover") == "barrier"}
+            except Exception as exc:  # noqa: BLE001 - then no cover is proposed
+                self._jh_coverings = set()
+                _LOGGER.debug("Window coverings not known: %s", exc)
+            try:   # the switches that open one, or are shown as a lock (switch_as_x)
+                from .local_engine import _jh_switch_shown_as, jh_bulk_barrier
+                cache: dict = {}
+                self._jh_barriers = {st.entity_id for dom in ("switch", "input_boolean") for st in hass.states.async_all(dom)
+                                     if jh_bulk_barrier(hass, st.entity_id, "turn_on", cache=cache) in ("barrier", "error")
+                                     or (dom == "switch" and _jh_switch_shown_as(hass, st.entity_id, cache) == "lock")}
+            except Exception as exc:  # noqa: BLE001
+                self._jh_barriers = None   # then no switch is proposed
+                _LOGGER.debug("Switches of doors not known: %s", exc)
             person_map = self._person_entity_map(hass)
             # #40 §7H: resolve the user's excluded entities ONCE, here on the event
             # loop, and thread the set through every data path (history fetch,
@@ -1914,7 +1964,7 @@ class PatternAnalyzer:
             SELECT entity_id, new_state, hour, COUNT(*) as cnt
             FROM state_changes
             WHERE timestamp > ?
-              AND new_state NOT IN ('unavailable', 'unknown', '')
+              AND new_state NOT IN ('unavailable', 'unknown', '')""" + _jh_habit(conn) + """   -- jh-130-802c
             GROUP BY entity_id, new_state, hour
             HAVING cnt >= ?
             ORDER BY cnt DESC
@@ -1951,7 +2001,7 @@ class PatternAnalyzer:
                 SELECT COUNT(DISTINCT date(timestamp)) FROM state_changes
                 WHERE entity_id = ? AND new_state = ? AND hour = ?
                   AND timestamp > ?
-            """, (entity, state, hour, cutoff)).fetchone()[0] or 0
+            """ + _jh_habit(conn), (entity, state, hour, cutoff)).fetchone()[0] or 0
 
             # #594: discard a flapping entity before it becomes a "routine". A
             # router-type device_tracker with a short consider-home timeout can
@@ -2007,6 +2057,8 @@ class PatternAnalyzer:
                                             "entity_id": ent, "state": "home"}
                 desc = (f"{entity} turns {state} around {time_str} {days_str} "
                         f"when {person} is home")
+                if state not in ("on", "off"):
+                    desc = desc.replace(f"{entity} turns {state} ", f"{entity} changes to '{state}' ", 1)
             elif state in ("on", "off"):
                 desc = f"{entity} turns {state} around {time_str} {days_str}"
             else:
@@ -2024,7 +2076,7 @@ class PatternAnalyzer:
             # #40 §7E: a controllable routine (a device with a real service) takes
             # priority for the cap; a read-only sensor that merely changes state on
             # a schedule is knowledge-only and must not evict a real routine.
-            if service_for(entity, state):
+            if self._jh_time_service(entity, state):
                 patterns.append(dp)
             else:
                 advisory.append(dp)
@@ -2046,7 +2098,7 @@ class PatternAnalyzer:
                 SELECT timestamp FROM state_changes
                 WHERE entity_id = ? AND new_state = ? AND hour = ?
                   AND timestamp > ?
-            """, (entity, state, hour, _recent_cutoff_iso())).fetchall()
+            """ + _jh_habit(conn), (entity, state, hour, _recent_cutoff_iso())).fetchall()
         except Exception:
             return 0
         mins: list[int] = []
@@ -2174,7 +2226,7 @@ class PatternAnalyzer:
             # Only a controllable action can become a real automation step; a
             # read-only telemetry change (sensor, device_tracker, …) as the effect
             # can't, so don't let it crowd real actuations out of the top-15.
-            if service_for(ent, st):
+            if service_for(ent, st) and _by != "history" and self._jh_may_propose(ent):
                 day = dt.date()
                 # Dedupe triggers by (entity,state): a burst of identical flickers
                 # before this single action counts as ONE co-occurrence (keep the
@@ -2322,8 +2374,8 @@ class PatternAnalyzer:
         try:
             rows = conn.execute(
                 "SELECT entity_id, new_state, timestamp FROM state_changes "
-                "WHERE timestamp > ? AND domain IN ({}) "
-                "ORDER BY timestamp".format(",".join("'%s'" % d for d in _ACT)),
+                "WHERE timestamp > ? AND domain IN ({}){} "
+                "ORDER BY timestamp".format(",".join("'%s'" % d for d in _ACT), _jh_habit(conn)),
                 (_recent_cutoff_iso(),)
             ).fetchall()
         except Exception:
@@ -2334,7 +2386,7 @@ class PatternAnalyzer:
             st = r["new_state"]
             if st in ("unavailable", "unknown"):
                 continue
-            if r["entity_id"] in excluded:        # #40 §7H: skip excluded action
+            if r["entity_id"] in excluded or not self._jh_may_propose(r["entity_id"]):        # #40 §7H: skip excluded action
                 continue
             try:
                 ep = _jh_stamp_epoch(r["timestamp"])
@@ -2542,7 +2594,7 @@ class PatternAnalyzer:
                         val = s.get("state")
                         when = s.get("last_changed") or s.get("last_updated")
                     fv = float(val)
-                    ep = when.timestamp() if hasattr(when, "timestamp") else None
+                    ep = _jh_epoch(when)   # jh-130-802b
                     if ep is not None:
                         series.append((ep, fv))
                 except (TypeError, ValueError):
@@ -2658,7 +2710,7 @@ class PatternAnalyzer:
                     if val is None and isinstance(s, dict):
                         val = s.get("state")
                         when = s.get("last_changed") or s.get("last_updated")
-                    ep = when.timestamp() if hasattr(when, "timestamp") else None
+                    ep = _jh_epoch(when)   # jh-130-802b
                     if ep is not None and val in ("on", "off"):
                         series.append((ep, val == "on"))
                 except Exception:
@@ -2883,6 +2935,21 @@ class PatternAnalyzer:
                          out["rows"], out["dismissed"])
         return out
 
+    def _jh_moves_barrier(self, automation: str) -> bool:
+        """jh-noproposal-862: a suggestion from before that acts on a lock, garage door, gate or door."""
+        try:
+            data = json.loads(automation or "{}")
+            steps = data.get("action") or data.get("actions") or []
+            for step in steps if isinstance(steps, list) else [steps]:
+                ids = (step.get("target") or {}).get("entity_id") or step.get("entity_id") or []
+                for eid in [ids] if isinstance(ids, str) else ids:
+                    if eid.startswith("lock.") or eid in (getattr(self, "_jh_barriers", None) or ()) \
+                            or eid in (getattr(self, "_jh_barrier_covers", None) or ()):
+                        return True
+        except (ValueError, TypeError, AttributeError):
+            pass
+        return False
+
     def _purge_non_actionable_suggestions(self) -> int:
         """Delete pending suggestions that can never become an automation — a
         trigger with no device action to take. Clears rows stored before the
@@ -2895,11 +2962,12 @@ class PatternAnalyzer:
         removed = 0
         try:
             rows = conn.execute(
-                "SELECT id, automation_yaml FROM suggestions "
+                "SELECT id, automation_yaml, pattern_type FROM suggestions "
                 "WHERE status = 'pending'"
             ).fetchall()
-            for rid, yml in rows:
-                if not normalize_suggestion_automation(yml or "").get("installable"):
+            for rid, yml, kind in rows:
+                if (not normalize_suggestion_automation(yml or "").get("installable")
+                        or (kind != "confirm_sequence" and self._jh_moves_barrier(yml))):
                     conn.execute("DELETE FROM suggestions WHERE id = ?", (rid,))
                     removed += 1
             if removed:
@@ -3073,6 +3141,26 @@ class PatternAnalyzer:
             except UnboundLocalError:
                 pass
 
+    def _jh_may_propose(self, entity_id: str) -> bool:
+        """jh-noproposal-862: whether a learned routine may act on this: no lock, a cover only when analyze() found it to be a window
+        covering, no switch that opens a garage door, gate or door or is shown as a lock."""
+        domain = entity_id.split(".", 1)[0]
+        if domain == "lock":
+            return False
+        if domain == "cover":
+            return entity_id in (getattr(self, "_jh_coverings", None) or ())
+        barriers = getattr(self, "_jh_barriers", ())
+        if barriers is None:
+            return domain not in ("switch", "input_boolean")
+        return entity_id not in barriers
+
+    def _jh_time_service(self, entity_id: str, state: str) -> Optional[dict]:
+        """jh-covers-844: the action of a routine at a time of day: an on / off device, or a window covering that analyze()
+        found to be one (its end state only: "opening" is no routine beside "open"). None for the rest, locks above all."""
+        if state in ("on", "off", "open", "closed") and self._jh_may_propose(entity_id):
+            return service_for(entity_id, state)
+        return None
+
     def _friendly(self, entity_id: str) -> str:
         """Friendly name for an ``entity_id`` for human-readable aliases.
 
@@ -3122,13 +3210,14 @@ class PatternAnalyzer:
         p = pattern
         d = p.details
 
-        if p.pattern_type == "time_routine" and d.get("state") in ("on", "off"):
+        if p.pattern_type == "time_routine" and (
+                d.get("state") in ("on", "off", "open", "closed")):
             # Only a controllable target is a real automation. A read-only entity
             # (binary_sensor, device_tracker, sensor, …) that merely CHANGES to
             # on/off at a regular time has no device action to take — emitting
             # `binary_sensor.turn_on` would be nonsense, so mark it advisory and
             # let the store's actionability gate drop it.
-            svc = service_for(p.entity_ids[0], d["state"])
+            svc = self._jh_time_service(p.entity_ids[0], d["state"])
             # #40 §7E: fire at the learned median minute (HH:MM:00), not always
             # the top of the hour. Falls back to :00 for rows stored before 9.185.
             minute = int(d.get("minute", 0) or 0)

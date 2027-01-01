@@ -26,6 +26,7 @@ below (E/E4) still only observe.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -1054,6 +1055,9 @@ SAFETY_SEAM_ENFORCE = True
 _SAFETY_EXPECTED = {"lock": ("locked",), "close_cover": ("closed",)}
 
 
+_SAFETY_SLEEP = asyncio.sleep   # jh-safety-settle-760
+
+
 async def _safety_verify(hass, areq, entity_id: str, service: str) -> None:
     """Record the verified ActuatorOutcome for a securing action — did the entity
     actually reach its secured state? Best-effort; never raises."""
@@ -1063,8 +1067,12 @@ async def _safety_verify(hass, areq, entity_id: str, service: str) -> None:
         VERIFIED, MISMATCH = "verified", "mismatch"
     try:
         expected = _SAFETY_EXPECTED.get(service, ())
-        st = hass.states.get(entity_id)
-        cur = str(st.state).lower() if st is not None else None
+        for _ in range(45):   # up to 90 s: a cover still closing or a lock still locking has not failed
+            st = hass.states.get(entity_id)
+            cur = str(st.state).lower() if st is not None else None
+            if cur not in ("opening", "closing", "locking", "unlocking"):
+                break
+            await _SAFETY_SLEEP(2)
         status = VERIFIED if (cur in expected) else MISMATCH
         outcome(areq, status, hass, entity_id,
                 detail=f"safety:{service} -> {cur}")

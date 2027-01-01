@@ -353,7 +353,7 @@ def _emit_privacy_parity(facts: list, requester: Optional[str]) -> None:
         pass
 
 
-def _privacy_enforce_filter(facts: list, requester: Optional[str]) -> list:
+def _privacy_enforce_filter(facts: list, requester: Optional[str], subjects: Optional[list] = None) -> list:
     """Drop the facts the cross-subject non-disclosure rule would withhold from
     ``requester`` — the privacy ENFORCE rung (owner-authorized). Returns the
     disclosable subset to put in the model's context.
@@ -372,6 +372,10 @@ def _privacy_enforce_filter(facts: list, requester: Optional[str]) -> list:
         return facts
     try:
         from .kernel import privacy as PV
+        from .identity import DEFAULT_PERSONAL_SUBJECT
+        # jh-primary-768: facts with no known owner, when the caller asked for them (it does for an administrator)
+        shared = str(DEFAULT_PERSONAL_SUBJECT).lower()
+        shared = shared if shared in {str(s).strip().lower() for s in subjects or ()} else None
         out = []
         withheld = 0
         for f in facts:
@@ -383,7 +387,7 @@ def _privacy_enforce_filter(facts: list, requester: Optional[str]) -> list:
             item = PV.DataItem(
                 classification=(PV.PERSONAL if personal else PV.HOUSEHOLD),
                 subject=(subj if personal else ""))
-            if PV.can_disclose(item, audience=req):
+            if subj == shared or PV.can_disclose(item, audience=req):
                 out.append(f)
             else:
                 withheld += 1
@@ -632,10 +636,11 @@ def remember(
             conn.execute(
                 """
                 UPDATE facts SET value = ?, kind = ?, source = ?, confidence = ?,
-                    salience = ?, updated_at = ?, expires_at = ?, deleted_at = NULL
+                    salience = ?, updated_at = ?, expires_at = ?, deleted_at = NULL,
+                    embedding = CASE WHEN value = ? THEN embedding ELSE NULL END  -- jh-vector-768
                 WHERE id = ?
                 """,
-                (value, kind, source, confidence, salience, now, expires_at, existing["id"]),
+                (value, kind, source, confidence, salience, now, expires_at, value, existing["id"]),
             )
             fid = existing["id"]
         else:
@@ -740,6 +745,18 @@ def purge_expired(now: Optional[float] = None) -> int:
 
 # ── read ─────────────────────────────────────────────────────────────────────
 
+class NoCameraSubjects(list):   # jh-camfacts-926
+    "The subjects of a reader who may not see the cameras: facts learned from a camera are left out."
+
+
+# what the pattern analysis writes for a camera_event.* id: its key ends in one of camera_learning's classes
+_JH_CAM_FACT = re.compile(r" set to (?:person|vehicle|animal|package|activity)$")
+
+
+def _jh_from_camera(row) -> bool:
+    return row["source"] == "observed" and bool(_JH_CAM_FACT.search(str(row["key"] or "")))
+
+
 def _live_rows(conn: sqlite3.Connection, subject: Optional[str], now: float,
                subjects: Optional[list] = None) -> list:
     sql = ("SELECT * FROM facts WHERE deleted_at IS NULL "
@@ -752,7 +769,8 @@ def _live_rows(conn: sqlite3.Connection, subject: Optional[str], now: float,
     elif subject is not None:
         sql += " AND subject = ?"
         params.append(subject)
-    return conn.execute(sql, params).fetchall()
+    rows = conn.execute(sql, params).fetchall()
+    return [r for r in rows if not _jh_from_camera(r)] if isinstance(subjects, NoCameraSubjects) else rows
 
 
 def all_facts(subject: Optional[str] = None, now: Optional[float] = None,
@@ -936,8 +954,10 @@ async def prompt_block_async(hass, query: str = "", *, subject: Optional[str] = 
     # withhold any the cross-subject rule would deny them. The filter is a
     # fail-safe belt over the existing subject-scoping: normally it removes
     # nothing and it can never blank the block.
+    if isinstance(subjects, NoCameraSubjects):   # jh-camfacts-926: also what the graph added
+        facts = [f for f in facts if not _jh_from_camera(f)]
     _emit_privacy_parity(facts, requester)
-    facts = _privacy_enforce_filter(facts, requester)
+    facts = _privacy_enforce_filter(facts, requester, subjects)
     return _format_block(facts)
 
 

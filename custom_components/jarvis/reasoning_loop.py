@@ -565,6 +565,11 @@ async def decide(
     decisions, then the cloud LLM (whose decision is then learned). When the
     connectivity breaker is OPEN, skips the cloud and decides locally.
     """
+    from .safety_alarms import decision as _alarm_decision   # jh-safetyalarm-909
+    _told = _alarm_decision(hass, honorific=honorific, entity_id=entity_id, device_class=device_class, to_state=to_state, friendly_name=friendly_name)
+    if _told is not None:
+        return _told
+
     # ── Rich Reasoning mode ───────────────────────────────────────────
     # With API spend a non-issue, the user can flip "Rich Reasoning" on: medium/
     # high events go cloud-FIRST for full-context judgment instead of being

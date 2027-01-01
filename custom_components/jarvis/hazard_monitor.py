@@ -80,6 +80,21 @@ def _cfg(key: str, default=None):
         return default
 
 
+def _number(value) -> Optional[float]:
+    """A number typed in Settings ("2,5" too), or None."""
+    try:
+        n = float(str(value).strip().replace(",", "."))
+    except ValueError:
+        return None
+    return n if math.isfinite(n) else None
+
+
+def _cfg_num(key: str, default: float) -> float:
+    """jh-hazard-number-791: a number setting; empty or unreadable text is the default."""
+    n = _number(_cfg(key, default))
+    return default if n is None else n
+
+
 def _enabled() -> bool:
     return bool(_cfg("hazard_monitor_enabled", False))
 
@@ -87,13 +102,10 @@ def _enabled() -> bool:
 def _home_latlon(hass) -> Optional[tuple[float, float]]:
     """Resolve the monitoring center: an explicit override if set, else HA's
     home coordinates. Returns (lat, lon) or None."""
-    ov_lat = _cfg("hazard_lat", None)
-    ov_lon = _cfg("hazard_lon", None)
-    try:
-        if ov_lat not in (None, "") and ov_lon not in (None, ""):
-            return float(ov_lat), float(ov_lon)
-    except Exception:
-        pass
+    ov_lat = _number(_cfg("hazard_lat", None))
+    ov_lon = _number(_cfg("hazard_lon", None))
+    if ov_lat is not None and ov_lon is not None:
+        return ov_lat, ov_lon
     # fall back to HA's known home location
     try:
         z = hass.states.get("zone.home")
@@ -208,10 +220,10 @@ async def _get_json(hass, url: str, params: dict | None = None) -> Optional[dict
 
 # ── individual feeds ─────────────────────────────────────────────────────────
 
-async def _check_earthquakes(hass, lat: float, lon: float) -> list[dict]:
-    """USGS FDSN, bounding-box + min-mag scoped. Returns NEW nearby quakes."""
-    radius = float(_cfg("hazard_quake_radius_km", _DEF_QUAKE_RADIUS_KM))
-    min_mag = float(_cfg("hazard_quake_min_mag", _DEF_QUAKE_MIN_MAG))
+async def _check_earthquakes(hass, lat: float, lon: float, include_seen: bool = False) -> list[dict]:
+    """USGS FDSN, bounding-box + min-mag scoped. Returns NEW nearby quakes (with include_seen also those already announced)."""
+    radius = _cfg_num("hazard_quake_radius_km", _DEF_QUAKE_RADIUS_KM)
+    min_mag = _cfg_num("hazard_quake_min_mag", _DEF_QUAKE_MIN_MAG)
     min_lat, max_lat, min_lon, max_lon = _bbox(lat, lon, radius)
     params = {
         "format": "geojson",
@@ -236,7 +248,7 @@ async def _check_earthquakes(hass, lat: float, lon: float) -> list[dict]:
             dist = _haversine_km(lat, lon, qlat, qlon)
             if dist > radius:                     # exact radius (bbox is square)
                 continue
-            if not _is_new("quake", eid):         # already alerted (jh-hazard-662: marked after delivery)
+            if not include_seen and not _is_new("quake", eid):         # already alerted (jh-hazard-662: marked after delivery)
                 continue
             out.append({
                 "id": eid,
@@ -250,7 +262,7 @@ async def _check_earthquakes(hass, lat: float, lon: float) -> list[dict]:
     return out
 
 
-async def _check_weather(hass, lat: float, lon: float) -> list[dict]:
+async def _check_weather(hass, lat: float, lon: float, include_seen: bool = False) -> list[dict]:
     """NWS active alerts for the home point, filtered to notable severities."""
     sevs = _cfg("hazard_wx_severities", None) or _DEF_WX_SEVERITIES
     sevs = tuple(sevs) if isinstance(sevs, (list, tuple)) else _DEF_WX_SEVERITIES
@@ -266,7 +278,7 @@ async def _check_weather(hass, lat: float, lon: float) -> list[dict]:
             severity = props.get("severity") or "Unknown"
             if severity not in sevs:
                 continue
-            if not eid or not _is_new("wx", eid):
+            if not eid or not (include_seen or _is_new("wx", eid)):
                 continue
             out.append({
                 "id": eid,
@@ -281,10 +293,10 @@ async def _check_weather(hass, lat: float, lon: float) -> list[dict]:
     return out
 
 
-async def _check_disasters(hass, lat: float, lon: float) -> list[dict]:
+async def _check_disasters(hass, lat: float, lon: float, include_seen: bool = False) -> list[dict]:
     """NASA EONET open natural events, bbox-scoped + exact-radius filtered."""
-    radius = float(_cfg("hazard_disaster_radius_km", _DEF_DISASTER_RADIUS_KM))
-    days = int(_cfg("hazard_disaster_days", _DEF_DISASTER_DAYS))
+    radius = _cfg_num("hazard_disaster_radius_km", _DEF_DISASTER_RADIUS_KM)
+    days = int(_cfg_num("hazard_disaster_days", _DEF_DISASTER_DAYS))
     min_lat, max_lat, min_lon, max_lon = _bbox(lat, lon, radius)
     # EONET bbox order is minlon,maxlat,maxlon,minlat (WWSE)
     params = {
@@ -315,7 +327,7 @@ async def _check_disasters(hass, lat: float, lon: float) -> list[dict]:
                     best = d
             if best is None or best > radius:
                 continue
-            if not _is_new("disaster", eid):
+            if not include_seen and not _is_new("disaster", eid):
                 continue
             cats = ", ".join(c.get("title", "") for c in ev.get("categories", []) if c)
             out.append({
@@ -395,6 +407,11 @@ async def periodic_check(hass, honorific: str = "sir") -> dict:
     async def _announce(action_key: str, message: str, urgent: bool = True) -> bool:
         # deliver via the same paths every other JARVIS alert uses; True when it went out (push or speech)
         delivered = False
+        try:   # no form of address set: no stray comma in the message either
+            from .text_tidy import tidy_address
+            message = tidy_address(message)
+        except Exception:
+            pass
         try:
             from . import cognitive_core as cc
             config = getattr(cc, "_CORE", None)
@@ -415,9 +432,16 @@ async def periodic_check(hass, honorific: str = "sir") -> dict:
             pass
         return delivered
 
+    async def _feed(check) -> list[dict]:   # jh-hazard-feed-791: a feed that fails does not stop the others
+        try:
+            return await check(hass, lat, lon)
+        except Exception as exc:
+            _LOGGER.warning("JARVIS hazard check %s failed: %s", getattr(check, "__name__", check), exc)
+            return []
+
     # Earthquakes
     if _cfg("hazard_quakes_on", True):
-        for q in await _check_earthquakes(hass, lat, lon):
+        for q in await _feed(_check_earthquakes):
             mag = q.get("mag")
             if await _announce("quake", _fmt_quake(q, honorific), urgent=isinstance(mag, (int, float)) and mag >= 5.0):
                 _mark("quake", q["id"])
@@ -425,14 +449,14 @@ async def periodic_check(hass, honorific: str = "sir") -> dict:
 
     # Weather
     if _cfg("hazard_weather_on", True):
-        for w in await _check_weather(hass, lat, lon):
+        for w in await _feed(_check_weather):
             if await _announce("wx", _fmt_weather(w, honorific), urgent=(w.get("severity") == "Extreme")):
                 _mark("wx", w["id"])
                 fired["wx"] += 1
 
     # Disasters
     if _cfg("hazard_disasters_on", True):
-        for d in await _check_disasters(hass, lat, lon):
+        for d in await _feed(_check_disasters):
             if await _announce("disaster", _fmt_disaster(d, honorific), urgent=False):
                 _mark("disaster", d["id"])
                 fired["disaster"] += 1
@@ -455,18 +479,10 @@ async def scan_now(hass, honorific: str = "sir") -> dict:
         return {"ok": False, "error": "no home location configured"}
     lat, lon = center
 
-    # Temporarily bypass dedup by scanning into a scratch: we re-run the feed
-    # logic but read everything (not just new). Simplest: snapshot & restore the
-    # seen sets around a scan so nothing is marked consumed.
-    import copy
-    saved = {k: dict(v) for k, v in _SEEN.items()}
-    try:
-        quakes = await _check_earthquakes(hass, lat, lon)
-        wx = await _check_weather(hass, lat, lon)
-        disasters = await _check_disasters(hass, lat, lon)
-    finally:
-        _SEEN.clear()
-        _SEEN.update(saved)
+    # everything active, also what was announced before; nothing is marked
+    quakes = await _check_earthquakes(hass, lat, lon, include_seen=True)
+    wx = await _check_weather(hass, lat, lon, include_seen=True)
+    disasters = await _check_disasters(hass, lat, lon, include_seen=True)
 
     return {
         "ok": True,
@@ -487,9 +503,9 @@ async def status(hass) -> dict:
         "enabled": _enabled(),
         "center": [round(center[0], 3), round(center[1], 3)] if center else None,
         "using_override": bool(_cfg("hazard_lat", None) and _cfg("hazard_lon", None)),
-        "quake_radius_km": float(_cfg("hazard_quake_radius_km", _DEF_QUAKE_RADIUS_KM)),
-        "quake_min_mag": float(_cfg("hazard_quake_min_mag", _DEF_QUAKE_MIN_MAG)),
-        "disaster_radius_km": float(_cfg("hazard_disaster_radius_km", _DEF_DISASTER_RADIUS_KM)),
+        "quake_radius_km": _cfg_num("hazard_quake_radius_km", _DEF_QUAKE_RADIUS_KM),
+        "quake_min_mag": _cfg_num("hazard_quake_min_mag", _DEF_QUAKE_MIN_MAG),
+        "disaster_radius_km": _cfg_num("hazard_disaster_radius_km", _DEF_DISASTER_RADIUS_KM),
         "feeds": {
             "earthquakes": bool(_cfg("hazard_quakes_on", True)),
             "weather": bool(_cfg("hazard_weather_on", True)),

@@ -60,6 +60,7 @@ MAX_WAITING = 5                      # proposals of one login that wait
 MACHINE_DO, MACHINE_ASK, MACHINE_POLL = 300, 90, 5   # an action on a virtual machine: seconds the PC may take in all, how long it is asked again when its answer is lost, how often
 MACHINE_DAY = 86400                  # an action on a machine can be approved this long after it was proposed
 KEEP = 60                            # decided proposals that stay in the list
+KEEP_BACKUPS = 20                    # backup folders that stay
 READ_TYPES = frozenset((".py", ".js", ".json", ".yaml", ".yml", ".css", ".html", ".md", ".txt", ".svg", ".jinja", ".j2"))
 CLOSED = re.compile(r"secret|token|credential|passw|private_?key|api_?key|\.bak|known_devices|ip_bans", re.I)
 CLOSED_DIRS = frozenset(("jarvis", "backups", "backup", "deps", "tts", "media", "ssl", "__pycache__", "node_modules"))
@@ -169,6 +170,8 @@ def clean_path(path) -> str:
     if text.startswith("/config/"):
         text = text[8:]
     parts = [p for p in text.split("/") if p not in ("", ".")]
+    if any(hidden(c) for c in text):
+        raise Refused("Give a path without invisible characters.")
     if text.startswith("/") or ":" in text or not parts or any(p == ".." or any(ord(c) < 32 for c in p) for p in parts):
         raise Refused("Give a path below the configuration folder, like %s/agent.py" % KIT_DIR)
     return "/".join(parts)
@@ -228,6 +231,37 @@ def list_files(config: str, rel: str, admin: bool) -> dict:
     return {"entries": out[:400], "total": len(out)}
 
 
+def hidden(c: str) -> bool:
+    """A character the approver could not see, or that a diff or a page could take for a line end or a change of direction."""
+    return c != "\t" and (unicodedata.category(c) in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp") or c in BLANK
+                          or "\ufe00" <= c <= "\ufe0f" or "\U000e0100" <= c <= "\U000e01ef")
+
+
+def shown(line: str) -> str:
+    return "".join("<U+%04X>" % ord(c) if hidden(c) else c for c in line)
+
+
+def _crlf(text: str) -> bool:
+    """Every line end of the text is CR LF."""
+    return "\n" in text and text.count("\r\n") == text.count("\n")
+
+
+def diff_rows(before: str, after: str, path: str) -> list:
+    """The unified diff of two texts. Lines are split at real line ends only: Python does not end a line at a form feed, U+2028 and the
+    like, so a diff that did could show a changed line as unchanged. Those characters are written out as <U+....>; a CR too, unless both
+    texts use CR LF throughout. The lines are compared as they are and written out afterwards."""
+    plain = all(not t or _crlf(t) or "\r\n" not in t for t in (before, after)) and not (before and after and _crlf(before) != _crlf(after))
+
+    def rows(text):
+        if plain:
+            text = text.replace("\r\n", "\n")
+        out = text.split("\n")
+        if out[-1] == "":
+            out.pop()
+        return out
+    return [shown(r) for r in difflib.unified_diff(rows(before), rows(after), "a/" + path, "b/" + path, lineterm="", n=3)]
+
+
 def build_change(config: str, changes, admin: bool, taken: dict) -> list:
     """The files of a proposal: [{path, new, before, after, before_sha, after_sha, added, removed, diff}]. taken: {workspace path: text}."""
     if not isinstance(changes, list) or not 0 < len(changes) <= MAX_FILES:
@@ -245,7 +279,7 @@ def build_change(config: str, changes, admin: bool, taken: dict) -> list:
                 raise Refused("The folder of %s does not exist." % rel)
         f, find = state[rel], c.get("find")
         if c.get("from_workspace"):
-            f["after"] = taken[c["from_workspace"]]
+            f["after"] = _ends_like(f["before"], taken[c["from_workspace"]])
         elif isinstance(find, str) and find:
             crlf = "\r\n" in f["after"]
             find, put = (t.replace("\r\n", "\n") for t in (find, str(c.get("replace") or "")))
@@ -256,7 +290,7 @@ def build_change(config: str, changes, admin: bool, taken: dict) -> list:
                 raise Refused("In %s the text of find is there %d times; it must be there exactly once. Copy it exactly, without line numbers%s." % (rel, n, ", with more lines around it" if n else ""))
             f["after"] = f["after"].replace(find, put)
         elif isinstance(c.get("content"), str) and c["content"]:
-            f["after"] = c["content"]
+            f["after"] = _ends_like(f["before"], c["content"])
         else:
             raise Refused("%s: give find and replace, or content, or from_workspace." % rel)
     out, total = [], 0
@@ -266,7 +300,7 @@ def build_change(config: str, changes, admin: bool, taken: dict) -> list:
         if len(f["after"].encode("utf-8", "surrogatepass")) > MAX_FILE:
             raise Refused("%s is too large." % f["path"])
         syntax(f["path"], f["after"])
-        rows = list(difflib.unified_diff(f["before"].splitlines(), f["after"].splitlines(), "a/" + f["path"], "b/" + f["path"], lineterm="", n=3))
+        rows = diff_rows(f["before"], f["after"], f["path"])
         if not rows:
             raise Refused("%s: only line ends would change." % f["path"])
         f["diff"] = "\n".join(rows)
@@ -278,6 +312,11 @@ def build_change(config: str, changes, admin: bool, taken: dict) -> list:
         f["before_sha"], f["after_sha"] = "" if f["new"] else sha(f["before"].encode()), sha(f["after"].encode())
         out.append(f)
     return out
+
+
+def _ends_like(before: str, after: str) -> str:
+    """A whole new text written with LF for a CR LF file keeps the file's line ends."""
+    return after.replace("\n", "\r\n") if _crlf(before) and "\r" not in after else after
 
 
 def syntax(path: str, text: str) -> None:
@@ -403,47 +442,117 @@ def merge(current, before, after):
     return text.replace("\n", "\r\n") if crlf else text
 
 
+def _has(text, before, after) -> bool:
+    """True when text holds the change before -> after."""
+    try:
+        return merge(text, before, after) is None
+    except Refused:
+        return False
+
+
+def _superseded(chains: dict, disk: dict) -> set:
+    """(record id, path) of kept changes that a later approved change of the same file was made on and replaced (rewrote or undid the
+    same lines). Only counted when that later one is in the file, or was itself replaced by one that is. chains: {path: [(id, file)]},
+    oldest first."""
+    out = set()
+    for path, chain in chains.items():
+        standing = []
+        for rid, f in reversed(chain):
+            over = any(_has(late["before"], f["before"], f["after"]) and not _has(late["after"], f["before"], f["after"]) for late in standing)
+            if over:
+                out.add((rid, path))
+            if over or (disk[path] is not None and _has(disk[path], f["before"], f["after"])):
+                standing.append(f)
+    return out
+
+
 def reapply_all(config: str, backups: str) -> tuple:
     """At every start: (changes put back now, changes that need attention). Each kept change is checked against the files as they are
     now, not against the version label: an update, a re-installed kit of the same version or a hand edit all replace a file without
     a version change (review of 2026-12-28; before, only a changed version was looked at and such a change was lost without a word).
-    A file that has the change is left alone. A change goes in whole or not at all; the version is only noted on the record."""
+    A file that has the change is left alone, and so is one whose change a later approved one replaced. Changes of one file are worked
+    out one after the other first; a file is written only when the end differs from what is there. A change goes in whole or not at
+    all; the version is only noted on the record."""
     version, redone, attention = kit_version(config), [], []
-    for rec in kept(config):
-        was, done = (rec.get("version"), rec.get("attention")), []
+    records = kept(config)
+    was = {r["id"]: (r.get("version"), r.get("attention")) for r in records}
+    full, disk, chains, failed = {}, {}, {}, {}
+
+    def why(exc):
+        return str(exc)[:200] if isinstance(exc, Refused) else type(exc).__name__
+
+    for rec in records:
         try:
-            todo = []
             for f in rec["files"]:
-                full = locate(config, clean_path(f["path"]), True)
-                current = read_text(full) if os.path.exists(full) else None
-                text = merge(current, f["before"], f["after"])
-                if text is not None:
-                    syntax(f["path"], text)
-                    todo.append((f["path"], full, current, text))
-            for path, full, current, text in todo:
-                if current is not None:
-                    to = os.path.join(backups, rec["id"], *path.split("/"))
-                    os.makedirs(os.path.dirname(to), exist_ok=True)
-                    shutil.copy2(full, to)
-                _write(full, text.encode())
-                done.append((full, current))
-            rec["attention"] = ""
-            if todo:
-                redone.append(rec)
+                path = f["path"]
+                if path not in disk:
+                    full[path] = locate(config, clean_path(path), True)
+                    disk[path] = read_text(full[path]) if os.path.exists(full[path]) else None
+                chains.setdefault(path, []).append((rec["id"], f))
         except (Refused, OSError, ValueError) as exc:
-            for full, current in done:
-                if current is None:
-                    os.remove(full)
-                else:
-                    _write(full, current.encode())
-            rec["attention"] = str(exc)[:200] if isinstance(exc, Refused) else type(exc).__name__
+            failed[rec["id"]] = why(exc)
+    over = _superseded(chains, disk)
+    state, touched = dict(disk), {}
+    for rec in records:
+        if rec["id"] in failed:
+            continue
+        try:
+            trial = {}
+            for f in rec["files"]:
+                path = f["path"]
+                if (rec["id"], path) in over:
+                    continue
+                text = merge(trial.get(path, state[path]), f["before"], f["after"])
+                if text is not None:
+                    syntax(path, text)
+                    trial[path] = text
+            state.update(trial)
+            touched[rec["id"]] = list(trial)
+        except (Refused, OSError, ValueError) as exc:
+            failed[rec["id"]] = why(exc)
+    changed = [p for p in state if state[p] != disk[p]]
+    done = []
+    try:
+        for path in changed:
+            if disk[path] is not None:
+                rid = next(r for r, paths in touched.items() if path in paths)
+                to = os.path.join(backups, rid, *path.split("/"))
+                os.makedirs(os.path.dirname(to), exist_ok=True)
+                shutil.copy2(full[path], to)
+            _write(full[path], state[path].encode())
+            done.append(path)
+    except (OSError, ValueError) as exc:
+        for path in done:
+            if disk[path] is None:
+                os.remove(full[path])
+            else:
+                _write(full[path], disk[path].encode())
+        for rid, paths in touched.items():
+            if set(paths) & set(changed):
+                failed[rid] = why(exc)
+    for rec in records:
+        rid = rec["id"]
+        rec["attention"] = failed.get(rid, "")
+        if not rec["attention"] and set(touched.get(rid, ())) & set(changed):
+            redone.append(rec)
         if version:
             rec["version"] = version
-        if (rec.get("version"), rec.get("attention")) != was:
+        if (rec.get("version"), rec.get("attention")) != was[rid]:
             save_record(config, rec)
-        if rec.get("attention"):
+        if rec["attention"]:
             attention.append(rec)
     return redone, attention
+
+
+def prune_backups(folder: str, keep: int = KEEP_BACKUPS, named=()) -> None:
+    """Only the newest backup folders stay, and those a listed proposal still names: of a file outside the kit that is the only old version."""
+    try:
+        rows = sorted((e for e in os.scandir(folder) if e.is_dir(follow_symlinks=False)), key=lambda e: (e.stat().st_mtime, e.name))
+    except OSError:
+        return
+    for e in rows[:-keep]:
+        if e.name not in named:
+            shutil.rmtree(e.path, ignore_errors=True)
 
 
 def _listed(records: list) -> str:
@@ -523,6 +632,13 @@ class Coder:
     def folder(self, *more) -> str:
         return os.path.join(self.hass.config.config_dir, "jarvis", "coder", *more)
 
+    async def _prune(self) -> None:
+        """Remove old backups, as soon as the list that says which of them are still named is read."""
+        if self._unread and (await self.ready())._unread:
+            return
+        named = {str(p["backup"]).rsplit("/", 1)[-1] for p in self.proposals if p.get("backup")}
+        await self.hass.async_add_executor_job(prune_backups, self.folder("backups"), KEEP_BACKUPS, named)
+
     # ---- kept changes
     def _note(self, note_id: str, key: str, records: list) -> None:
         from homeassistant.components import persistent_notification as pn
@@ -537,6 +653,7 @@ class Coder:
         try:
             async with self.work:
                 redone, attention = await self.hass.async_add_executor_job(reapply_all, config, self.folder("backups", "reapply-%d" % time.time()))
+                await self._prune()
             if redone:
                 self._note(NOTE_REDONE, "redone", redone)
             self._note(NOTE_ATTENTION, "attention", attention)
@@ -877,6 +994,7 @@ class Coder:
             await run(look)
             await run(save)
             p["backup"] = "jarvis/coder/backups/" + stamp
+            await self._prune()
             await self.save()
             wrote = True
             await run(write)

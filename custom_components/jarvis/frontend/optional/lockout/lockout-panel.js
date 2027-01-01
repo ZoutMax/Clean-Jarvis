@@ -89,7 +89,7 @@ class JarvisLoginGuardPanel extends HTMLElement {
     if (!this.shadowRoot) this._build();
     this._load();
     clearInterval(this._timer);
-    this._timer = setInterval(() => this._load(), 15000);
+    this._timer = setInterval(() => this._load(true), 15000);
     this._loadLog();
     clearInterval(this._logTimer);
     this._logTimer = setInterval(() => this._loadLog(), 60000);
@@ -151,6 +151,8 @@ class JarvisLoginGuardPanel extends HTMLElement {
     this._logKind = "all";
     this._sort = { key: "t", dir: -1 };
     this._logRows = [];
+    this._edited = new Set();   // settings changed here and not saved yet: a refresh leaves them alone
+    this._chosen = new Map();   // address -> the duration picked in its row, kept when the table is drawn again
     this._logBody = el("div", { class: "logwrap" });
     this._logInfo = el("div", { class: "muted" });
     const filters = el("div", { class: "filters" });
@@ -169,9 +171,15 @@ class JarvisLoginGuardPanel extends HTMLElement {
     this._newPlace = el("input", { type: "checkbox" });
     this._botAlerts = el("input", { type: "checkbox" });
     this._geoInfo = el("div", { class: "muted" });
+    for (const input of [this._days, this._threshold, this._newPlace, this._botAlerts]) {
+      for (const type of ["input", "change"]) input.addEventListener(type, () => this._edited.add(input));
+    }
     const save = el("button", { text: "Save settings", onclick: () => this._send({ type: "jarvis/lockout_settings",
       days: Number(this._days.value), threshold: Number(this._threshold.value), alert_new_place: this._newPlace.checked,
-      alert_bot_lockouts: this._botAlerts.checked }, "Settings saved.").then(() => this._loadLog()) });
+      alert_bot_lockouts: this._botAlerts.checked }, "Settings saved.").then((ok) => {
+        if (ok) this._edited.clear();
+        return this._loadLog();
+      }) });
     root.append(
       el("h1", { text: "Login protection" }),
       this._rules,
@@ -200,10 +208,11 @@ class JarvisLoginGuardPanel extends HTMLElement {
     this._logRows = data.rows || [];
     const st = data.settings || {};
     const active = this.shadowRoot.activeElement;
-    if (active !== this._days && st.days) this._days.value = st.days;
-    if (active !== this._threshold && st.threshold) this._threshold.value = st.threshold;
-    this._newPlace.checked = !!st.alert_new_place;
-    this._botAlerts.checked = st.alert_bot_lockouts !== false;
+    const fresh = (input) => input !== active && !this._edited.has(input);
+    if (fresh(this._days) && st.days) this._days.value = st.days;
+    if (fresh(this._threshold) && st.threshold) this._threshold.value = st.threshold;
+    if (fresh(this._newPlace)) this._newPlace.checked = !!st.alert_new_place;
+    if (fresh(this._botAlerts)) this._botAlerts.checked = st.alert_bot_lockouts !== false;
     this._geoInfo.textContent = data.geo
       ? "Places come from the local place file (for example DB-IP Lite, IP Geolocation by DB-IP, CC BY 4.0); no address leaves the house."
       : "Places are unknown: there is no local place file at <config>/jarvis/geoip.mmdb (DB-IP Lite or MaxMind GeoLite2, .mmdb). Addresses are never sent anywhere to look them up.";
@@ -262,7 +271,7 @@ class JarvisLoginGuardPanel extends HTMLElement {
     }
   }
 
-  async _load() {
+  async _load(timed) {
     let data;
     try {
       data = await this._hass.connection.sendMessagePromise({ type: "jarvis/lockouts" });
@@ -270,6 +279,9 @@ class JarvisLoginGuardPanel extends HTMLElement {
       this._say((e && e.message) || "Could not load the lockouts (administrators only).", true);
       return;
     }
+    const active = this.shadowRoot.activeElement;
+    // the timer does not redraw the table under an open drop-down
+    if (timed && active && active.tagName === "SELECT" && this._body.contains(active)) return;
     this._render(data);
   }
 
@@ -301,9 +313,12 @@ class JarvisLoginGuardPanel extends HTMLElement {
       }
       if (r.kind === "permanent" || r.kind === "bot") {
         const sel = durationSelect(false);
-        actions.append(sel, el("button", { class: "secondary", text: "Make temporary", onclick: () =>
-          this._send({ type: "jarvis/lockout_temporary", ip: r.ip, minutes: Number(sel.value) },
-            `${r.ip} is now locked for ${human(Number(sel.value))}, then unlocks by itself.`) }));
+        if (this._chosen.has(r.ip)) sel.value = this._chosen.get(r.ip);
+        sel.addEventListener("change", () => this._chosen.set(r.ip, sel.value));
+        actions.append(sel, el("button", { class: "secondary", text: "Make temporary", onclick: async () => {
+          if (await this._send({ type: "jarvis/lockout_temporary", ip: r.ip, minutes: Number(sel.value) },
+            `${r.ip} is now locked for ${human(Number(sel.value))}, then unlocks by itself.`)) this._chosen.delete(r.ip);
+        } }));
       }
       if (r.kind === "watch") {
         actions.append(el("button", { class: "secondary", text: "Clear", onclick: () =>

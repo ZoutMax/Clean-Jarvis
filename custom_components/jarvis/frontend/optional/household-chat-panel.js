@@ -110,7 +110,7 @@ const T = {
     reply: "Reply", edit: "Edit", edited: "edited", delMe: "Delete for me",
     editing: "Edit message", newMsgs: "New messages", jarvisHint: "Ask JARVIS anything, as in the JARVIS chat. You can also send a picture.",
     emoji: "Emoji", noRecent: "Emoji you use show up here.",
-    voiceMsg: "Voice message", attachPhoto: "Photo", attachVideo: "Video", attachFile: "File", recording: "Recording",
+    voiceMsg: "Voice message", attachPhoto: "Photo", attachVideo: "Video", attachFile: "File", recording: "Recording", recReady: "Ready to send",
     micDenied: "The microphone is not allowed. Allow it for this page and try again.",
     micNone: "Voice messages are not possible in this browser.", tooBigVoice: "That voice message is too large (25 MB at most).",
     tooBigFile: "That file is too large (200 MB at most).", badMedia: "That type cannot be sent this way. Send it as a file instead.",
@@ -141,7 +141,7 @@ const T = {
     editing: "Bericht bewerken", newMsgs: "Nieuwe berichten",
     jarvisHint: "Vraag JARVIS wat je wilt, net als in de JARVIS-chat. Je kunt ook een foto sturen.",
     emoji: "Emoji", noRecent: "Emoji die je gebruikt komen hier.",
-    voiceMsg: "Spraakbericht", attachPhoto: "Foto", attachVideo: "Video", attachFile: "Bestand", recording: "Opnemen",
+    voiceMsg: "Spraakbericht", attachPhoto: "Foto", attachVideo: "Video", attachFile: "Bestand", recording: "Opnemen", recReady: "Klaar om te versturen",
     micDenied: "De microfoon is niet toegestaan. Sta hem toe voor deze pagina en probeer het opnieuw.",
     micNone: "Spraakberichten kunnen niet in deze browser.", tooBigVoice: "Dat spraakbericht is te groot (maximaal 25 MB).",
     tooBigFile: "Dat bestand is te groot (maximaal 200 MB).", badMedia: "Dat type kan zo niet worden verstuurd. Stuur het als bestand.",
@@ -169,6 +169,7 @@ const GROUP = "g:house";
 const CHUNK_ABOVE = 32 * 1024 * 1024;   // step 563: files above this go up in parts of CHUNK_SIZE (below the 100 MB a tunnel allows)
 const CHUNK_SIZE = 8 * 1024 * 1024;
 const RECENT_KEY = "household_chat_recent_emoji";
+const KEPT_RECS = new Map(); // "<login> <chat>" -> a recording that waits there for Send or the bin; a page opened anew finds it too
 const PAGE_HINT = 120; // px from the bottom that still counts as "at the bottom"
 const ICONS = {
   send: "M2,21L23,12L2,3V10L17,12L2,14V21Z",
@@ -324,6 +325,7 @@ header .av .dot { width:11px; height:11px; border-color:var(--app-header-backgro
 .recbar { flex:1; min-width:0; display:flex; align-items:center; gap:8px; height:44px; padding:0 14px 0 4px; border-radius:24px;
   background:var(--secondary-background-color); }
 .recbar .recdot { flex:0 0 auto; width:10px; height:10px; border-radius:50%; background:var(--error-color, #db4437); animation:recblink 1s infinite; }
+.recbar.held .recdot { display:none; }
 .micbtn { touch-action:none; user-select:none; -webkit-user-select:none; }
 .micbtn.live { background:var(--error-color, #db4437); }
 .recbar .rectime { font-variant-numeric:tabular-nums; }
@@ -559,6 +561,8 @@ class HouseholdChatPanel extends HTMLElement {
     if (window.visualViewport) window.visualViewport.addEventListener("resize", this._onResize);
     this._onPop = () => { if (this._pushed && this._narrow && this._open) { this._pushed = false; this._close(true); } };
     window.addEventListener("popstate", this._onPop);
+    this._onHide = () => this._recHold();   // the microphone never stays on behind a page that is closing
+    window.addEventListener("pagehide", this._onHide);
     requestAnimationFrame(() => this._fit());
     // people added or removed in Home Assistant show up by themselves, also while the page stays open
     this._peopleTimer = setInterval(() => { if (document.visibilityState === "visible") this._refresh(); }, 120000);
@@ -572,6 +576,8 @@ class HouseholdChatPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._recPark();
+    window.removeEventListener("pagehide", this._onHide);
     document.removeEventListener("visibilitychange", this._onVisible);
     window.removeEventListener("resize", this._onResize);
     if (window.visualViewport) window.visualViewport.removeEventListener("resize", this._onResize);
@@ -753,6 +759,7 @@ class HouseholdChatPanel extends HTMLElement {
   _visibility() {
     this._sendView();
     if (document.visibilityState === "visible") { this._markRead(); this._refresh(); }
+    else if (document.visibilityState === "hidden") this._recHold();
   }
 
   async _refresh() {
@@ -1056,6 +1063,11 @@ class HouseholdChatPanel extends HTMLElement {
   _renderConv() {
     const box = this._conv;
     if (!box) return;
+    if (this._rec) this._recPark();   // step 558: a recording does not follow into another chat, it waits in its own
+    if (this._input && this._inputConv) {   // what was typed survives a redraw of the chat
+      this._drafts = this._drafts || {};
+      this._drafts[this._inputConv] = this._input.value;
+    }
     box.textContent = "";
     const conv = this._open && this._convs.get(this._open);
     if (!conv) {
@@ -1075,7 +1087,6 @@ class HouseholdChatPanel extends HTMLElement {
       this._input = null;
       return;
     }
-    if (this._rec) this._recCancel();   // step 558: a recording does not follow into another chat
     const comp = el("div", "composer");
     const attach = iconBtn(ICONS.attach, this.t.attach);
     const file = el("input");
@@ -1106,6 +1117,7 @@ class HouseholdChatPanel extends HTMLElement {
     nudge.setAttribute("aria-label", this.t.nudge);
     nudge.addEventListener("click", () => this._nudge());
     this._input = el("textarea");
+    this._inputConv = conv.id;
     this._input.rows = 1;
     this._input.placeholder = this.t.type;
     this._input.value = (this._drafts && this._drafts[conv.id]) || "";
@@ -1125,7 +1137,7 @@ class HouseholdChatPanel extends HTMLElement {
     mic.addEventListener("pointerdown", (e) => this._micDown(e));
     mic.addEventListener("pointermove", (e) => this._micMove(e));
     mic.addEventListener("pointerup", () => this._micUp());
-    mic.addEventListener("pointercancel", () => { if (this._rec && !this._rec.locked) this._recCancel(); });
+    mic.addEventListener("pointercancel", () => { if (this._rec && !this._rec.locked) this._recHold(); });   // a screen lock or tab switch takes the finger away first
     mic.addEventListener("contextmenu", (e) => e.preventDefault());
     const recbar = el("div", "recbar");
     recbar.hidden = true;
@@ -1136,7 +1148,8 @@ class HouseholdChatPanel extends HTMLElement {
     recbar.appendChild(recx);
     recbar.appendChild(el("span", "recdot"));
     recbar.appendChild(this._recTime);
-    recbar.appendChild(el("span", "recname", this.t.recording));
+    this._recName = el("span", "recname", this.t.recording);
+    recbar.appendChild(this._recName);
     const smile = iconBtn(ICONS.smile, this.t.emoji, "smilebtn");
     this._smileBtn = smile;
     smile.addEventListener("click", (e) => { e.stopPropagation(); this._toggleEmojis(); });
@@ -1171,6 +1184,7 @@ class HouseholdChatPanel extends HTMLElement {
     if (this._replyTo && this._replyTo.conv !== conv.id) this._replyTo = null;
     if (this._editing && this._editing.conv !== conv.id) this._editing = null;
     this._renderBar();
+    this._recRestore(conv.id);
     this._grow();
   }
 
@@ -1222,6 +1236,7 @@ class HouseholdChatPanel extends HTMLElement {
 
   _close(fromBack) {
     if (!fromBack && this._pushed) { this._pushed = false; try { history.back(); } catch (e) { /* no history */ } }
+    this._recPark();
     this._closeEmojis();
     this._draftFor(null);
     this._open = null;
@@ -1872,6 +1887,16 @@ class HouseholdChatPanel extends HTMLElement {
     if (this._newBelow) b.appendChild(el("span", "badge", String(this._newBelow)));
   }
 
+  _freeLocal(job) {   // the server's copy took over: the browser lets go of the sent file
+    for (const url of [job.preview, job.localAttach && job.localAttach.url]) {
+      if (!url) continue;
+      const au = this._audios && this._audios.get(url);
+      if (au) { au.onerror = null; au.pause(); this._audios.delete(url); }
+      if (this._vids) this._vids.delete(url);
+      URL.revokeObjectURL(url);
+    }
+  }
+
   async _deliver(job) {
     const local = { pending: true, conv: job.conv, sender: this._me, ts: Date.now() / 1000, kind: "text", text: job.text || "",
       localPhoto: job.preview || null, localAttach: job.localAttach || null, reply: job.reply || null, job, key: Math.random() };
@@ -1899,6 +1924,7 @@ class HouseholdChatPanel extends HTMLElement {
       else if (err && err.message === "bad_type" && job.kind) this._toast(this.t.badMedia);
     }
     if (this._open === job.conv) this._renderMessages("bottom");
+    if (!local.failed) this._freeLocal(job);   // a failed one keeps its file for another try
   }
 
   _retry(m) {
@@ -2086,7 +2112,7 @@ class HouseholdChatPanel extends HTMLElement {
 
   async _recStart() {
     if (!window.MediaRecorder || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this._toast(this.t.micNone); return; }
-    const rec = (this._rec = { conv: this._open, up: false, locked: false, started: 0, chunks: [], send: false, mr: null, stream: null, timer: 0 });
+    const rec = (this._rec = { conv: this._open, up: false, locked: false, started: 0, chunks: [], send: false, mr: null, stream: null, timer: 0, page: this });
     this._toggleSend();
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
@@ -2097,16 +2123,14 @@ class HouseholdChatPanel extends HTMLElement {
     try { rec.mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined); }
     catch (err) { this._recEnd(rec); this._toast(this.t.micNone); return; }
     rec.mr.ondataavailable = (ev) => { if (ev.data && ev.data.size) rec.chunks.push(ev.data); };
-    rec.mr.onstop = () => this._recDone(rec);
+    rec.mr.onstop = () => rec.page._recDone(rec);
     rec.mr.start(500);
     rec.started = Date.now();
-    this._pill.hidden = true;
-    this._recBar.hidden = false;
-    this._micBtn.classList.add("live");
+    this._recShow();
     rec.timer = setInterval(() => {
       const s = (Date.now() - rec.started) / 1000;
       if (this._recTime) this._recTime.textContent = this._clock(s);
-      if (s >= 1800) this._recStop(true);   // half an hour at most
+      if (s >= 1800) this._recLimit(rec);   // half an hour at most
     }, 250);
     if (rec.up) this._recLock();   // released while the microphone was starting: counts as a tap
   }
@@ -2119,7 +2143,59 @@ class HouseholdChatPanel extends HTMLElement {
     if (rec.mr && rec.mr.state !== "inactive") {
       rec.mr.stop();
       if (!send) this._recEnd(rec);   // cancelled: the composer is back at once
+    } else if (send && rec.full) {
+      if (rec.held) this._recDone(rec);   // otherwise the recorder's last part is still coming: onstop sends it
     } else this._recEnd(rec);
+  }
+
+  _recShow() {
+    this._pill.hidden = true;
+    this._recBar.hidden = false;
+    this._micBtn.classList.add("live");
+    this._recWord();
+  }
+
+  _recWord() {   // the red dot and "Recording" only while the microphone is on
+    const held = !!(this._rec && this._rec.full);
+    this._recBar.classList.toggle("held", held);
+    this._recName.textContent = held ? this.t.recReady : this.t.recording;
+  }
+
+  _recLimit(rec) {   // the longest recording, or one the person was taken from: the microphone goes off, the recording waits for Send or the bin, never sent by itself
+    if (this._rec !== rec || rec.stopping || rec.full) return;
+    rec.full = (Date.now() - rec.started) / 1000;
+    clearInterval(rec.timer);
+    if (!rec.locked) this._recLock();
+    this._recWord();
+    if (rec.mr.state !== "inactive") rec.mr.stop();
+    rec.stream.getTracks().forEach((t) => t.stop());
+  }
+
+  _recHold() {   // the page is hidden or closing: what was said stays, waiting like a recording that reached the limit
+    const rec = this._rec;
+    if (!rec || rec.stopping || rec.full) return;
+    if (!rec.started || Date.now() - rec.started < 700) this._recCancel();   // nothing was recorded yet, or only a touch
+    else this._recLimit(rec);
+  }
+
+  _recPark() {   // the chat is left: held as above, and shown again when that chat is opened
+    this._recHold();
+    const rec = this._rec;
+    if (!rec || rec.stopping) return;
+    KEPT_RECS.set(this._me + " " + rec.conv, rec);
+    this._rec = null;
+    this._recIdle();
+  }
+
+  _recRestore(conv) {
+    const key = this._me + " " + conv, rec = KEPT_RECS.get(key);
+    if (!rec || this._rec) return;
+    KEPT_RECS.delete(key);
+    rec.page = this;
+    this._rec = rec;
+    this._recShow();
+    this._recLock();
+    this._recTime.textContent = this._clock(rec.full);
   }
 
   _recCancel() { this._recStop(false); }
@@ -2128,6 +2204,10 @@ class HouseholdChatPanel extends HTMLElement {
     clearInterval(rec.timer);
     if (rec.stream) rec.stream.getTracks().forEach((t) => t.stop());
     if (this._rec === rec) this._rec = null;
+    this._recIdle();
+  }
+
+  _recIdle() {   // the composer without a recording
     if (this._pill) this._pill.hidden = false;
     if (this._recBar) this._recBar.hidden = true;
     if (this._recTime) this._recTime.textContent = "0:00";
@@ -2142,7 +2222,12 @@ class HouseholdChatPanel extends HTMLElement {
   }
 
   _recDone(rec) {
-    const secs = (Date.now() - rec.started) / 1000;
+    if (!rec.stopping) {   // stopped at the limit, on leaving, or by the browser itself (it took the microphone): kept until the person presses
+      this._recLimit(rec);
+      rec.held = true;
+      return;
+    }
+    const secs = rec.full || (Date.now() - rec.started) / 1000;
     const blob = new Blob(rec.chunks, { type: (rec.mr && rec.mr.mimeType) || "audio/webm" });
     this._recEnd(rec);
     if (!rec.send || secs < 0.7 || !blob.size) return;   // cancelled, or only a touch

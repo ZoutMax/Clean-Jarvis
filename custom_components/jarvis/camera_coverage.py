@@ -98,17 +98,18 @@ def _parse(text: str, candidates: dict) -> Optional[dict]:
     return {"covered": covered, "reason": reason, "source": "llm", "ts": int(time.time())}
 
 
-def _match_camera(by_floor, area_name) -> Optional[str]:
+def _match_camera(by_floor, area_name, usable=None) -> Optional[str]:
     """First camera whose confirmed-coverage rooms match the area name. Matching
     is case-insensitive and substring-either-way, so 'Living Room' matches a
-    'living' area and vice versa. Pure — no hass/config, for testability."""
+    'living' area and vice versa. ``usable`` (entity id -> bool) skips cameras that
+    may not be used. Pure — no hass/config, for testability."""
     target = str(area_name or "").strip().lower()
     if not target:
         return None
     for _floor, cams in (by_floor or {}).items():
         for cam in (cams or []):
             ent = cam.get("entity")
-            if not ent:
+            if not ent or (usable and not usable(ent)):
                 continue
             covered = [str(r).strip().lower()
                        for r in ((cam.get("coverage") or {}).get("covered") or [])]
@@ -129,7 +130,8 @@ def camera_for_area(hass, area_name) -> Optional[str]:
         from . import jarvis_config
         raw = jarvis_config.get("floor_plan_cameras", {})
         by_floor = json.loads(raw) if isinstance(raw, str) else (raw or {})
-        return _match_camera(by_floor, area_name)
+        from .camera_enable import camera_enabled   # jh-camoff-795: the next camera that is switched on, if any
+        return _match_camera(by_floor, area_name, camera_enabled)
     except Exception:
         return None
 

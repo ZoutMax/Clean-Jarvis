@@ -3,7 +3,7 @@ JARVIS — Camera image analysis via Groq vision.
 
 Smart about camera sources:
   - Frigate cameras → pulls event snapshot (high-res, cropped to detection)
-    falls back to /latest.jpg if no recent event, then to standard snapshot
+    falls back to the standard snapshot if there is no recent event
   - Nest cameras (Google Home-migrated, WebRTC) → uses event_media endpoint
     when a recent doorbell/motion event is available
   - Any other camera → standard async_get_image()
@@ -20,6 +20,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import quote
 
 import aiohttp
 
@@ -649,17 +650,8 @@ def _as_tristate(value) -> Optional[bool]:
 def _disabled_cameras() -> set:
     """Entity ids the user has switched OFF in Settings -> Cameras. These are
     the cameras JARVIS must NOT use (v7.0.0)."""
-    try:
-        from . import jarvis_config
-        val = jarvis_config.get("disabled_cameras")
-        if isinstance(val, str) and val.strip():
-            import json
-            val = json.loads(val)
-        if isinstance(val, (list, tuple)):
-            return {str(x) for x in val}
-    except Exception:
-        pass
-    return set()
+    from .camera_enable import disabled_cameras   # jh-camoff-795: one reader of the list for every module
+    return disabled_cameras()
 
 
 def active_camera_states(hass) -> list:
@@ -679,7 +671,19 @@ def active_cameras(hass) -> list:
 
 
 def camera_enabled(entity_id) -> bool:
-    return str(entity_id) not in _disabled_cameras()
+    return str(entity_id).strip().lower() not in _disabled_cameras()
+
+
+CAMERA_OFF_REASON = "this camera is switched off in Settings > Cameras"
+
+
+def _log_camera_off(camera_name) -> None:
+    """The Logs tab says why an asked-for look at a switched-off camera gives nothing."""
+    try:
+        from .websocket import jarvis_log
+        jarvis_log("CAMERA", f"{camera_name}: switched off in Settings > Cameras - not used")
+    except Exception:
+        pass
 
 
 def _camera_integration(hass: HomeAssistant, entity_id: str) -> str:
@@ -882,9 +886,9 @@ def resolve_camera_entity(hass: HomeAssistant, ref: str):
     Returns ``(entity_id, None)`` on a confident resolution, or
     ``(None, [names])`` listing the available cameras when nothing matched — so
     the tool can answer with real choices instead of failing on a hallucinated
-    id. A reference that is already a live ``camera.*`` entity wins outright (an
-    explicit look honours exactly what was asked, enabled-list or not). Never
-    raises."""
+    id. A reference that is already a live ``camera.*`` entity wins outright; when
+    it is switched off in Settings, async_analyze_camera refuses it and says so.
+    Never raises."""
     ref = str(ref or "").strip()
     try:
         if ref.startswith("camera.") and hass.states.get(ref) is not None:
@@ -910,18 +914,15 @@ def _frigate_camera_name(entity_id: str) -> str:
 
 
 async def _fetch_frigate_image(
-    hass: HomeAssistant, entity_id: str, *, crop: bool = False
+    hass: HomeAssistant, entity_id: str, *, crop: bool = False, event_id: str = ""
 ) -> Optional[bytes]:
     """
-    Try Frigate's higher-quality endpoints in order:
-      1. Recent event snapshot (cropped to detection, best quality)
-      2. Latest full frame
-      3. None — caller should fall back to HA's standard snapshot
+    The snapshot Frigate kept of a person event, or None — the caller then falls
+    back to HA's standard snapshot. ``event_id`` names the event (jh-faceevent-798);
+    without it the camera's last event is used when it is recent and of a person.
 
     Uses HA's internal URL. The /api/frigate/notifications/... endpoint is
-    public (no auth). The /api/frigate/{cam}/latest.jpg endpoint requires
-    the Frigate integration to be configured with unauthenticated access
-    or we need to fall through to the default snapshot.
+    public (no auth).
 
     When ``crop`` is True, request Frigate's face-cropped snapshot
     (``snapshot.jpg?crop=1``) first and fall back to the uncropped frame on a
@@ -929,13 +930,13 @@ async def _fetch_frigate_image(
     face cards show the actual person instead of a ~25–40px silhouette in a
     wide-angle room shot.
     """
+    if not camera_enabled(entity_id):   # jh-camoff-795
+        return None
     session = async_get_clientsession(hass)
     try:
         base_url = get_url(hass, allow_internal=True, prefer_external=False)
     except Exception:
         base_url = "http://127.0.0.1:8123"
-
-    camera = _frigate_camera_name(entity_id)
 
     async def _grab(url: str) -> Optional[bytes]:
         try:
@@ -955,23 +956,20 @@ async def _fetch_frigate_image(
             _LOGGER.debug("JARVIS: Frigate event snapshot failed: %s", exc)
         return None
 
-    # 1. Try cached event snapshot — best quality, event-cropped, public endpoint
-    cached = _EVENT_CACHE.get(entity_id)
-    if cached and cached.get("source") == "frigate":
-        age = (datetime.now(timezone.utc).replace(tzinfo=None) - cached["ts"]).total_seconds()
-        if age < EVENT_FRESH_SECONDS:
-            event_id = cached.get("event_id")
-            if event_id:
-                base = f"{base_url}/api/frigate/notifications/{event_id}/snapshot.jpg"
-                if crop:
-                    data = await _grab(base + "?crop=1")
-                    if data:
-                        return data
-                data = await _grab(base)
-                if data:
-                    return data
-
-    return None
+    if not event_id:
+        cached = _EVENT_CACHE.get(entity_id)
+        if cached and cached.get("source") == "frigate" and cached.get("label", "person") == "person":
+            age = (datetime.now(timezone.utc).replace(tzinfo=None) - cached["ts"]).total_seconds()
+            if age < EVENT_FRESH_SECONDS:
+                event_id = cached.get("event_id")
+    if not event_id:
+        return None
+    base = f"{base_url}/api/frigate/notifications/{quote(str(event_id), safe='')}/snapshot.jpg"
+    if crop:
+        data = await _grab(base + "?crop=1")
+        if data:
+            return data
+    return await _grab(base)
 
 
 # ─── Nest event-media fetch ──────────────────────────────────────────────────
@@ -988,6 +986,8 @@ async def _fetch_nest_event_image(
     fails (which it often does for authenticated endpoints), tries the
     Nest integration's Python API directly.
     """
+    if not camera_enabled(entity_id):   # jh-camoff-795
+        return None
     cached = _EVENT_CACHE.get(entity_id)
     if not cached or cached.get("source") != "nest":
         return None
@@ -1170,6 +1170,11 @@ async def probe_camera(hass: HomeAssistant, entity_id: str) -> dict:
     import time as _t
     t0 = _t.monotonic()
     out: dict = {"entity_id": entity_id, "tiers": []}
+    if not camera_enabled(entity_id):   # jh-camoff-795: a camera that is off is not woken, also not for a test
+        st = hass.states.get(entity_id)
+        out.update(state=st.state if st else "MISSING", available=bool(st) and st.state != "unavailable",
+                   verdict="switched off in Settings > Cameras - JARVIS does not use it", elapsed_ms=0)
+        return out
 
     # Source override (v6.47.0): probe what frames actually come from.
     source = resolve_camera_source(hass, entity_id)
@@ -1351,6 +1356,9 @@ _JH_BLANK: dict = {}
 _JH_BLANK_HOLD = 60.0
 
 
+_JH_NO_CAM: set = set()   # jh-nocam-932: ids named in the log because Home Assistant has no such camera
+
+
 async def _get_best_image(hass: HomeAssistant, entity_id: str, poll: bool = False) -> Optional[bytes]:
     """
     Try the best source for this camera type, fall back to standard snapshot.
@@ -1359,6 +1367,10 @@ async def _get_best_image(hass: HomeAssistant, entity_id: str, poll: bool = Fals
     Uses the camera_backends registry so new camera systems (UniFi, Reolink,
     Blue Iris, anything future) can be added without modifying this function.
     """
+    # jh-camoff-795: asked for the camera itself, before the override: its restream twin may be off to avoid a double.
+    if not camera_enabled(entity_id):
+        return None
+
     # 0. Source override (v6.47.0) — restreamed twins take over frame duty.
     entity_id = resolve_camera_source(hass, entity_id)
 
@@ -1522,16 +1534,19 @@ async def _capture_frame_sequence(
     the single best image so callers always get at least one frame when possible.
     """
     frames: list[bytes] = []
+    if not camera_enabled(entity_id):   # jh-camoff-795
+        return frames
+    source = resolve_camera_source(hass, entity_id)   # jh-camclip-797: the same source as a single snapshot
     try:
-        await _prewarm_stream(hass, entity_id)
+        await _prewarm_stream(hass, source)
     except Exception:
         pass
     count = max(1, count)
     for i in range(count):
         try:
-            img = await camera_get_image(hass, entity_id, timeout=10)
+            img = await camera_get_image(hass, source, timeout=10)
             c = img.content if (img and img.content) else b""
-            if len(c) > MIN_IMAGE_SIZE and not await hass.async_add_executor_job(_looks_blank, c):
+            if len(c) > SMALL_SUSPECT_SIZE and not await hass.async_add_executor_job(_looks_blank, c):
                 frames.append(await hass.async_add_executor_job(_downscale_jpeg, c, max_dim))
         except Exception as exc:
             _LOGGER.debug("JARVIS: frame %d capture failed for %s: %s", i, entity_id, exc)
@@ -2004,6 +2019,8 @@ def _recent_person_change(hass: HomeAssistant, secs: float = 120.0) -> Optional[
                     continue
             except Exception:
                 pass   # an exclusion-check failure must not blind the arrival signal
+            if str(getattr(st, "state", "")).lower() in ("unknown", "unavailable"):
+                continue   # a lost phone is no departure
             changed = getattr(st, "last_changed", None)
             if changed is None:
                 continue
@@ -2164,6 +2181,12 @@ async def async_analyze_camera(
     camera_name = _camera_friendly_name(hass, entity_id)
     integration = _camera_integration(hass, entity_id)
 
+    if not camera_enabled(entity_id):   # jh-camoff-795: also for pictures handed in (force_images)
+        _LOGGER.debug("JARVIS: %s is switched off in Settings - not analysed", entity_id)
+        if not gate_announce:   # somebody asked for it
+            _log_camera_off(camera_name)
+        return {"success": False, "error": CAMERA_OFF_REASON, "camera": camera_name}
+
     # Discretionary-vision rate limit (#421): skip BEFORE capturing a frame or
     # calling the model, so a throttled analysis costs neither tokens nor work.
     if throttle and not _claim_auto_vision_slot(hass):
@@ -2199,24 +2222,29 @@ async def async_analyze_camera(
             f"{honorific}, I could not get a usable image from {camera_name}. "
             f"This camera may use WebRTC (no snapshot support) or be offline."
         )
-        _LOGGER.error("JARVIS: no usable image for %s", entity_id)
-        try:
-            from .websocket import jarvis_log
-            jarvis_log("CAMERA", f"{camera_name}: no usable image (WebRTC/offline?)")
-        except Exception:
-            pass
-        if announce:
+        no_cam, told = hass.states.get(entity_id) is None, entity_id in _JH_NO_CAM   # jh-nocam-932: said once, not at every look
+        (_JH_NO_CAM.add if no_cam else _JH_NO_CAM.discard)(entity_id)
+        if not (no_cam and told):
+            _LOGGER.error("JARVIS: no usable image for %s%s", entity_id, " (Home Assistant has no such camera)" if no_cam else "")
+            try:
+                from .websocket import jarvis_log
+                jarvis_log("CAMERA", f"{camera_name}: no usable image ({'no such camera' if no_cam else 'WebRTC/offline?'})")
+            except Exception:
+                pass
+        if announce and not gate_announce:   # jh-camclip-797: an automatic review that got no picture says nothing
             await async_announce(hass, msg, tts_entity, speakers)
         return {"success": False, "error": "no_image", "camera": camera_name}
 
     # Temporal clip: prefer a single labelled contact sheet (works with any
     # vision provider, fewer tokens); fall back to multiple image parts.
     is_clip = len(frame_bytes) > 1
-    sheet = _make_contact_sheet(frame_bytes) if is_clip else None
+    sheet = await hass.async_add_executor_job(_make_contact_sheet, frame_bytes) if is_clip else None
     if sheet is not None:
         images_b64 = [base64.b64encode(sheet).decode()]
     else:
         images_b64 = [base64.b64encode(fb).decode() for fb in frame_bytes]
+    # One plain frame for face matching and the "unknown face" photo, never the labelled contact sheet.
+    face_b64 = base64.b64encode(frame_bytes[-1]).decode()
 
     # ── Incorporate face recognition (if we know who's on camera) ──────────
     recognition_hint = _recognition_hint(hass, entity_id)
@@ -2317,13 +2345,13 @@ async def async_analyze_camera(
                     try:
                         _tier2_match = await asyncio.wait_for(
                             llm_recognition.identify_and_store(
-                                hass, images_b64[0], entity_id),
+                                hass, face_b64, entity_id),
                             timeout=4.0)
                     except Exception:
                         _tier2_match = None   # fail open — never stall analysis
                 elif not _has_tier1:
                     hass.async_create_task(
-                        llm_recognition.identify_and_store(hass, images_b64[0], entity_id))
+                        llm_recognition.identify_and_store(hass, face_b64, entity_id))
         except Exception:
             pass
     except Exception as exc:
@@ -2383,7 +2411,7 @@ async def async_analyze_camera(
                 and _mentions_person(analysis)):
             from . import recognition as _rec_unknown
             hass.async_create_task(
-                _rec_unknown.capture_unknown_snapshot(hass, entity_id, images_b64[0]))
+                _rec_unknown.capture_unknown_snapshot(hass, entity_id, face_b64))
     except Exception:
         pass
     rsn_provider = _cfg_opt(hass, "camera_reasoning_provider", "groq") or "groq"
@@ -2549,7 +2577,12 @@ def _nest_device_to_camera(hass: HomeAssistant, nest_device_id: str) -> Optional
         # Normalise defensively so this still works on older cores whose
         # iteration yields device ids instead of entries.
         target_device_id: Optional[str] = None
-        for device in dev_reg.devices:
+        # jh-nestdev-796: Home Assistant's nest_event carries the device registry id itself
+        by_id = getattr(dev_reg, "async_get", None)
+        known = by_id(nest_device_id) if by_id else None
+        if known is not None:
+            target_device_id = known.id
+        for device in (() if target_device_id else dev_reg.devices):
             if isinstance(device, str):
                 device = dev_reg.devices[device]
             for identifier_tuple in device.identifiers:
@@ -2635,6 +2668,7 @@ def _handle_frigate_event(hass: HomeAssistant, event: Event) -> None:
             _EVENT_CACHE[entity_id] = {
                 "event_id": event_id,
                 "device_id": camera_name,
+                "label": str(after.get("label") or "").lower(),
                 "ts": datetime.now(timezone.utc).replace(tzinfo=None),
                 "source": "frigate",
             }
@@ -2763,7 +2797,7 @@ async def _analyze_doorbell_press(
     prompt = (
         f"{reason}. Someone is at the door. Identify who is there and what they "
         f"are doing — appearance, clothing, whether they carry a package or wait, "
-        f"any vehicle behind them. Focus on what {honorific} would want to know."
+        f"any vehicle behind them. Focus on what {honorific or 'the household'} would want to know."
     )
 
     # Pass 1 — live clip (announce suppressed; we decide below)
@@ -2842,6 +2876,8 @@ async def async_visitor_observation(
     strangers) now that vision calls cost effectively nothing.
     Prefers the recorded event media (it froze the person), falls back to live.
     """
+    if not camera_enabled(entity_id):   # jh-camoff-795
+        return
     await asyncio.sleep(2)
     img = await _fetch_nest_event_image(hass, entity_id)
     if not img:
@@ -2860,7 +2896,7 @@ async def async_visitor_observation(
     })
     res = await async_analyze_camera(
         hass, fc, groq_client, honorific, None, [],
-        gate_announce=True, force_images=[img],
+        gate_announce=True, force_images=[img], throttle=True,
     )
     if res.get("success"):
         try:
@@ -2895,6 +2931,9 @@ async def async_auto_analyze_on_event(
     learning and best-effort face recognition without adding spoken alerts. The
     recognition hook inside :func:`async_analyze_camera` fires either way.
     """
+    if not camera_enabled(entity_id):   # jh-camoff-795: the automatic paths ask before; here it is the analyze_on_event service
+        _log_camera_off(_camera_friendly_name(hass, entity_id))
+        return
     await asyncio.sleep(3)  # let event propagate & media become fetchable
 
     if doorbell:
@@ -2909,7 +2948,7 @@ async def async_auto_analyze_on_event(
             f"{reason}. Describe what you see clearly. "
             f"If there is a person, describe their appearance and what they're doing. "
             f"If there is a vehicle or package, note it. "
-            f"Focus on what {honorific} would want to know."
+            f"Focus on what {honorific or 'the household'} would want to know."
         ),
         "announce": bool(announce),
         "frames": 3,

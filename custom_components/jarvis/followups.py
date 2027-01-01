@@ -19,6 +19,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import Awaitable, Callable, Optional
 
+from .goals import _asked_by, _login_of   # jh-onehelper-911
 from .paths import config_path_str
 from .sqlite_utils import ClosingConnection
 
@@ -53,6 +54,13 @@ def _connect(db_path: str) -> sqlite3.Connection:
             except sqlite3.OperationalError as exc:
                 if "duplicate column" not in str(exc).lower():
                     raise
+        # origin_login (jh-origin-773): 1 only when a logged-in person asked. Rows from before this column count as not logged in.
+        if "origin_login" not in {r[1] for r in conn.execute("PRAGMA table_info(followups)")}:
+            try:
+                conn.execute("ALTER TABLE followups ADD COLUMN origin_login INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
         return conn
     except Exception:
         conn.close()
@@ -67,7 +75,7 @@ def _now(now: Optional[datetime]) -> datetime:
 
 def schedule(instruction: str, delay_minutes: float, *, context: str = "",
              now: Optional[datetime] = None, db_path: Optional[str] = None,
-             user_id: str = "") -> dict:
+             user_id: str = "", origin_login: Optional[bool] = None) -> dict:
     """Queue a self-directed follow-up. Returns the row, or an 'error' dict
     (queue full / bad input) — never raises."""
     instruction = (instruction or "").strip()
@@ -88,9 +96,10 @@ def schedule(instruction: str, delay_minutes: float, *, context: str = "",
             if open_n >= MAX_OPEN:
                 return {"error": f"follow-up queue is full ({MAX_OPEN} pending)"}
             cur = conn.execute(
-                "INSERT INTO followups (created_ts, due_ts, instruction, context, user_id) "
-                "VALUES (?,?,?,?,?)",
-                (t.isoformat(sep=" "), due.isoformat(sep=" "), instruction, context, user_id or ""))
+                "INSERT INTO followups (created_ts, due_ts, instruction, context, user_id, origin_login) "
+                "VALUES (?,?,?,?,?,?)",
+                (t.isoformat(sep=" "), due.isoformat(sep=" "), instruction, context, user_id or "",
+                 _login_of(user_id, origin_login)))
             return {"id": cur.lastrowid, "due_ts": due.isoformat(sep=" "),
                     "instruction": instruction}
     except Exception as exc:
@@ -173,7 +182,8 @@ async def async_process_due(
 
     for row in due:
         try:
-            result = await runner(row["instruction"], row.get("context") or "", row.get("user_id"))
+            asked = _asked_by(row)   # jh-noroomtools-918
+            result = await runner(row["instruction"], row.get("context") or "", row.get("user_id"), **asked)
             result = (result or "").strip() or "Done."
             await hass.async_add_executor_job(
                 lambda r=row, res=result: mark(r["id"], "done", res,
@@ -183,6 +193,7 @@ async def async_process_due(
                 "urgency": "medium",
                 "message": result,
                 "auto_act": True,
+                "user_id": "?" if row.get("user_id") is None else row["user_id"],   # jh-130-821a: whose result it is
             })
             try:
                 from . import database

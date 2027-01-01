@@ -650,14 +650,14 @@ def observer_speak_target(
                 otherwise suppressed (queued — don't interrupt from elsewhere)
 
     Notifications-only (#181): when the user sets ``announce_notify_only``,
-    JARVIS never speaks a proactive announcement on any speaker — every urgency,
-    including critical, routes to ``notify_only`` so it arrives as a phone/text
+    JARVIS speaks no proactive announcement on any speaker except a critical one
+    (jh-130-822c); the rest routes to ``notify_only`` so it arrives as a phone/text
     notification instead. This is the "mute all speakers, text only" switch for
     people who don't want unsolicited speaker interruptions.
     """
     try:
         from . import jarvis_config
-        if jarvis_config.get("announce_notify_only", False):
+        if urgency != "critical" and jarvis_config.get("announce_notify_only", False):
             return ([], "notify_only")
     except Exception:
         pass

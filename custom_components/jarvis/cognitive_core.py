@@ -31,7 +31,7 @@ import os
 import tempfile
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 try:   # jh-r23-tz (step 165, review round 23 #8)
     from .const import jh_local_now as _jh_tz_now, jh_local_dt as _jh_tz_dt
 except ImportError:   # a stubbed const (tests): the process clock
@@ -42,6 +42,7 @@ from homeassistant.core import HomeAssistant, Event, callback
 from homeassistant.util import dt as dt_util
 
 from .kernel.world_model import WorldModel
+from .pattern_analyzer import _jh_epoch as _history_epoch   # jh-onehelper-911, jh-histtime-774b: the time of a history row
 from .paths import config_path_str
 from .sqlite_utils import ClosingConnection
 
@@ -83,6 +84,8 @@ NIGHTTIME_LOCKDOWN_ENABLED_DEFAULT = True
 COVER_FEATURE_CLOSE = 2                        # homeassistant CoverEntityFeature.CLOSE bit
 LOCKDOWN_BREACH_COOLDOWN = 120  # seconds between repeat breach announcements
 LOCKDOWN_SECURE_VERIFY_DELAY = 25  # seconds to wait before confirming a close actually took (slow covers)
+NIGHTTIME_COVER_CONFIRM_SECS = 90  # jh-nightcover-865: how long the nightly lock-up waits for a cover to report "closed"
+LOCKDOWN_LOCK_CONFIRM_SECS = 8  # jh-lockfix-770b: how long an engage waits for the locks to report "locked"
 LOCKDOWN_STATE_PATH = config_path_str("jarvis", "lockdown_state.json")  # survives reboots/reloads
 FREEZE_WARN_TEMP_F = 35  # outdoor temp (°F) that triggers pipe concern
 FREEZE_CRITICAL_TEMP_F = 20  # act immediately
@@ -220,6 +223,10 @@ INTRUSION_SUSTAINED_SECS = 60    # multi-zone motion sustained this long (no bre
 # should fail toward alerting, not toward silently waiting. Configurable via
 # `intrusion_response_timeout` (v6.69.0).
 INTRUSION_RESPONSE_TIMEOUT_SECS = 120
+# jh-veto-771b: how long an alert waits for the camera picture to be looked at. No answer in time = inconclusive.
+INTRUSION_VISION_FIRST_SECS = 10    # the first alert
+NIGHT_OVER_SECS = 3600   # awake for this long: the next lock-up is another night's
+INTRUSION_VISION_CONFIRM_SECS = 60  # a later look, while the investigation runs
 
 # ── Graduated autonomy (v5.9.07) ────────────────────────────────────────────
 # A suggestion that the user approves repeatedly earns the right to auto-apply.
@@ -282,8 +289,15 @@ class IgnoreManager:
     def write_snapshot(data: list[dict]) -> None:
         """Blocking file write — call from an executor when on the event loop."""
         try:
-            with open(IGNORE_FILE, "w") as f:
-                json.dump(data, f, indent=2)
+            # jh-ignoresave-774c: written beside it first, so a crash half-way keeps the old list
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(IGNORE_FILE) or ".", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w") as f:
+                    json.dump(data, f, indent=2)
+                os.replace(tmp, IGNORE_FILE)
+            except BaseException:
+                os.unlink(tmp)
+                raise
         except Exception as exc:
             _LOGGER.warning("Failed to save ignore rules: %s", exc)
 
@@ -355,7 +369,56 @@ def is_outdoor_notable(entity_id: str, area_name: str,
 
 # ── Safety Manager ──────────────────────────────────────────────────────────
 
-class SafetyManager:
+def _honorific(hass, config) -> str:
+    """jh-honorific-835: read when it is used, so a change in the panel counts at once."""
+    from .text_tidy import live_honorific
+    return live_honorific(hass, config)
+
+
+class _LockHelper:
+    """jh-nightlock-830: locking and checking the locks, shared by the lockdown and the nightly lock-up."""
+
+    async def _lock_all(self, only=None) -> list:
+        """Send the lock command to every lock that is not locked (unlocked, open, jammed, unknown). Returns the names that took
+        the command, which is no proof that they locked: see _confirm_locks. ``only``: just these entity ids."""
+        locked = []
+        for st in self.hass.states.async_all("lock"):
+            if only is not None and st.entity_id not in only:
+                continue
+            if str(st.state).lower() not in ("locked", "locking", "unavailable"):
+                eid = st.entity_id
+                fname = st.attributes.get("friendly_name", eid)
+                try:
+                    from . import actuation
+                    ok = await actuation.execute_safety_actuator(
+                        self.hass, capability="lock.lock", entity_id=eid,
+                        domain="lock", service="lock",
+                        data={"entity_id": eid}, action="lock")
+                    if ok:
+                        locked.append(fname)
+                        _LOGGER.info("Lockdown: locked %s", eid)
+                except Exception as exc:
+                    _LOGGER.warning("Lockdown: failed to lock %s: %s", eid, exc)
+        return locked
+
+    async def _confirm_locks(self, eids: list) -> tuple:
+        """Wait a few seconds for these locks to report "locked". Returns (names that do, [(entity_id, name)] that do not)."""
+        def state(eid):
+            st = self.hass.states.get(eid)
+            return "unavailable" if st is None else str(st.state).lower()
+        for _ in range(int(LOCKDOWN_LOCK_CONFIRM_SECS * 2)):
+            if all(state(e) in ("locked", "unavailable") for e in eids):
+                break
+            await asyncio.sleep(0.5)
+        return ([self._friendly(e) for e in eids if state(e) == "locked"],
+                [(e, self._friendly(e)) for e in eids if state(e) != "locked"])
+
+
+_JH_ARMED_STATES = ("armed", "pending", "triggered")   # jh-arrived-917
+_JH_AWAY_STATES = ("armed_away", "armed_vacation")
+
+
+class SafetyManager(_LockHelper):
     """Monitors for safety-critical conditions and acts."""
 
     def __init__(self, hass: HomeAssistant, config: dict):
@@ -366,6 +429,10 @@ class SafetyManager:
         self._last_intrusion_alert = 0.0
         self._investigation = None   # active intrusion investigation, or None
         self._freeze_warned = False
+        self._night_unsure: set = set()   # locks already named tonight as not confirmed
+        self._night_open: set = set()     # covers already named tonight as not closed
+        self._night_up: Optional[float] = None   # since when the household has been awake
+        self._night_report: Optional[dict] = None   # a lock-up whose covers are still moving
 
     async def tick(self, sleeping: bool, anyone_home: bool) -> list[dict]:
         """Run all safety checks. Returns list of actions taken."""
@@ -378,6 +445,8 @@ class SafetyManager:
             actions.append(freeze_action)
 
         # ── Unauthorized entry detection ────────────────────────────
+        self._jh_note_armed()   # jh-arrived-917
+        self._jh_away = False   # jh-settled-917c: until the check says so
         # Default: auto-arm on confident-away (tracked away / armed-away) or
         # asleep — never on the mere absence of occupancy, which falsely fires when
         # someone is home but untracked.
@@ -386,7 +455,8 @@ class SafetyManager:
         # panel. Monitoring runs only while confined, and clearing confinement
         # stops it at once, dropping any active investigation (issue #111).
         if self.config.get("intrusion_requires_confinement", False):
-            confined = is_lockdown() or self._alarm_armed()
+            confined = is_lockdown() or self._alarm_armed() or self._jh_left_and_rings() or bool(   # jh-arrived-917
+                self._investigation and "jh_start" in self._investigation and self._jh_still_armed(self._investigation["jh_start"]))
             if confined:
                 intrusion = await self._check_intrusion(
                     anyone_home, sleeping, confined=True)
@@ -394,16 +464,32 @@ class SafetyManager:
                     actions.append(intrusion)
             elif self._investigation is not None:
                 self._investigation = None  # confinement off → stop immediately
-        elif self._residents_away() or sleeping or self._investigation is not None or self._presence_unreadable():   # jh-intr-660
+        elif (self._residents_away() or sleeping or self._investigation is not None or self._presence_unreadable()   # jh-intr-660
+              or self._jh_left_and_rings()):   # jh-arrived-917
             intrusion = await self._check_intrusion(anyone_home, sleeping)
             if intrusion:
                 actions.append(intrusion)
 
+        if self._investigation is None and not await self._jh_still_seen(now):   # jh-settled-917c
+            from . import intrusion as _intr
+            await _intr.async_settled(self.hass)
+
         # ── Nighttime lockdown ──────────────────────────────────────
         # Skipped when a formal lockdown is already active (it handles securing),
         # or when the operator has opted out of the whole sweep (#599).
+        # It waits some seconds for the locks, so an alert found in this pass goes out first.
+        if sleeping:
+            self._night_up = None
+        elif self._night_up is None:
+            self._night_up = now
+        elif now - self._night_up >= NIGHT_OVER_SECS:   # up for a moment is still the same night
+            self._night_unsure, self._night_open = set(), set()
+        if is_lockdown():
+            self._night_report = None   # the formal lockdown says how things stand
+        elif not actions:
+            actions.extend(self._night_told())
         if (self.config.get("nighttime_lockdown_enabled", NIGHTTIME_LOCKDOWN_ENABLED_DEFAULT)
-                and sleeping and not is_lockdown()
+                and sleeping and not actions and not is_lockdown()
                 and (now - self._last_lockdown_check) > LOCKDOWN_CHECK_INTERVAL):
             self._last_lockdown_check = now
             lockdown = await self._nighttime_lockdown()
@@ -471,7 +557,7 @@ class SafetyManager:
 
         temp_f = _temp_to_f(outdoor_temp, unit)
         reading = _fmt_temp(outdoor_temp, unit)
-        honorific = self.config.get("honorific", "sir")
+        honorific = _honorific(self.hass, self.config)
         lang = _hass_lang(self.hass)
 
         # The legacy inline threshold category (what the raw thresholds imply).
@@ -810,6 +896,7 @@ class SafetyManager:
         if not keys or keys <= logged:
             return
         logged |= keys
+        logged &= keys   # jh-unconf-771c: detections that are over are forgotten
         try:
             from . import intrusion as _intr
             await _intr.async_load(self.hass)
@@ -820,6 +907,19 @@ class SafetyManager:
             pass
         _LOGGER.info("intrusion: a single camera person detection without a second signal within %ss - logged, no alert",
                      self._JH_TWO_SIGNAL_SECS)
+
+    def _jh_cams_of(self, dev):
+        return {c.entity_id for c in self.hass.states.async_all("camera") if dev and self._jh_device_of(c.entity_id) == dev}
+
+    def _jh_own_cam(self, eid, cam):
+        """jh-devcam-932: this camera is surely the one of this person sensor: it has the sensor's name, or it is on the same device and
+        either the only camera there or the one named after the sensor. A recorder holds the cameras of several rooms."""
+        name, dev = f"camera.{self._jh_cam_slug(eid)}", self._jh_device_of(eid)
+        if cam == name:
+            return True
+        if not dev or self._jh_device_of(cam) != dev:
+            return False
+        return cam.startswith(name + "_") or self._jh_cams_of(dev) <= {cam}
 
     def _person_on_camera(self, indoor_only: bool = True) -> bool:
         """Best-effort: a camera reports a person right now (e.g. Frigate's
@@ -850,33 +950,85 @@ class SafetyManager:
             # derive a camera entity from the sensor slug, e.g.
             # binary_sensor.dining_room_person → camera.dining_room
             slug = st.entity_id.split(".", 1)[-1]
-            for suffix in ("_person", "_person_occupancy", "_occupancy"):
-                if slug.endswith(suffix):
-                    slug = slug[: -len(suffix)]
-                    break
+            slug = self._jh_cam_slug(st.entity_id)   # jh-devcam-932: also _person_detection
             cam = f"camera.{slug}"
-            if self.hass.states.get(cam) is not None:
+            # jh-camoff-832: a camera switched off in Settings is not used, and no other camera answers for it
+            from .camera_enable import disabled_cameras
+            off = disabled_cameras()
+            if cam not in off and self.hass.states.get(cam) is not None:
                 return cam
-            # fall back: any camera whose name shares the area word
+            dev = self._jh_device_of(st.entity_id)
+
+            def same(c):   # jh-samecam-879: a similar name counts only when a device is not known
+                if dev and self._jh_device_of(c):
+                    return self._jh_own_cam(st.entity_id, c)
+                return c == cam or c.startswith(cam + "_")
+            kin = self._jh_cams_of(dev)
+            switched_off = any(same(c) for c in off) or bool(kin and kin <= set(off))
             from .camera import active_camera_states
+            # jh-devcam-932: the camera of the sensor's own device, when it is clear which one; one that answers first
+            own = [c for c in active_camera_states(self.hass) if self._jh_own_cam(st.entity_id, c.entity_id)]
+            if own:
+                return min(own, key=lambda c: c.state == "unavailable").entity_id
+            # fall back: any camera whose name shares the area word
             for cst in active_camera_states(self.hass):
-                if slug.split("_")[0] in cst.entity_id:
+                if same(cst.entity_id) if switched_off else slug.split("_")[0] in cst.entity_id:
                     return cst.entity_id
-            return cam        # best-effort handle even if not yet resolvable
+            if switched_off:
+                continue
+            return cam        # no camera known: the sensor still counts as a person seen, without a picture
         return None
+
+    def _covering_camera(self, area_id: Optional[str]) -> Optional[str]:
+        """The camera whose saved coverage sees this area, or None. The coverage is saved by room name, so the area's name is
+        tried as well as its id."""
+        if not area_id:
+            return None
+        names = [area_id]
+        try:
+            from homeassistant.helpers import area_registry as ar
+            area = ar.async_get(self.hass).async_get_area(area_id)
+            if area is not None and area.name:
+                names.insert(0, area.name)
+        except Exception:
+            pass
+        try:
+            from . import camera_coverage as _cc
+            for name in names:
+                cam = _cc.camera_for_area(self.hass, name)
+                if cam:
+                    return cam
+        except Exception:
+            pass
+        return None
+
+    def _veto_camera(self, breach_area: Optional[str], entry: Optional[str]) -> Optional[str]:
+        """The camera that may call off the first alert: one that covers the open entry. With no open entry it is the camera
+        whose own person detection raised the alert. Any other camera says nothing about this one."""
+        if breach_area or entry:
+            return self._covering_camera(breach_area)
+        cam = self._breach_camera(None)
+        seen = [st.entity_id for st in self.hass.states.async_all("binary_sensor")
+                if st.state == "on" and self._jh_signal_kind(st) == "person"]
+        if cam and seen and not any(self._jh_own_cam(e, cam) for e in seen):   # jh-devcam-932
+            return None   # only a camera with a similar name, or another one of the same recorder
+        return cam
+
+    async def _vision_within(self, cam: str, secs: float) -> Optional[bool]:
+        """_confirm_person_with_vision with a time limit; no answer in time is inconclusive (None)."""
+        try:
+            return await asyncio.wait_for(self._confirm_person_with_vision(cam), secs)
+        except asyncio.TimeoutError:
+            _LOGGER.info("intrusion: no answer about %s within %ss, going on without it", cam, secs)
+            self._vision_unsure = False   # jh-late-871, jh-slowlook-904: only an answer "unsure" takes the camera's word away
+            return None
 
     def _breach_camera(self, breach_area: Optional[str]) -> Optional[str]:
         """The camera whose saved coverage best sees ``breach_area`` — so JARVIS
         can get its OWN eyes on the point of entry — falling back to any
         person-capable camera. None if nothing covers it. (Shared by the initial
         intrusion gate and the mid-investigation vision confirm.)"""
-        cam = None
-        try:
-            if breach_area:
-                from . import camera_coverage as _cc
-                cam = _cc.camera_for_area(self.hass, breach_area)
-        except Exception:
-            cam = None
+        cam = self._covering_camera(breach_area)
         if not cam:
             try:
                 cam = self._person_camera_entity()
@@ -1099,8 +1251,9 @@ class SafetyManager:
         except Exception:  # noqa: BLE001
             pass
         if _jh_quiet and self._resident_tracked_home():
+            self._investigation = None   # jh-quietends-917e: over, and what the camera saw is not kept for when they leave again
             return None
-        away = self._residents_away()
+        away = self._residents_away() or self._jh_left_and_rings()   # jh-arrived-917
         if not away and not sleeping and self._presence_unreadable():   # jh-intr-660: nobody's state is readable: two independent signals still count
             if self._open_entry() and self._person_camera_entity(indoor_only=True):
                 away = True
@@ -1110,6 +1263,8 @@ class SafetyManager:
             if not (INTRUSION_HOME_ARM_NOT_AWAY
                     and self._confinement_is_home_posture()):
                 away = True
+
+        self._jh_away = away   # jh-settled-917c
 
         # A recent user "false alarm" call-off suppresses new intrusion alerts.
         try:
@@ -1176,7 +1331,7 @@ class SafetyManager:
             if not motion:
                 return None
             eid, where = motion[0]
-        honorific = self.config.get("honorific", "sir")
+        honorific = _honorific(self.hass, self.config)
 
         if away:
             armed = False
@@ -1245,6 +1400,9 @@ class SafetyManager:
             self._investigation = {
                 "start": now, "last_motion": now,
                 "zones": {start_zone}, "path": [start_zone], "escalated": False,
+                "jh_start": self._jh_home_and_armed(), "jh_readable": not self._presence_unreadable(),   # jh-arrived-917
+                # nobody is tracked and only the panel that counts down says the home is empty: most often this is the owner coming in
+                "jh_hold": self._jh_left_and_rings() and not self._residents_away(),
                 "breach_area": breach_area, "breach_name": breach_name,
                 "connected": connected,
                 "hops": hops, "max_depth": start_depth,
@@ -1318,10 +1476,10 @@ class SafetyManager:
             vision_clear = False
             if self.config.get("intrusion_vision_veto", True):
                 try:
-                    _bcam = self._breach_camera(breach_area)
+                    _bcam = self._veto_camera(breach_area, entry)
                     if _bcam:
-                        vision_clear = (
-                            await self._confirm_person_with_vision(_bcam)) is False
+                        vision_clear = (await self._vision_within(
+                            _bcam, INTRUSION_VISION_FIRST_SECS)) is False
                 except Exception:
                     vision_clear = False
             # Learned damping (v6.76.0): if this location/time pattern has been
@@ -1349,11 +1507,19 @@ class SafetyManager:
                     "vetoed by vision — no person seen" if vision_clear
                     else "damped for learned-benign pattern", breach_area)
                 return None
+            inv = self._investigation   # jh-arrived-917
+            if inv["jh_hold"] and self._jh_stood_down(inv["jh_start"]):
+                self._investigation = None
+                return None
             self._log_standdown_reason(where)
-            return {
+            notice = {
                 "type": "intrusion_investigating", "urgency": "high",
                 "message": msg, "auto_act": True, "entity_id": eid,
             }
+            if inv["jh_hold"] and self._jh_entry_delay(inv):
+                inv["jh_notice"] = notice   # told when the panel rings or the entry delay ends without "disarmed"
+                return None
+            return notice
 
         if sleeping:
             _jh_alerted = self.__dict__.setdefault("_jh_sleep_alerted", set())   # jh-intr-660: once per open entry, not every 5 minutes
@@ -1389,6 +1555,7 @@ class SafetyManager:
           None  — vision couldn't run/was inconclusive (fall back to prior
                   behavior, so a broken vision path never SUPPRESSES a real alert)
         """
+        self._vision_unsure = False   # True: the model looked, but the picture shows nothing usable
         if not cam_entity or not str(cam_entity).startswith("camera."):
             return None
         # Respect a config kill-switch: some users may want Frigate-only.
@@ -1396,15 +1563,15 @@ class SafetyManager:
             return None
         try:
             from .camera import async_analyze_camera, _FakeCall
-            honorific = self.config.get("honorific", "sir")
+            honorific = _honorific(self.hass, self.config)
             prompt = (
                 "Security check. Look at this indoor camera frame. Is there a "
                 "PERSON (a human being) actually present in the frame right now? "
                 "Answer strictly: reply 'PERSON: YES' if a real person is clearly "
                 "visible, or 'PERSON: NO' if there is no person (e.g. it is an "
                 "empty room, a shadow, a light, a reflection, a pet, or an "
-                "object). Do not guess — if you cannot clearly see a person, "
-                "answer NO."
+                "object). If the picture is too dark, blocked or blurred to tell, "
+                "reply 'PERSON: UNSURE'. Do not guess."
             )
             fc = _FakeCall({"entity_id": cam_entity, "prompt": prompt,
                             "announce": False})
@@ -1421,6 +1588,9 @@ class SafetyManager:
             # explicit signal first
             if "person: yes" in text:
                 return True
+            if "person: unsure" in text:
+                self._vision_unsure = True
+                return None
             if "person: no" in text:
                 return False
             # heuristic fallback on the free text
@@ -1440,6 +1610,75 @@ class SafetyManager:
             _LOGGER.debug("intrusion: vision confirm failed: %s", exc)
             return None                           # never suppress on error
 
+    def _jh_home_and_armed(self) -> tuple:
+        """jh-arrived-917: (the residents who read "home", {alarm panel: its state}, is a resident tracked home, {panel: how it was armed})."""
+        return ({s.entity_id for s in _jh_res_states(self.hass, "person") if str(s.state).lower() == "home"},
+                {s.entity_id: str(s.state).lower() for s in self.hass.states.async_all("alarm_control_panel")}, self._resident_tracked_home(),
+                dict(self.__dict__.get("_jh_armed", {})))
+
+    def _jh_stood_down(self, start: tuple) -> bool:
+        """jh-arrived-917: only on positive evidence: a resident who was not home at the start reads "home" now, or a panel that was armed,
+        on its entry delay or ringing at the start reads "disarmed" now, or one that was set to "away" is set to "home" or "night": somebody
+        is in who may do that. Nothing that became unknown, went offline or rings stands an investigation down."""
+        home, panels = self._jh_home_and_armed()[:2]
+        away = {p for p, s in start[1].items() if s in _JH_AWAY_STATES or s in ("pending", "triggered") and start[3].get(p) in _JH_AWAY_STATES}
+        return bool(home - start[0]) or any(
+            s.startswith(_JH_ARMED_STATES) and panels.get(p) == "disarmed"
+            or p in away and panels.get(p) in ("armed_home", "armed_night") for p, s in start[1].items())
+
+    def _jh_note_armed(self) -> None:
+        """jh-arrived-917: how each panel was armed before its entry delay or its alarm. "disarmed" and "arming" forget it."""
+        armed = self.__dict__.setdefault("_jh_armed", {})
+        for st in self.hass.states.async_all("alarm_control_panel"):
+            s = str(st.state).lower()
+            if s.startswith("armed"):
+                armed[st.entity_id] = s
+            elif s in ("disarmed", "arming"):
+                armed.pop(st.entity_id, None)
+
+    def _jh_left_and_rings(self) -> bool:
+        """jh-arrived-917: a panel that was armed for an empty home is on its entry delay or rings, and nobody is tracked home."""
+        armed = self.__dict__.get("_jh_armed", {})
+        return not self._resident_tracked_home() and not self._jh_dead_phone_home() and any(
+            str(st.state).lower() in ("pending", "triggered") and armed.get(st.entity_id) in _JH_AWAY_STATES
+            for st in self.hass.states.async_all("alarm_control_panel"))
+
+    def _jh_entry_delay(self, inv: dict) -> bool:
+        """jh-arrived-917: the panel that was armed at the start waits for its code ("pending") and none rings: nothing is confirmed yet, for
+        at most five minutes."""
+        panels, start = self._jh_home_and_armed()[1], inv["jh_start"][1]
+        now = {panels.get(p) for p, s in start.items() if s.startswith(_JH_ARMED_STATES)}
+        return "pending" in now and "triggered" not in now and inv.get("jh_paused", 0) < 300
+
+    def _jh_still_armed(self, start: tuple) -> bool:
+        """jh-arrived-917: the panel that was armed at the start is not "disarmed" (it is on its entry delay, rings, went offline or to another
+        armed mode), and nobody is tracked home who was not: that is no reason to drop an investigation."""
+        panels = self._jh_home_and_armed()[1]
+        return (start[2] or not self._resident_tracked_home()) and any(
+            s.startswith(_JH_ARMED_STATES) and panels.get(p) != "disarmed" for p, s in start[1].items())
+
+    def _jh_came_in(self, inv: dict, away: bool) -> bool:
+        """jh-arrived-917: the home is no longer empty. Phones that could be read at the start and no longer can (the router is down): that is
+        nobody coming home."""
+        start = inv["jh_start"]
+        return not away and not self._jh_still_armed(start) and (
+            start[2] or not inv.get("jh_readable") or not self._presence_unreadable())
+
+    async def _jh_still_seen(self, now: float) -> bool:
+        """jh-settled-917c: the last check ended by itself and a camera saw the person of its confirmed intrusion in the last 3 minutes. It is
+        looked at only while that episode is open."""
+        from . import intrusion as _intr
+        inv, sure = self.__dict__.get("_jh_over"), self.__dict__.get("_jh_sure")
+        if not inv or not sure or sure != _intr._situation_id or self._jh_stood_down(inv["jh_start"]) \
+                or self._jh_came_in(inv, self._jh_away) or self._resident_on_camera():
+            self._jh_over = None
+            return False
+        cam, other = self._breach_camera(inv.get("breach_area")), self._person_camera_entity(indoor_only=True)
+        vision = await self._vision_within(cam, INTRUSION_VISION_CONFIRM_SECS) if cam else None
+        if vision is True or other is not None and (other != cam or vision is not False):
+            self._jh_seen_at = now
+        return now - self.__dict__.get("_jh_seen_at", 0) <= INTRUSION_CLEAR_QUIET_SECS
+
     async def _investigate_step(self, now: float, away: bool,
                                 sleeping: bool) -> Optional[dict]:
         """One tick of an active investigation: confirm, clear, or keep watching
@@ -1448,9 +1687,20 @@ class SafetyManager:
         entry is watched, not concluded — that discernment avoids false alarms.
         Returns an escalation action only on confirmation (once)."""
         inv = self._investigation
+        self._jh_over = None   # jh-settled-917c: the check that ended by itself
+        start = inv.setdefault("jh_start", self._jh_home_and_armed())   # jh-arrived-917: made with the investigation
+        if self._jh_stood_down(start):
+            self._investigation = None
+            return None
+        # the time of an entry delay does not count for the investigation: not as its length and not as quiet
+        pause = now - inv.pop("jh_pending", now)
+        inv["jh_paused"] = inv.get("jh_paused", 0) + pause
+        inv["jh_quiet"] = inv.get("jh_quiet", 0) + pause
+        if self._jh_entry_delay(inv):
+            inv["jh_pending"] = now
 
         # Residents came home / no longer away → stand down.
-        if not away:
+        if self._jh_came_in(inv, away):   # jh-arrived-917
             self._investigation = None
             return None
 
@@ -1464,7 +1714,7 @@ class SafetyManager:
 
         active = {self._motion_key(eid) for eid, _ in self._qualifying_motion(sleeping)}
         if active:
-            inv["last_motion"] = now
+            inv["last_motion"], inv["jh_quiet"] = now, 0   # jh-arrived-917
             for z in active:
                 if z not in inv["zones"]:
                     inv["path"].append(z)         # record the route, in order
@@ -1536,7 +1786,17 @@ class SafetyManager:
         if camera:
             # Frigate flagged a person — but Frigate false-positives, so get a
             # second opinion from JARVIS's OWN vision before escalating (v6.73.0).
-            vision = await self._confirm_person_with_vision(cam_entity)
+            # jh-veto-831: an empty picture counts only from the camera that sees the entry
+            may_clear = self._veto_camera(inv.get("breach_area"), inv.get("breach_name")) == cam_entity
+            vision = await self._vision_within(cam_entity, INTRUSION_VISION_CONFIRM_SECS)
+            if self._jh_stood_down(inv["jh_start"]):   # jh-arrived-917
+                self._investigation = None
+                return None
+            if vision is False and not may_clear:
+                camera = False   # nobody in another room says nothing about the entry: the movement decides
+            if vision is None and getattr(self, "_vision_unsure", False):
+                camera = False   # a dark or blocked picture proves nothing either way: the movement decides, as without a camera
+        if camera:
             if vision is True:
                 confirmed, reason = True, "a person is on camera (confirmed by vision)"
             elif vision is False:
@@ -1629,7 +1889,21 @@ class SafetyManager:
         except Exception:
             pass
 
-        elapsed = now - inv["start"]
+        # jh-settled-917c: does a camera see somebody? A picture that is dark or late does not take back what its person sensor says
+        other = self._person_camera_entity(indoor_only=True)
+        if (camera and not vision_saw_empty and str(reason).startswith("a person is on camera")
+                or other is not None and (other != cam_entity or vision is not False)):
+            self._jh_seen_at = now
+
+        elapsed = now - inv["start"] - inv["jh_paused"]   # jh-arrived-917
+        waits = not inv["escalated"] and self._jh_entry_delay(inv)
+        if waits and confirmed:
+            inv["jh_held"] = reason, cam_entity
+        elif not waits and not confirmed and inv.get("jh_held"):
+            confirmed, (reason, cam_entity) = True, inv["jh_held"]   # what was seen during the entry delay
+        confirmed = confirmed and not waits
+        if not waits and not confirmed and not inv["escalated"] and inv.get("jh_notice"):
+            return inv.pop("jh_notice")   # the first notice; a confirmed intrusion takes its place
 
         # Response-timeout escalation (v6.69.0): the initial "investigating"
         # alert went out to notifications + voice. If the user hasn't responded
@@ -1641,9 +1915,9 @@ class SafetyManager:
         # because no one answered); the timeout only bites while something is
         # actively still happening. An acknowledgement ("I'm looking") holds it;
         # a false-alarm call-off (handled above) stops it entirely.
-        quiet_for = now - inv["last_motion"]
+        quiet_for = now - inv["last_motion"] - inv["jh_quiet"]
         timed_out = False
-        if not inv["escalated"] and not confirmed:
+        if not inv["escalated"] and not confirmed and not waits:
             try:
                 from . import intrusion as _intr
                 acknowledged = _intr.is_acknowledged()
@@ -1676,7 +1950,7 @@ class SafetyManager:
         # motion with no real route through the house (v6.74.0).
         if not inv["escalated"] and confirmed:
             inv["escalated"] = True
-            honorific = self.config.get("honorific", "sir")
+            honorific = _honorific(self.hass, self.config)
             snap = None
             if cam_entity:
                 try:
@@ -1684,6 +1958,12 @@ class SafetyManager:
                     snap = await _intr.capture_snapshot(self.hass, cam_entity)
                 except Exception:
                     snap = None
+                if self._jh_stood_down(inv["jh_start"]):   # jh-arrived-917
+                    self._investigation = None
+                    return None
+                if self._jh_entry_delay(inv):
+                    inv.update(escalated=False, jh_held=(reason, cam_entity))
+                    return None
             snap_note = " A snapshot is available." if snap else ""
             msg = (f"{honorific.title()}, intrusion confirmed — {reason}.{snap_note} "
                    f"Alerting the house and every device. Say 'it's a false alarm' "
@@ -1718,13 +1998,14 @@ class SafetyManager:
                     max_depth=inv.get("max_depth"))
             except Exception:
                 pass
+            self._jh_sure = _intr._situation_id   # jh-settled-917c: the episode that is confirmed
             return action
 
         if not inv["escalated"] and timed_out:
             # Unanswered, still some motion, but NO confirming inward route.
             # Don't cry "intrusion confirmed" — send a soft check-in instead.
             inv["escalated"] = True            # don't repeat this either
-            honorific = self.config.get("honorific", "sir")
+            honorific = _honorific(self.hass, self.config)
             # Learned damping applies here too: this is a LOW-CONFIDENCE alert
             # (nothing was confirmed), so a pattern repeatedly labelled a false
             # alarm stays quiet (v6.76.0).
@@ -1785,11 +2066,13 @@ class SafetyManager:
                 pass
             return action
 
-        if not inv["escalated"] and (quiet_for > INTRUSION_CLEAR_QUIET_SECS
+        if waits:   # jh-arrived-917
+            pass
+        elif not inv["escalated"] and (quiet_for > INTRUSION_CLEAR_QUIET_SECS
                                      or elapsed > INTRUSION_MAX_INVESTIGATE_SECS):
-            self._investigation = None            # nothing of note
+            self._investigation, self._jh_over = None, inv   # nothing of note (jh-settled-917c)
         elif inv["escalated"] and quiet_for > INTRUSION_CLEAR_QUIET_SECS:
-            self._investigation = None            # situation settled
+            self._investigation, self._jh_over = None, inv   # situation settled (jh-settled-917c)
         return None
 
     async def _nighttime_lockdown(self) -> list[dict]:
@@ -1812,35 +2095,32 @@ class SafetyManager:
         if not self.config.get("nighttime_lockdown_enabled",
                                NIGHTTIME_LOCKDOWN_ENABLED_DEFAULT):
             return []
-        actions = []
-        honorific = self.config.get("honorific", "sir")
 
         # Check locks — skip any the operator has excluded (LOTO is absolute).
-        unlocked = []
+        # A lock that already failed tonight is tried again only when it says it is open: a jammed motor is not
+        # started every few minutes.
+        told, tries, given_up = self._night_unsure, [], []
         for state in self.hass.states.async_all("lock"):
-            if state.state == "unlocked":
-                eid = state.entity_id
-                if is_excluded(self.hass, eid):
-                    _LOGGER.debug("Cognitive lockdown: %s excluded — not locking", eid)
-                    continue
-                fname = state.attributes.get("friendly_name", eid)
-                # Auto-lock — through the SAFETY seam (H8), which can never be
-                # blocked and fails open to a direct call.
-                try:
-                    from . import actuation
-                    ok = await actuation.execute_safety_actuator(
-                        self.hass, capability="lock.lock", entity_id=eid,
-                        domain="lock", service="lock",
-                        data={"entity_id": eid}, action="lock")
-                    if ok:
-                        unlocked.append(fname)
-                        _LOGGER.info("Cognitive lockdown: locked %s", eid)
-                except Exception as exc:
-                    _LOGGER.warning("Cognitive lockdown: failed to lock %s: %s", eid, exc)
+            eid, now_is = state.entity_id, str(state.state).lower()
+            if now_is == "locked":
+                continue
+            if is_excluded(self.hass, eid):
+                _LOGGER.debug("Cognitive lockdown: %s excluded — not locking", eid)
+            elif eid in told and now_is not in ("unlocked", "open"):
+                given_up.append((eid, self._friendly(eid)))
+            else:
+                tries.append(eid)
+        unlocked, unsure = [], []
+        if tries:
+            await self._lock_all(only=tries)
+            unlocked, unsure = await self._confirm_locks(tries)
+        unsure = given_up + unsure
+        news = [eid for eid, _name in unsure if eid not in told]
+        self._night_unsure = {eid for eid, _name in unsure}
 
         # Check covers/garage — honor exclusions, obey the cover policy, and only
         # close covers that actually advertise a CLOSE service.
-        open_covers = []
+        covers = []   # got the command: _night_told looks whether they closed
         cover_mode = str(
             self.config.get("nighttime_lockdown_covers", NIGHTTIME_COVER_MODE_DEFAULT)
             or NIGHTTIME_COVER_MODE_DEFAULT
@@ -1871,7 +2151,7 @@ class SafetyManager:
                             continue
                     except (TypeError, ValueError):
                         pass
-                fname = attrs.get("friendly_name", eid)
+                covers.append(eid)
                 try:
                     from . import actuation
                     ok = await actuation.execute_safety_actuator(
@@ -1879,12 +2159,34 @@ class SafetyManager:
                         domain="cover", service="close_cover",
                         data={"entity_id": eid}, action="close")
                     if ok:
-                        open_covers.append(fname)
-                        _LOGGER.info("Cognitive lockdown: closed %s", eid)
+                        _LOGGER.info("Cognitive lockdown: closing %s", eid)
                 except Exception as exc:
                     _LOGGER.warning("Cognitive lockdown: failed to close %s: %s", eid, exc)
 
-        if unlocked or open_covers:
+        self._night_report = {"locked": unlocked, "unsure": unsure, "news": news, "covers": covers,
+                              "until": time.time() + NIGHTTIME_COVER_CONFIRM_SECS}
+        return self._night_told()
+
+    def _night_told(self) -> list[dict]:
+        """The message of the last nightly lock-up; [] while a cover still has time to close, and when there is nothing to say."""
+        report = self._night_report
+        if report is None:
+            return []
+        open_covers, still_open = [], []
+        for eid in report["covers"]:
+            st = self.hass.states.get(eid)
+            (open_covers if st is not None and st.state == "closed" else still_open).append(eid)
+        if still_open and time.time() < report["until"]:
+            return []
+        self._night_report = None
+        unlocked, unsure, news = report["locked"], report["unsure"], list(report["news"])
+        news += [eid for eid in still_open if eid not in self._night_open]
+        self._night_open = set(still_open)
+        open_covers = [self._friendly(eid) for eid in open_covers]
+        actions = []
+        honorific = _honorific(self.hass, self.config)
+
+        if unlocked or open_covers or news:
             i18n = _notify_i18n()
             lang = _hass_lang(self.hass)
             parts = []
@@ -1894,13 +2196,25 @@ class SafetyManager:
             if open_covers:
                 parts.append(i18n.message("lockdown_closed", lang,
                                           names=i18n.join_names(open_covers, lang)))
+            key, gap = "lockdown_nighttime", ""
+            if unsure or still_open:   # never "secured" while a lock does not say "locked" or a cover "closed"
+                key = "lockdown_nighttime_gap" if parts else "lockdown_nighttime_gap_only"
+                gaps = []
+                if unsure:
+                    gaps.append(i18n.message("lockdown_gap_locks", lang,
+                                             names=i18n.join_names([name for _eid, name in unsure], lang)))
+                if still_open:
+                    gaps.append(i18n.message("lockdown_gap_covers", lang,
+                                             names=i18n.join_names([self._friendly(eid) for eid in still_open], lang)))
+                gap = "; ".join(gaps)
             actions.append({
                 "type": "lockdown",
-                "urgency": "low",
+                "urgency": "high" if news else "low",
                 "message": i18n.message(
-                    "lockdown_nighttime", lang,
+                    key, lang,
                     honorific=honorific.title(),
-                    body=i18n.join_names(parts, lang),
+                    body=i18n.join_names(parts, lang) if parts else "",
+                    gap=gap,
                 ),
                 "auto_act": True,
             })
@@ -1972,14 +2286,15 @@ class SafetyManager:
 # ── Lockdown (v5.9.36) ──────────────────────────────────────────────────────
 
 def build_lockdown_message(honorific: str, locked: list, closed: list,
-                           open_names: list, lang: str = "en") -> str:
+                           open_names: list, lang: str = "en", unsure_locks: list = ()) -> str:
     """
     Compose the lockdown-engaged announcement. Pure (no I/O) so it's unit-tested.
 
     Three outcomes are reported distinctly: locks JARVIS locked, closeable
     openings it closed (garage doors / motorized covers), and openings it can't
     secure remotely (bare window contacts) — those are named and framed as the
-    gap to close by hand, never a footnote. The message never claims the home is
+    gap to close by hand, never a footnote. ``unsure_locks`` (locks that do not
+    report "locked") are named the same way. The message never claims the home is
     secure while something is open, and never announces a non-event.
 
     Fully localized (v7.80.0): the composed variants are stitched from localized
@@ -2008,18 +2323,22 @@ def build_lockdown_message(honorific: str, locked: list, closed: list,
                                 names=i18n.join_names(names, lang))
         return i18n.message("lockdown_gap_many", lang, count=len(names))
 
-    if did and open_names:
+    gaps = [gap(open_names)] if open_names else []
+    if unsure_locks:
+        gaps.append(i18n.message("lockdown_gap_locks", lang,
+                                 names=i18n.join_names(list(unsure_locks), lang)))
+    if did and gaps:
         return i18n.message("lockdown_did_gap", lang, honorific=h, did=did,
-                            gap=gap(open_names))
+                            gap="; ".join(gaps))
     if did:
         return i18n.message("lockdown_did", lang, honorific=h, did=did)
-    if open_names:
+    if gaps:
         return i18n.message("lockdown_gap_only", lang, honorific=h,
-                            gap=gap(open_names))
+                            gap="; ".join(gaps))
     return i18n.message("lockdown_already_secured", lang, honorific=h)
 
 
-class LockdownManager:
+class LockdownManager(_LockHelper):
     """
     Formal lockdown state — engaged when the alarm is armed or on explicit
     request. On engage it LOCKS every lock and CLOSES every open door/garage
@@ -2043,6 +2362,8 @@ class LockdownManager:
         self._secured_by_us: set = set()   # entities JARVIS closed/locked this lockdown (reopen ⇒ intentional)
         self._alerted: set = set()         # entities already alerted about this lockdown
         self._last_breach_alert = 0.0
+        # jh-lockfix-770c: panels that were armed during this auto-lockdown and have not said "disarmed" since
+        self._armed_panels: set = set()
         # When the user manually lifts lockdown while the alarm is still armed,
         # this suppresses auto re-engage until the alarm is disarmed and re-armed
         # — so "exit lockdown" from the UI actually keeps you out.
@@ -2065,6 +2386,7 @@ class LockdownManager:
                 self.auto = bool(d.get("auto", False))
                 self.arm_mode = str(d.get("arm_mode", "") or "")
                 self.exempt_windows = set(d.get("exempt_windows", []))
+                self._armed_panels = set(d.get("armed_panels", []))
                 _LOGGER.warning(
                     "Lockdown state RESTORED (auto=%s, %d exempt windows)",
                     self.auto, len(self.exempt_windows))
@@ -2083,6 +2405,7 @@ class LockdownManager:
                     "auto": self.auto,
                     "arm_mode": self.arm_mode,
                     "exempt_windows": sorted(self.exempt_windows),
+                    "armed_panels": sorted(self._armed_panels),
                     "auto_suppressed": self._auto_suppressed,
                 }, f)
             os.replace(tmp, LOCKDOWN_STATE_PATH)
@@ -2115,6 +2438,19 @@ class LockdownManager:
         except Exception:  # noqa: BLE001 — safety read must never raise
             alarms = [st.state for st in self.hass.states.async_all("alarm_control_panel")]
         return any(s in ALARM_ARMED_STATES for s in alarms)
+
+    def _note_armed_panels(self) -> bool:
+        """Keep the list of panels this auto-lockdown waits for: armed adds one, only its own "disarmed" (or its removal from
+        Home Assistant) takes it off. Returns True when the list changed."""
+        before = set(self._armed_panels)
+        for st in self.hass.states.async_all("alarm_control_panel"):
+            s = str(st.state).lower()
+            if s in ALARM_ARMED_STATES:
+                self._armed_panels.add(st.entity_id)
+            elif s == "disarmed":
+                self._armed_panels.discard(st.entity_id)
+        self._armed_panels = {e for e in self._armed_panels if self.hass.states.get(e) is not None}
+        return self._armed_panels != before
 
     def _anyone_home(self) -> bool:
         """True if anyone is home — by tracked presence OR live occupancy. Used by
@@ -2250,25 +2586,6 @@ class LockdownManager:
         st = self.hass.states.get(eid)
         return ((st.attributes.get("friendly_name") if st else None) or eid)
 
-    async def _lock_all(self) -> list:
-        locked = []
-        for st in self.hass.states.async_all("lock"):
-            if st.state == "unlocked":
-                eid = st.entity_id
-                fname = st.attributes.get("friendly_name", eid)
-                try:
-                    from . import actuation
-                    ok = await actuation.execute_safety_actuator(
-                        self.hass, capability="lock.lock", entity_id=eid,
-                        domain="lock", service="lock",
-                        data={"entity_id": eid}, action="lock")
-                    if ok:
-                        locked.append(fname)
-                        _LOGGER.info("Lockdown: locked %s", eid)
-                except Exception as exc:
-                    _LOGGER.warning("Lockdown: failed to lock %s: %s", eid, exc)
-        return locked
-
     async def engage(self, reason: str, auto: bool = False,
                      announce: bool = True, arm_mode: str = "") -> Optional[dict]:
         if self.active:
@@ -2281,13 +2598,18 @@ class LockdownManager:
         # so a later panel dropout holds with the correct mode — the away
         # false-alarm root fix depends on it. Manual lockdowns carry no mode.
         self.arm_mode = str(arm_mode or "") if auto else ""
+        self._armed_panels = set()
+        if auto:
+            self._note_armed_panels()
         self._secured_by_us = set()
         self._alerted = set()
         self._last_breach_alert = 0.0
-        honorific = self.config.get("honorific", "sir")
+        honorific = _honorific(self.hass, self.config)
 
-        # 1) Lock every closed-but-unlocked lock.
-        locked = await self._lock_all()
+        # 1) Lock every lock that does not report "locked".
+        loose = [st.entity_id for st in self.hass.states.async_all("lock")
+                 if str(st.state).lower() != "locked"]
+        await self._lock_all()
 
         # 2) Close every open *closeable* opening (garage doors / motorized
         #    covers). These have safety sensors, so an obstruction simply fails
@@ -2316,14 +2638,23 @@ class LockdownManager:
         #    they meant to leave it open).
         self.exempt_windows = uncloseable
         open_names = sorted(self._friendly(eid) for eid in uncloseable)
+        await self._persist()
+
+        # 4) Only a lock that reports "locked" is called locked; the others are named as a gap.
+        since = self.since
+        locked, unsure = await self._confirm_locks(loose)
+        if not self.active or self.since != since:
+            return None   # lifted while waiting for the locks
 
         message = build_lockdown_message(honorific, locked, closed, open_names,
-                                          lang=_hass_lang(self.hass))
+                                          lang=_hass_lang(self.hass),
+                                          unsure_locks=[name for _eid, name in unsure])
         _LOGGER.warning(
-            "Lockdown ENGAGED (%s): locked=%s closed=%s left-open=%d announce=%s",
-            reason, locked, closed, len(uncloseable), announce)
-        await self._persist()
+            "Lockdown ENGAGED (%s): locked=%s not-confirmed=%s closed=%s left-open=%d announce=%s",
+            reason, locked, [eid for eid, _name in unsure], closed, len(uncloseable), announce)
         if not announce:
+            for eid, name in unsure:   # nothing was said yet: a lock that stays open is still reported
+                self.hass.async_create_task(self._verify_secured(eid, "lock", name))
             return None
         return {
             "type": "lockdown_engaged",
@@ -2337,16 +2668,18 @@ class LockdownManager:
             return None
         # If the user manually lifts lockdown while the alarm is still armed,
         # remember not to auto re-engage until the alarm is disarmed/re-armed.
-        if manual and self._alarm_armed():
+        # A panel that was armed and cannot be read now counts as still armed.
+        if manual and (self._alarm_armed() or (self.auto and self._armed_panels)):
             self._auto_suppressed = True
         self.active = False
         self.reason = ""
         self.auto = False
         self.arm_mode = ""
+        self._armed_panels = set()
         self.exempt_windows = set()
         self._secured_by_us = set()
         self._alerted = set()
-        honorific = self.config.get("honorific", "sir")
+        honorific = _honorific(self.hass, self.config)
         _LOGGER.warning("Lockdown DISENGAGED (%s, manual=%s, auto_suppressed=%s)",
                         reason, manual, self._auto_suppressed)
         await self._persist()
@@ -2384,10 +2717,13 @@ class LockdownManager:
             return None
         if self._is_secure(dom, new.state):
             return None
-        if old is not None and not self._is_secure(dom, old.state):
+        # jh-lockfix-770d: back from offline and open. Nobody could see it happen, so it counts as opened now
+        # (what was already open at engage is exempt, above).
+        returned = old is not None and self._is_indeterminate(old.state)
+        if old is not None and not returned and not self._is_secure(dom, old.state):
             return None  # was already unsecure — not a fresh transition
         name = new.attributes.get("friendly_name", eid)
-        honorific = self.config.get("honorific", "sir")
+        honorific = _honorific(self.hass, self.config)
         sf = new.attributes.get("supported_features")
 
         if not self._can_secure(dom, dc, sf):
@@ -2398,8 +2734,9 @@ class LockdownManager:
             _LOGGER.info("Lockdown: %s opened (not controllable) — treating as intentional", eid)
             return None
 
-        if eid in self._secured_by_us:
-            # We shut it once and it's open again → the user wants it open.
+        if (eid in self._secured_by_us and not returned
+                and str(new.state).lower() != "jammed"):
+            # We shut it once and it's open again → the user wants it open (a jam is nobody's wish).
             self._secured_by_us.discard(eid)
             self.exempt_windows.add(eid)
             await self._persist()
@@ -2456,10 +2793,11 @@ class LockdownManager:
             if eid in self._alerted:
                 return
             self._alerted.add(eid)
-            honorific = self.config.get("honorific", "sir")
+            honorific = _honorific(self.hass, self.config)
+            still = "it still isn't locked" if dom == "lock" else "it's still open"
             await _emit_action(self.hass, self.config, {
                 "type": "lockdown_breach", "urgency": "critical", "auto_act": True,
-                "message": f"{honorific.title()}, I tried to secure {name} during lockdown but it's still open.",
+                "message": f"{honorific.title()}, I tried to secure {name} during lockdown but {still}.",
             }, False)
         except Exception as exc:
             _LOGGER.debug("lockdown secure-verify error: %s", exc)
@@ -2468,19 +2806,27 @@ class LockdownManager:
         """Alarm-driven auto engage/disengage. Breach enforcement is event-driven
         (handle_state_change), so it isn't repeated here."""
         actions = []
-        armed = self._alarm_armed()
+        # The same view as the event path: a panel that cannot be read is neither armed nor disarmed, and changes nothing.
+        try:
+            armed, disarm_confirmed, _unread = _alarm_state_view(self.hass)
+        except Exception:  # noqa: BLE001 — safety read must never raise
+            return actions
+        if not armed and not disarm_confirmed:
+            return actions
         auto_on_arm = self.config.get("lockdown_auto_on_arm", True)
+        if self.active and self.auto and self._note_armed_panels():
+            await self._persist()
 
         # Clear a manual-exit suppression once the alarm is disarmed again.
-        if not armed and self._auto_suppressed:
+        if disarm_confirmed and self._auto_suppressed:
             self._auto_suppressed = False
             await self._persist()
 
         if auto_on_arm and armed and not self.active and not self._auto_suppressed:
-            a = await self.engage("alarm armed", auto=True)
+            a = await self.engage("alarm armed", auto=True, arm_mode=_armed_mode(self.hass))
             if a:
                 actions.append(a)
-        elif self.active and self.auto and not armed:
+        elif self.active and self.auto and disarm_confirmed and not self._armed_panels:
             a = await self.disengage("alarm disarmed")
             if a:
                 actions.append(a)
@@ -2560,6 +2906,7 @@ class ProactiveManager:
         """Someone present in a room that's dark and has lights off → offer."""
         if not anyone_home:
             return None
+        from . import audio_routing
         from homeassistant.helpers import entity_registry as er
         ent_reg = er.async_get(self.hass)
 
@@ -2574,9 +2921,8 @@ class ProactiveManager:
             if lux > DARK_LUX_THRESHOLD:
                 continue
 
-            # Determine the area of this sensor
-            entry = ent_reg.async_get(s.entity_id)
-            area_id = entry.area_id if entry else None
+            # Determine the area of this sensor (its own, else its device's: jh-offers-772c)
+            area_id = audio_routing.entity_area(self.hass, s.entity_id)
             if not area_id:
                 continue
 
@@ -2591,6 +2937,9 @@ class ProactiveManager:
                 continue
             if any(self.hass.states.get(l).state == "on" for l in lights if self.hass.states.get(l)):
                 continue  # already lit
+            lights = [l for l in lights if not is_ignored(l)]
+            if not lights:
+                continue
 
             key = f"dark:{area_id}"
             if self._on_cooldown(key):   # jh-cooldown-701: try the next room
@@ -2598,7 +2947,7 @@ class ProactiveManager:
             # Cooldown is marked by the tick only when this offer is actually
             # delivered (see _tick), so deferred offers re-surface naturally.
 
-            honorific = self.config.get("honorific", "sir")
+            honorific = _honorific(self.hass, self.config)
             area_name = self._area_name(area_id)
             return {
                 "type": "proactive_lights",
@@ -2617,12 +2966,13 @@ class ProactiveManager:
 
     async def _check_stale_lights(self, anyone_home: bool) -> Optional[dict]:
         """Light on a long time in an unoccupied area → offer to turn off."""
+        from . import audio_routing
         from homeassistant.helpers import entity_registry as er
         ent_reg = er.async_get(self.hass)
         now = dt_util.utcnow()
 
         for s in self.hass.states.async_all("light"):
-            if s.state != "on":
+            if s.state != "on" or is_ignored(s.entity_id):
                 continue
             # How long has it been on?
             last_changed = s.last_changed
@@ -2632,8 +2982,7 @@ class ProactiveManager:
             if mins_on < STALE_LIGHT_MINUTES:
                 continue
 
-            entry = ent_reg.async_get(s.entity_id)
-            area_id = entry.area_id if entry else None
+            area_id = audio_routing.entity_area(self.hass, s.entity_id)
             if not area_id:
                 continue
 
@@ -2645,7 +2994,7 @@ class ProactiveManager:
             if self._on_cooldown(key):   # jh-cooldown-701: try the next light
                 continue
 
-            honorific = self.config.get("honorific", "sir")
+            honorific = _honorific(self.hass, self.config)
             name = s.attributes.get("friendly_name", s.entity_id)
             area_name = self._area_name(area_id)
             return {
@@ -2670,14 +3019,16 @@ class ProactiveManager:
             return None
         for s in self.hass.states.async_all("climate"):
             action = s.attributes.get("hvac_action")
-            if action not in ("heating", "cooling"):
+            if action not in ("heating", "cooling") or is_ignored(s.entity_id):
                 continue
+            if "eco" not in (s.attributes.get("preset_modes") or []):
+                continue   # a yes could not be carried out
 
             key = f"hvac:{s.entity_id}"
             if self._on_cooldown(key):   # jh-cooldown-701: try the next one
                 continue
 
-            honorific = self.config.get("honorific", "sir")
+            honorific = _honorific(self.hass, self.config)
             name = s.attributes.get("friendly_name", s.entity_id)
             return {
                 "type": "proactive_hvac",
@@ -2698,21 +3049,21 @@ class ProactiveManager:
     # ── Area helpers ─────────────────────────────────────────────────
     def _area_has_presence(self, area_id: str, ent_reg) -> bool:
         """True if any motion/occupancy/presence sensor in the area is active."""
+        from . import audio_routing
         for s in self.hass.states.async_all("binary_sensor"):
             dc = s.attributes.get("device_class")
             if dc not in ("motion", "occupancy", "presence"):
                 continue
-            entry = ent_reg.async_get(s.entity_id)
-            if entry and entry.area_id == area_id and s.state == "on":
+            if s.state == "on" and audio_routing.entity_area(self.hass, s.entity_id) == area_id:
                 return True
         return False
 
     def _area_lights(self, area_id: str, ent_reg) -> list[str]:
         """All light entity_ids in the given area."""
+        from . import audio_routing
         out = []
         for s in self.hass.states.async_all("light"):
-            entry = ent_reg.async_get(s.entity_id)
-            if entry and entry.area_id == area_id:
+            if audio_routing.entity_area(self.hass, s.entity_id) == area_id:
                 out.append(s.entity_id)
         return out
 
@@ -3458,6 +3809,7 @@ class _CoreState:
         self.config: dict = {}
         self.running: bool = False
         self.task: Optional[asyncio.Task] = None
+        self.due_task: Optional[asyncio.Task] = None   # follow-ups and goals that run now
         self.unsub: Optional[object] = None
         self.alarm_unsub: Optional[object] = None  # alarm_control_panel → lockdown sync listener
         self.ignore_mgr: Optional[IgnoreManager] = None
@@ -3940,6 +4292,38 @@ def _emit_space_time_coverage_parity(hass, config) -> None:
 
 # ── Main Evaluation Loop ───────────────────────────────────────────────────
 
+async def _run_due_jobs(hass, config) -> None:
+    """Run what is due: the agent's self-scheduled follow-ups (v6.38) and its goals (v6.40), through its own headless brain.
+    Results take the normal action flow, so quiet hours and urgency routing apply."""
+    from . import followups, goals, sleep_detection
+    for jobs in (followups, goals):
+        try:
+            due = await jobs.async_process_due(
+                hass, config, runner=_make_followup_runner(hass, config))
+        except Exception as exc:
+            _LOGGER.debug("Follow-up / goal error: %s", exc)
+            continue
+        for action in due:
+            sleeping, _ = sleep_detection.is_sleeping(
+                hass,
+                bedroom_area_ids=config.get("bedroom_areas", []) or [],
+                quiet_start=config.get("observer_quiet_start", "22:00"),
+                quiet_end=config.get("observer_quiet_end", "07:00"),
+            )
+            await _emit_action(hass, config, action, sleeping)
+
+
+def _start_due_jobs(hass, config) -> None:
+    """Start _run_due_jobs in the background, unless the last run is still busy."""
+    if _CORE.due_task is not None and not _CORE.due_task.done():
+        return
+    if hasattr(hass, "async_create_background_task"):
+        _CORE.due_task = hass.async_create_background_task(
+            _run_due_jobs(hass, config), "jarvis_due_jobs")
+    else:
+        _CORE.due_task = hass.async_create_task(_run_due_jobs(hass, config))
+
+
 async def _tick():
     """Single evaluation tick — reviews home state and decides actions."""
     hass = _CORE.hass
@@ -4005,8 +4389,13 @@ async def _tick():
     except Exception as exc:
         _LOGGER.debug("auto-mode eval error: %s", exc)
 
-    # Run safety checks
-    actions.extend(await _CORE.safety_mgr.tick(sleeping, anyone_home))
+    # Run safety checks. jh-alarmfirst-771a: what they and the lockdown have to say goes out at once, before the slower work below.
+    try:
+        actions.extend(await _CORE.safety_mgr.tick(sleeping, anyone_home))
+    finally:
+        urgent, actions = actions, []
+        for action in urgent:
+            await _emit_action(hass, config, action, sleeping)
 
     # ── Proactive comfort/efficiency offers (v5.9.07) ───────────────
     # Gated by the global proactive kill-switch AND the active operational mode
@@ -4092,7 +4481,10 @@ async def _tick():
         try:
             from . import energy
             e_offer = energy.evaluate_for_proactive(hass)
-            if e_offer:
+            _pm = _CORE.proactive_mgr
+            if e_offer and not (_pm and _pm._on_cooldown("energy:peak")):   # jh-peak-772b: not again every 30 seconds
+                if _pm:
+                    _pm._mark_offered("energy:peak")
                 actions.append(e_offer)
         except Exception as exc:
             _LOGGER.debug("Energy tick error: %s", exc)
@@ -4122,7 +4514,7 @@ async def _tick():
                     analyzer.get_pending_suggestions
                 )
                 if pending:
-                    honorific = config.get("honorific", "sir")
+                    honorific = _honorific(hass, config)
                     jarvis_log(
                         "LEARN",
                         f"{len(pending)} automation suggestion(s) pending review",
@@ -4170,32 +4562,15 @@ async def _tick():
     except Exception as exc:
         _LOGGER.debug("Cognition anticipation tick error: %s", exc)
 
-    # v6.38: Execute the agent's self-scheduled follow-ups. The agent queued
-    # these itself ("check the garage actually closed in 5 minutes") — running
-    # them back through its own brain closes the loop across time. Results join
-    # the normal action flow so quiet hours / urgency routing apply.
-    try:
-        from . import followups as _fu
-        actions.extend(await _fu.async_process_due(
-            hass, config, runner=_make_followup_runner(hass, config)))
-    except Exception as exc:
-        _LOGGER.debug("Follow-up tick error: %s", exc)
-
-    # v6.40: Engage due goals — outcomes JARVIS is pursuing across time. Same
-    # headless brain as follow-ups; quiet while working, speaks on completion.
-    try:
-        from . import goals as _goals
-        actions.extend(await _goals.async_process_due(
-            hass, config, runner=_make_followup_runner(hass, config)))
-    except Exception as exc:
-        _LOGGER.debug("Goal tick error: %s", exc)
+    # Due follow-ups and goals are whole AI turns: they run beside this loop, so the next safety check is on time.
+    _start_due_jobs(hass, config)
 
     # Process actions. Under the J4 enforce flip the proactive dispatch plan is
     # produced by the kernel CognitiveCycle's DECIDE phase — this subsystem's loop
     # genuinely IS the cycle — then performed here (ACT). Default OFF (the plan is
     # just `actions`); fail-safe — any cycle error falls back to the legacy order;
     # dispatch runs exactly once over the chosen plan, so there is no double-fire.
-    # Safety (intrusion/freeze/lockdown) never routes through this proactive loop.
+    # Safety (intrusion/freeze/lockdown) never routes through this proactive loop: it was sent above.
     plan = actions
     if _cognitive_cycle_enforce_on():
         try:
@@ -4208,6 +4583,8 @@ async def _tick():
     for action in plan:
         await _emit_action(hass, config, action, sleeping)
         emitted += 1
+    actions = urgent + actions   # the traces below count the whole pass
+    emitted += len(urgent)
 
     # ── Phase J (J3, parity): unified cognitive cycle, observe-only ──────────
     # Run the kernel CognitiveCycle over this same pass and compare its view to
@@ -4637,7 +5014,7 @@ def _make_followup_runner(hass, config):
     """A headless agent invocation for self-scheduled follow-ups: same brain,
     same tools, no user turn. The persona tells the model it queued this work
     itself, so replies read as JARVIS reporting back, not answering a question."""
-    async def _run(instruction: str, context: str, owner=None) -> str:
+    async def _run(instruction: str, context: str, owner=None, origin_login: bool = False) -> str:
         from .agent import run_agent
         from .const import resolve_provider_base_url
         try:
@@ -4645,11 +5022,11 @@ def _make_followup_runner(hass, config):
             model = config.get(CONF_MODEL, DEFAULT_MODEL)
         except Exception:
             model = config.get("model", "")
-        honorific = config.get("honorific", "sir")
+        honorific = _honorific(hass, config)
         persona = (
             f"You are JARVIS. You scheduled this follow-up yourself earlier and "
             f"it is now due. Carry it out with your tools (check states, act if "
-            f"needed, verify), then report the outcome to {honorific} in one or "
+            f"needed, verify), then report the outcome to {honorific or 'the household'} in one or "
             f"two spoken-style sentences. If everything is fine, say so briefly."
             + (f"\nContext you saved with it: {context}" if context else "")
         )
@@ -4667,6 +5044,7 @@ def _make_followup_runner(hass, config):
             # Jarvis Home patch (2026-11-06): the person who asked keeps their limits later on. "?" is no real login, so
             # a row with an unknown owner gets the limits of an unknown login. "" is voice with no login, as when it was asked.
             jh_owner="?" if owner is None else owner,
+            origin_login=-1 if origin_login == -1 else bool(origin_login),   # jh-noroomtools-918, jh-origin-773c: with False, the tools that need a login stay closed
         )
     return _run
 
@@ -4687,10 +5065,23 @@ def _awareness_push_wanted(action, *, pushed, routed, enabled):
 async def _emit_action(hass, config, action, sleeping):
     """Announce / push a single cognitive action via the standard routing."""
     _CORE.actions_taken += 1
-    message = action.get("message", "")
+    from .text_tidy import tidy_address
+    message = tidy_address(action.get("message", ""))   # an emptied form of address leaves no comma, on the phone neither
     urgency = action.get("urgency", "medium")
     action_type = action.get("type", "unknown")
     notify_all = bool(action.get("notify_all", False))
+
+    # jh-130-821c: something one person asked for: never spoken in the rooms, no other phone. jh-noowner-908: "?" is nobody known
+    if action.get("user_id") not in (None, "", "?"):
+        went = []
+        try:
+            from .notify_routing import to_asker
+            went = await to_asker(hass, action["user_id"],
+                                  {"title": _notify_i18n().title(action_type, _hass_lang(hass)), "message": message})
+        except Exception as exc:
+            _LOGGER.warning("Cognitive: a personal result was not delivered: %s", type(exc).__name__)
+        _LOGGER.info("Cognitive action [%s]: result for the person who asked (%s)", action_type, ", ".join(went) or "activity log only")
+        return
 
     _LOGGER.info(
         "Cognitive action [%s] urgency=%s: %s",
@@ -4715,7 +5106,7 @@ async def _emit_action(hass, config, action, sleeping):
             else:
                 await _push_notification(hass, config, message, action_type, _snap)
             _pushed = True
-            if driving_mode.suppress_home_audio(config):
+            if urgency != "critical" and driving_mode.suppress_home_audio(config):   # jh-130-822e: others may be at home
                 return
     except Exception as exc:
         _LOGGER.debug("Driving mode routing skipped: %s", exc)
@@ -4879,9 +5270,20 @@ async def ensure_lockdown(hass: HomeAssistant, config: dict) -> None:
     """
     if _CORE.hass is None:
         _CORE.hass = hass
-    if not _CORE.config:
+    # jh-corestop-774a: with the loop running, start() has just set the settings; without it (Observer off) a reload brings them here
+    if not _CORE.config or (config and not _CORE.running):
         _CORE.config = config or {}
-    _ensure_lockdown_mgr(hass)
+    if _CORE.lockdown_mgr is None:   # jh-lockstart-903: the Observer is off, so start() did not make it
+        try:
+            made = await hass.async_add_executor_job(LockdownManager, _CORE.hass, _CORE.config)
+            if _CORE.lockdown_mgr is None:   # a request meanwhile may have made one
+                _CORE.lockdown_mgr = made
+                _LOGGER.debug("Lockdown manager created at start-up (the Observer is off)")
+        except Exception as exc:
+            _LOGGER.debug("Lockdown manager not created at start-up: %s", exc)   # tried again below
+    mgr = _ensure_lockdown_mgr(hass)
+    if mgr is not None:
+        mgr.config = _CORE.config
     if _CORE.alarm_unsub is None:
         _CORE.alarm_unsub = hass.bus.async_listen("state_changed", _on_lockdown_state)
         _LOGGER.info("Lockdown listener registered (alarm sync + breach enforcement)")
@@ -4937,8 +5339,9 @@ async def _sync_lockdown_to_alarm(reason: str, announce: bool = True) -> None:
     mgr = _CORE.lockdown_mgr
     if mgr is None or _CORE.hass is None:
         return
-    if not (_CORE.config or {}).get("lockdown_auto_on_arm", True):
-        return
+    auto_on_arm = (_CORE.config or {}).get("lockdown_auto_on_arm", True)
+    if not auto_on_arm and not (mgr.active and mgr.auto):
+        return   # switched off: only a lockdown the alarm engaged earlier is still lifted by the disarm
     try:
         armed, disarm_confirmed, indeterminate = _alarm_state_view(_CORE.hass)
     except Exception:
@@ -4951,6 +5354,8 @@ async def _sync_lockdown_to_alarm(reason: str, announce: bool = True) -> None:
         else:
             _LOGGER.debug("Lockdown: no alarm panel in Home Assistant (%s), holding lockdown state", reason)
         return  # hold everything — no engage, no lift, no suppression reset
+    if mgr.active and mgr.auto and mgr._note_armed_panels():
+        await mgr._persist()
     if not armed and mgr._auto_suppressed:
         mgr._auto_suppressed = False
         await mgr._persist()
@@ -4962,11 +5367,14 @@ async def _sync_lockdown_to_alarm(reason: str, announce: bool = True) -> None:
         mgr.arm_mode = mode
         await mgr._persist()
     action = None
-    if armed and not mgr.active and not mgr._auto_suppressed:
+    if auto_on_arm and armed and not mgr.active and not mgr._auto_suppressed:
         action = await mgr.engage("alarm armed", auto=True, announce=announce,
                                   arm_mode=mode)
     elif mgr.active and mgr.auto and disarm_confirmed:
-        action = await mgr.disengage("alarm disarmed")
+        if mgr._armed_panels:   # another panel says "disarmed", but the one that was armed has not
+            _log_alarm_indeterminate(reason, lockdown_active=True)
+        else:
+            action = await mgr.disengage("alarm disarmed")
     if action and _CORE.hass:
         try:
             await _emit_action(_CORE.hass, _CORE.config or {}, action, False)
@@ -5090,6 +5498,8 @@ async def _push_notification(hass, config, message, action_type, snapshot_url=No
         except Exception:  # noqa: BLE001
             _jh_cat190 = None
         if household or not await jh_notify.send_private(hass, notify_svc, data, category=_jh_cat190, tag=action_type):
+            from .notify_routing import without_pictures   # jh-camshare-914
+            data = (await without_pictures(hass, [svc_name], data))[svc_name]
             await hass.services.async_call(svc_domain, svc_name, data, blocking=False)
     except Exception as exc:
         _LOGGER.debug("Cognitive: push notification failed: %s", exc)
@@ -5164,6 +5574,7 @@ async def _notify_all_devices(hass, config, message, action_type, snapshot_url=N
                 payload = {"message": message, "title": title}
                 if merged:
                     payload["data"] = merged
+                payload = (await _jh_nr190.without_pictures(hass, [name], payload))[name]   # jh-camshare-914
                 await hass.services.async_call("notify", name, payload, blocking=False)
                 sent += 1
             except Exception as exc:
@@ -5618,7 +6029,7 @@ async def backfill_from_history(hass: HomeAssistant, days: int = 30) -> dict:
                     when = s.get("last_changed") or s.get("last_updated")
                 if st is None or when is None:
                     continue
-                epoch = when.timestamp() if hasattr(when, "timestamp") else None
+                epoch = _history_epoch(when)
                 if epoch is not None:
                     events.append((epoch, st))
             except Exception:
@@ -5834,6 +6245,8 @@ async def start(hass: HomeAssistant, config: dict) -> None:
 
     _CORE.ignore_mgr = await hass.async_add_executor_job(IgnoreManager)
     _CORE.safety_mgr = SafetyManager(hass, config)
+    from . import intrusion as _jh_intr   # jh-settled-917c: a fresh start investigates nothing yet
+    await hass.async_add_executor_job(_jh_intr.close_left_open_sync, hass)
     _CORE.lockdown_mgr = await hass.async_add_executor_job(
         LockdownManager, hass, config)          # __init__ reads lockdown_state.json
     _CORE.proactive_mgr = ProactiveManager(hass, config)
@@ -5890,17 +6303,20 @@ async def stop() -> None:
     """Stop the cognitive core."""
     _CORE.running = False
     _CORE.pending_offer = None  # don't let a stale offer survive a restart
-    if _CORE.task:
-        _CORE.task.cancel()
-        try:
-            await _CORE.task
-        except (asyncio.CancelledError, Exception):
-            pass
+    for task in (_CORE.task, _CORE.due_task):
+        if task:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+    _CORE.task = _CORE.due_task = None
     if _CORE.unsub:
         try:
             _CORE.unsub()
         except Exception:
             pass
+        _CORE.unsub = None
     if _CORE.alarm_unsub:
         try:
             _CORE.alarm_unsub()

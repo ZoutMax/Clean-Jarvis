@@ -18,11 +18,9 @@ from homeassistant.helpers.event import (
 from .const import (
     CONF_BEDROOM_AREAS,
     CONF_BROADCAST_GROUP,
-    CONF_HONORIFIC,
     CONF_TTS_ENGINE,
     CONF_TTS_PREMIUM_ENGINE,
     CONF_TTS_PREMIUM_CONTEXTS,
-    DEFAULT_HONORIFIC,
     DEFAULT_TTS_ENGINE,
     DEFAULT_TTS_PREMIUM_ENGINE,
     DEFAULT_TTS_PREMIUM_CONTEXTS,
@@ -47,6 +45,7 @@ from .migrations import migrate_config, CURRENT_SCHEMA_VERSION
 from .panel_register import async_register_panel, async_unregister_panel
 from .websocket import async_register as async_register_ws
 from .proactive_audio import (
+    _resolve_honorific,
     async_setup_proactive_audio,
     async_unload_proactive_audio,
 )
@@ -204,7 +203,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             current_version, new_version,
         )
 
-    honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+    honorific = _resolve_honorific(hass, entry)
 
     # ── LLM provider — resolved from the single source of truth (jarvis_config
     # wins over stale entry data/options) so the boot client, conversation, and
@@ -471,7 +470,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # gated (only deliveries, unfamiliar people, etc. are voiced). Toggle:
     # General → "Camera Watch" (camera_auto_analyze); motion behind a second flag.
     import time as _auto_time
-    from .camera import _nest_device_to_camera as _nest2cam
+    from .camera import _nest_device_to_camera as _nest2cam, active_cameras, camera_enabled   # jh-camera-off-790
 
     _auto_cd: dict[str, float] = {}      # person/motion throttle, per entity
     _chime_cd: dict[str, float] = {}     # doorbell-press anti-double, per entity
@@ -488,7 +487,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return default
 
     def _auto_fire(entity_id: str, reason: str, ctx: str, doorbell: bool = False) -> None:
-        honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+        honorific = _resolve_honorific(hass, entry)
         tts = _get_tts(hass, entry, context=ctx)
         spk = _get_speakers(hass, entry)
         hass.async_create_task(
@@ -513,20 +512,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if "chime" not in etype and "doorbell" not in etype:
                 if "person" in etype and _auto_flag("visitor_learning", True):
                     entity_id = _nest2cam(hass, device_id)
-                    if not entity_id:
+                    if not entity_id or not camera_enabled(entity_id):
                         return
                     now = _auto_time.monotonic()
                     if now - _auto_cd.get(entity_id, float("-inf")) < 180.0:
                         return
                     _auto_cd[entity_id] = now
-                    honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+                    honorific = _resolve_honorific(hass, entry)
                     from .camera import async_visitor_observation
                     hass.async_create_task(
                         async_visitor_observation(hass, _current_client(), honorific, entity_id)
                     )
                 return
             entity_id = _nest2cam(hass, device_id)
-            if not entity_id:
+            if not entity_id or not camera_enabled(entity_id):
                 return
             now = _auto_time.monotonic()
             if now - _chime_cd.get(entity_id, float("-inf")) < 12.0:
@@ -554,7 +553,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if not cam:
                 return
             entity_id = f"camera.{str(cam).lower()}"
-            if not hass.states.get(entity_id):
+            if not hass.states.get(entity_id) or not camera_enabled(entity_id):
                 return
             if label and label not in (
                 "person", "car", "truck", "package", "dog", "cat", "bicycle", "motorcycle",
@@ -595,9 +594,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return None
         try:
             from .audio_routing import entity_area
-            for st in hass.states.async_all("camera"):
-                if entity_area(hass, st.entity_id) == area_id:
-                    return st.entity_id
+            for cam_id in active_cameras(hass):
+                if entity_area(hass, cam_id) == area_id:
+                    return cam_id
         except Exception:
             pass
         try:
@@ -605,7 +604,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             from homeassistant.helpers import area_registry as _ar
             area = _ar.async_get(hass).async_get_area(area_id)
             if area and area.name:
-                return camera_for_area(hass, area.name)
+                cam_id = camera_for_area(hass, area.name)
+                return cam_id if cam_id and camera_enabled(cam_id) else None
         except Exception:
             pass
         return None
@@ -635,7 +635,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if now - _motion_vision_cd.get(cam, float("-inf")) < MOTION_VISION_DEBOUNCE:
                 return
             _motion_vision_cd[cam] = now
-            honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+            honorific = _resolve_honorific(hass, entry)
             hass.async_create_task(
                 async_auto_analyze_on_event(
                     hass, _current_client(), honorific, None, [], cam,
@@ -672,7 +672,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return
         try:
             from . import package_monitor
-            honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+            honorific = _resolve_honorific(hass, entry)
             tts = _get_tts(hass, entry, context="package")
             spk = _get_speakers(hass, entry)
             report = await package_monitor.periodic_check(
@@ -712,7 +712,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 return
             _pkg_event_cd[eid] = now
             from . import package_monitor
-            honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+            honorific = _resolve_honorific(hass, entry)
             tts = _get_tts(hass, entry, context="package")
             spk = _get_speakers(hass, entry)
             if eid in _pkg_mailbox_ids:
@@ -841,6 +841,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except Exception as exc:
             _LOGGER.debug("JARVIS arrival greeting error: %s", exc)
 
+    @callback
     def _presence_departed(event) -> None:
         # Record a resident leaving the property (person/device_tracker → away) so
         # the greeting only fires on a genuine leave→return. The leaving edge only;
@@ -933,12 +934,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def _hazard_tick(_now) -> None:
         try:
             from . import hazard_monitor
-            honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+            honorific = _resolve_honorific(hass, entry)
             res = await hazard_monitor.periodic_check(hass, honorific)
             if res.get("fired"):
                 _LOGGER.debug("JARVIS hazard sweep: %s", res)
         except Exception as exc:
-            _LOGGER.debug("JARVIS hazard tick error: %s", exc)
+            _LOGGER.warning("JARVIS hazard check failed: %s", exc)
 
     if sched.add("hazard", HAZARD_INTERVAL, _hazard_tick):
         _LOGGER.info("JARVIS: multi-hazard monitor active (sweep every %s min)",
@@ -1069,7 +1070,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     def _parse_hhmm(value, fallback_h, fallback_m):
         try:
-            h, m = str(value).split(":")[:2]
+            h, m = str(value).replace(".", ":").split(":")[:2]
             h, m = int(h), int(m)
             if 0 <= h <= 23 and 0 <= m <= 59:
                 return h, m
@@ -1096,8 +1097,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         return
                 except Exception:
                     pass
-            honorific = entry.options.get(CONF_HONORIFIC,
-                                          entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+            honorific = _resolve_honorific(hass, entry)
             tts = _get_tts(hass, entry, context="briefing")
             spk = _get_speakers(hass, entry)
             call = _SchedCall({
@@ -1124,17 +1124,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def _evening_briefing(_now) -> None:
         await _run_briefing("evening")
 
+    # jh-briefing-times-793: the times are read every minute, so a change in the panel counts at once. A briefing is due when its time
+    # lies after the last look and not after this one; a look that came late still finds it (up to 5 minutes).
+    from homeassistant.util import dt as _brief_dt
+    _brief_seen = [_brief_dt.now()]
+
+    async def _briefing_tick(now) -> None:
+        since, _brief_seen[0] = max(_brief_seen[0], now - timedelta(minutes=5)), now
+        for run, key, default, h, m in (
+                (_morning_briefing, "briefing_morning_time", "07:30", 7, 30),
+                (_evening_briefing, "briefing_evening_time", "19:30", 19, 30)):
+            h, m = _parse_hhmm(_brief_cfg(key, default), h, m)
+            if since < now.replace(hour=h, minute=m, second=0, microsecond=0) <= now:
+                await run(now)
+
     try:
-        mh, mm = _parse_hhmm(_brief_cfg("briefing_morning_time", "07:30"), 7, 30)
-        eh, em = _parse_hhmm(_brief_cfg("briefing_evening_time", "19:30"), 19, 30)
-        camera_unsubs.append(async_track_time_change(
-            hass, _morning_briefing, hour=mh, minute=mm, second=0))
-        camera_unsubs.append(async_track_time_change(
-            hass, _evening_briefing, hour=eh, minute=em, second=0))
-        _LOGGER.info("JARVIS: briefings scheduled (morning %02d:%02d, evening %02d:%02d)",
-                     mh, mm, eh, em)
+        camera_unsubs.append(async_track_time_change(hass, _briefing_tick, second=0))
     except Exception as exc:
-        _LOGGER.debug("JARVIS: briefing scheduler registration failed: %s", exc)
+        _LOGGER.warning("JARVIS: briefing scheduler registration failed: %s", exc)
+
+    # The recognitions of the previous run first: a face seen before they were read rewrote the file without them. Executor: a small file.
+    try:
+        from . import recognition
+        await hass.async_add_executor_job(recognition.warm_start)
+    except Exception as exc:
+        _LOGGER.debug("JARVIS recognition cache warm-start failed (non-fatal): %s", exc)
 
     # Register DoubleTake MQTT face recognition listener
     recognition_unsubs = await register_recognition_listener(hass)
@@ -1142,9 +1156,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Reminder watcher — checks every 30 seconds for due reminders
     reminder_watcher = ReminderWatcher(
         hass,
-        honorific_getter=lambda: entry.options.get(
-            CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC)
-        ),
+        honorific_getter=lambda: _resolve_honorific(hass, entry),
         tts_getter=lambda: _get_tts(hass, entry, context="reminder"),
         speakers_getter=lambda: _get_speakers(hass, entry),
     )
@@ -1357,14 +1369,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception as exc:
         _LOGGER.warning("JARVIS voice recognition registration failed (non-fatal): %s", exc)
 
-    # ── Faces panel restart persistence (issue #331) ───────────────────────────
-    # Restore the recognition + pinned-snapshot caches from the previous run so the
-    # Faces tab isn't empty after an HA/JARVIS restart. Executor — small file read.
-    try:
-        from . import recognition
-        await hass.async_add_executor_job(recognition.warm_start)
-    except Exception as exc:
-        _LOGGER.debug("JARVIS recognition cache warm-start failed (non-fatal): %s", exc)
     try:   # Jarvis Home patch (2026-11-07): older intrusion stills in www get unguessable names too
         from . import intrusion as _jh_intrusion
         await hass.async_add_executor_job(_jh_intrusion.retoken_old_stills)
@@ -1477,6 +1481,25 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await observer_mod.stop()
         except Exception as exc:
             _LOGGER.debug("Observer stop failed: %s", exc)
+
+    # jh-unload-837: both can run without the observer (twice does no harm)
+    try:
+        from . import appliance_monitor
+        await appliance_monitor.stop()
+    except Exception as exc:
+        _LOGGER.warning("JARVIS: appliance monitor stop failed: %s", exc)
+    try:
+        from . import login_watch
+        login_watch.stop(hass)
+    except Exception as exc:
+        _LOGGER.warning("JARVIS: login watch stop failed: %s", exc)
+
+    # jh-unload-793: lockdown is wired without Observer too, so its listener must go here (twice does no harm)
+    try:
+        from . import cognitive_core
+        await cognitive_core.stop()
+    except Exception as exc:
+        _LOGGER.warning("JARVIS: lockdown stop failed: %s", exc)
 
     # Tear down listeners, timers, and the scheduler in one fail-safe call.
     resources = data.get("resources")
@@ -1643,7 +1666,7 @@ def _register_services(
             hass.services.async_register(DOMAIN, name, handler, schema=schema)
 
     async def _camera(call: ServiceCall) -> None:
-        honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+        honorific = _resolve_honorific(hass, entry)
         tts = _get_tts(hass, entry, context="camera")
         spk = _get_speakers(hass, entry)
         await async_analyze_camera(hass, call, client_getter(), honorific, tts, spk)
@@ -1691,7 +1714,7 @@ def _register_services(
 
     async def _analyze_on_event(call: ServiceCall) -> None:
         """Push-triggered analyze — intended for doorbell/motion automations."""
-        honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+        honorific = _resolve_honorific(hass, entry)
         tts = _get_tts(hass, entry, context="doorbell")
         spk = _get_speakers(hass, entry)
         entity_id = call.data["entity_id"]
@@ -1713,7 +1736,7 @@ def _register_services(
     async def _train_backlog(call: ServiceCall) -> None:
         """Analyse the Nest doorbell's recorded event history into the training
         log. Best-effort; reports how many events it managed to analyse."""
-        honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+        honorific = _resolve_honorific(hass, entry)
         limit = int(call.data.get("limit", 40) or 40)
         from . import doorbell_training
         from .camera import async_analyze_camera, _FakeCall, active_cameras, active_camera_states
@@ -1724,17 +1747,21 @@ def _register_services(
             if any(k in st.entity_id for k in ("doorbell", "front_door")):
                 doorbell_entity = st.entity_id
                 break
-        if doorbell_entity is None:
+        # jh-backlog-833: only for a device whose camera is not known; with a camera switched off it may be that one
+        if doorbell_entity is None and len(active_cameras(hass)) == len(hass.states.async_all("camera")):
             cams = active_cameras(hass)
             doorbell_entity = cams[0] if cams else "camera.front_doorbell"
 
-        async def _analyze_image(image_bytes, label):
+        async def _analyze_image(image_bytes, label, camera=None):
+            entity_id = camera or doorbell_entity
+            if entity_id is None:
+                return {"no_camera": True}
             prompt = (
                 f"Recorded doorbell event ({label}). Identify who is at the door — "
                 f"appearance, clothing, packages, vehicles. "
-                f"Focus on what {honorific} would want to know."
+                f"Focus on what {honorific or 'the household'} would want to know."
             )
-            fc = _FakeCall({"entity_id": doorbell_entity, "prompt": prompt, "announce": False})
+            fc = _FakeCall({"entity_id": entity_id, "prompt": prompt, "announce": False})
             return await async_analyze_camera(
                 hass, fc, client_getter(), honorific, None, [],
                 gate_announce=True, force_images=[image_bytes],
@@ -1762,7 +1789,7 @@ def _register_services(
     )
 
     async def _check_packages(call: ServiceCall) -> None:
-        honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+        honorific = _resolve_honorific(hass, entry)
         tts = _get_tts(hass, entry, context="package")
         spk = _get_speakers(hass, entry)
         from . import package_monitor
@@ -1781,7 +1808,7 @@ def _register_services(
     )
 
     async def _briefing(call: ServiceCall) -> None:
-        honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+        honorific = _resolve_honorific(hass, entry)
         tts = _get_tts(hass, entry, context="briefing")
         spk = _get_speakers(hass, entry)
         _jh_uid = getattr(getattr(call, "context", None), "user_id", None)
@@ -1793,10 +1820,14 @@ def _register_services(
                 if _jh_user is None or not _jh_user.is_admin:
                     from .presence import jh_hidden_people
                     _jh_hid = await jh_hidden_people(hass, _jh_uid)
+                    from .optional_pages import sees_cameras   # jh-brief-cams-927
+                    _jh_cam = _jh_user is not None and sees_cameras(hass, _jh_user)
                     call = _JhNs(data={**dict(call.data), "include_calendar": False,
-                                       **({"include_presence": False} if _jh_hid else {})}, context=call.context)
+                                       **({"include_presence": False} if _jh_hid else {}),
+                                       **({} if _jh_cam else {"include_cameras": False})}, context=call.context)
             except Exception:   # the rule cannot be checked: the private parts are left out
-                call = _JhNs(data={**dict(call.data), "include_calendar": False, "include_presence": False}, context=call.context)
+                call = _JhNs(data={**dict(call.data), "include_calendar": False, "include_presence": False,
+                                   "include_cameras": False}, context=call.context)
         await async_briefing(hass, call, client_getter(), honorific, tts, spk)
 
     async def _jarvis_backup(call):
@@ -1845,7 +1876,7 @@ def _register_services(
     )
 
     async def _scene_intent(call: ServiceCall) -> None:
-        honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+        honorific = _resolve_honorific(hass, entry)
         tts = _get_tts(hass, entry, context="chat")
         spk = _get_speakers(hass, entry)
         await async_activate_by_intent(hass, call, client_getter(), honorific, tts, spk)
@@ -1860,7 +1891,7 @@ def _register_services(
     )
 
     async def _routine(call: ServiceCall) -> None:
-        honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+        honorific = _resolve_honorific(hass, entry)
         tts = _get_tts(hass, entry, context="routine")
         spk = _get_speakers(hass, entry)
         await async_run_routine(hass, call, honorific, tts, spk)
@@ -1874,7 +1905,7 @@ def _register_services(
     )
 
     async def _add_reminder(call: ServiceCall) -> None:
-        honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+        honorific = _resolve_honorific(hass, entry)
         tts = _get_tts(hass, entry, context="reminder")
         spk = _get_speakers(hass, entry)
         await async_add_reminder_service(hass, call, honorific, tts, spk)
@@ -1892,7 +1923,7 @@ def _register_services(
     )
 
     async def _summary(call: ServiceCall) -> None:
-        honorific = entry.options.get(CONF_HONORIFIC, entry.data.get(CONF_HONORIFIC, DEFAULT_HONORIFIC))
+        honorific = _resolve_honorific(hass, entry)
         tts = _get_tts(hass, entry, context="summary")
         spk = _get_speakers(hass, entry)
         await async_summarise(hass, call, client_getter(), honorific, tts, spk)
@@ -2005,8 +2036,11 @@ def _register_services(
     )
 
     async def _shush(call: ServiceCall) -> None:
-        """Tell JARVIS to stop announcing. Pass all=true for blanket kill switch."""
+        """Tell JARVIS to stop announcing. all=true (administrators only) mutes everything but critical alerts."""
         from . import output_gate
+        if call.data.get("all"):   # jh-130-822b: it has no end; a member can mute for a while with jarvis.nap
+            from .kit_automations import check_admin
+            await check_admin(hass, call)
         entity_id = call.data.get("entity_id")
         category  = call.data.get("category")
         shush_all = bool(call.data.get("all", False))

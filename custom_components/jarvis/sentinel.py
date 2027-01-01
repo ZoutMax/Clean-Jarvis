@@ -80,13 +80,21 @@ class JarvisSentinel:
     ) -> None:
         self.hass        = hass
         self._groq       = groq_client
-        self._honorific  = honorific
+        self._start_honorific = honorific
         self._rules      = rules or DEFAULT_RULES
         self._entry      = entry
         self._active     = False
         self._state_start: dict[str, datetime] = {}
         self._unsubs: list = []
         self._entity_cache: list[str] = []
+
+    @property
+    def _honorific(self) -> str:
+        """jh-honorific-793: read when it speaks, so a change in the panel counts without a reload."""
+        if not self._entry:
+            return self._start_honorific
+        from .proactive_audio import _resolve_honorific
+        return _resolve_honorific(self.hass, self._entry)
 
     # ── TTS helpers ───────────────────────────────────────────────────────────
 

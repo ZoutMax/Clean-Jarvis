@@ -116,6 +116,69 @@ def enabled(hass: HomeAssistant, feature: str) -> bool:
     return _opt(hass, "jh_opt_" + feature, False) is True
 
 
+# The cameras in the JARVIS panel (1.0.30): administrators always see them, every other login only while the switch "Cameras for
+# everyone" (jh_overview_cams_all, off by default) is on. One rule for the websocket commands and the pushes.
+CAMS_KEY = "jh_overview_cams_all"
+# a camera entity, or the id under which the learning keeps what one saw: camera_event.<its room, or its own name without a room>
+_CAMERA = re.compile(r"(?<![\w.])(?:camera\.[a-z0-9_]+|camera_event\.[\w\\])")   # a backslash: JSON's spelling of a non-Latin letter
+_CAMERA_SETTINGS = ("camera", "campreload", "opening_watch", "package_detection", "visitor_learning", "vision_min_interval")
+
+
+def sees_cameras(hass: HomeAssistant, user) -> bool:
+    """May this login get cameras from JARVIS: an administrator, a call without a login, or anyone while the switch is on."""
+    if user is None or getattr(user, "is_admin", False):
+        return True
+    return cameras_shared(hass)
+
+
+def cameras_shared(hass: HomeAssistant) -> bool:
+    """The switch "Cameras for everyone" is on."""
+    try:
+        return _opt(hass, CAMS_KEY, False) is True
+    except Exception:  # noqa: BLE001 - not readable: not shared
+        return False
+
+
+def _names_camera(o) -> bool:
+    if isinstance(o, str):
+        return "camera" in o and bool(_CAMERA.search(o))
+    if isinstance(o, dict):
+        return any(_names_camera(k) or _names_camera(v) for k, v in o.items())
+    return isinstance(o, (list, tuple, set)) and any(_names_camera(x) for x in o)
+
+
+def without_cameras(o):
+    """o without anything that names a camera entity: the row of a list, the key of a dict, or the text."""
+    if isinstance(o, (list, tuple)):
+        return [without_cameras(x) for x in o if not _names_camera(x)]
+    if isinstance(o, dict):
+        return {k: without_cameras(v) for k, v in o.items() if not _names_camera(k)}
+    return "" if _names_camera(o) else o
+
+
+def is_camera(entity_id) -> bool:
+    """This id is a camera, or what one saw (camera_event.*)."""
+    return str(entity_id or "").strip().lower().startswith(("camera.", "camera_event."))
+
+
+def panel_without_cameras(data: dict) -> dict:
+    """The answer of jarvis/get_panel_data for a login that may not see the cameras: no camera, no camera setting, no camera on
+    the floor plan, no "this room has a camera"."""
+    out = dict(data)
+    out["config"] = {k: v for k, v in (data.get("config") or {}).items() if not any(w in k for w in _CAMERA_SETTINGS)}
+    out["areas"] = [dict(a, caps=[c for c in a.get("caps") or [] if c != "cam"]) for a in data.get("areas") or []]
+    watch = data.get("openings")
+    if isinstance(watch, dict):   # open or closed stays, which camera saw it goes
+        out["openings"] = dict(watch, items=[{k: v for k, v in i.items() if k != "camera"} for i in watch.get("items") or []])
+    first = out["config"].get("onboarding")
+    if isinstance(first, dict):
+        steps = [s for s in first.get("steps") or [] if s.get("id") != "cameras"]
+        out["config"]["onboarding"] = dict(first, steps=steps, total=len(steps), done_count=sum(1 for s in steps if s.get("done")))
+    out = without_cameras(out)
+    out["config"]["cameras"] = []
+    return out
+
+
 def clean_days(value) -> int | None:
     """Whole days 1-365, or None to keep no setting (then nothing is purged by JARVIS). Raises ValueError otherwise."""
     if value in (None, ""):

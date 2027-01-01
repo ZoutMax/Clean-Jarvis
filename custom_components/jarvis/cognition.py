@@ -859,31 +859,25 @@ def _has_physical_location(loc) -> bool:
 
 
 def _current_origin(hass):
-    """Where the user is now, for travel time: a configured origin entity, else
-    the first person with GPS coordinates, else home (v6.89.0)."""
+    """Where the user sets out from, for travel time: the origin entity chosen in Settings. jh-origin-863: None without one or while
+    it has no position (never somebody else's): nothing is then sent to the map services."""
     try:
         from . import jarvis_config
         ent = str(jarvis_config.get("departure_origin_entity", "") or "").strip()
         if ent:
             st = hass.states.get(ent)
             if st is not None:
-                c = _entity_coords(st)
-                if c:
-                    return c
-        for st in hass.states.async_all("person"):
-            c = _entity_coords(st)
-            if c:
-                return c
+                return _entity_coords(st)
     except Exception:
         pass
-    return _home_coords(hass)
+    return None
 
 
 async def predict_departure(hass, now: float = None) -> list:
     """Leave-time anticipation ("leave now, sir"): for the nearest upcoming
     timed calendar event, warn once when it's time to head out.
 
-    Travel time is computed from device tracking (your live location) to the
+    Travel time is computed from the chosen origin tracker (its live location) to the
     event's geocoded location via open-source geocoding + routing (Nominatim +
     OSRM, keyless) — see travel.py. An explicit travel-time sensor is used
     instead if you've set one; failing everything, a configurable default lead
@@ -894,7 +888,7 @@ async def predict_departure(hass, now: float = None) -> list:
     out = []
     try:
         from . import jarvis_config
-        if not bool(jarvis_config.get("departure_alerts_enabled", True)):
+        if not bool(jarvis_config.get("departure_alerts_enabled", False)):
             return out
         try:
             lead_default = int(jarvis_config.get("departure_lead_minutes",

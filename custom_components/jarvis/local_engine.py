@@ -179,15 +179,16 @@ _INTENT_PATTERNS = [
     (r"(?:what(?:'s| is)\s+the\s+)?status\s+of\s+(?:the\s+)?(.+)",
      "query_state", None),
     # Time/Date
-    (r"what\s+time\s+is\s+it",      "query_time", None),
-    (r"what(?:'s| is)\s+the\s+time", "query_time", None),
+    (r"what\s+time\s+is\s+it(?:\s+(?:right|now|exactly|please|jarvis|sir|ครับ|ค่ะ|คะ|นะ))*[.!?]*$", "query_time", None),   # jh-130-clock
+    (r"what(?:'s| is)\s+the\s+time(?:\s+(?:right|now|exactly|please|jarvis|sir|ครับ|ค่ะ|คะ|นะ))*[.!?]*$", "query_time", None),
     (r"what(?:'s| is)\s+today(?:'s)?\s+date", "query_date", None),
     (r"what\s+(?:day|date)\s+is\s+(?:it|today)(?:\s+today)?$", "query_date", None),   # Jarvis Home patch (2026-11-15)
     # Greetings
     (r"^(?:hey|hi|hello|good\s+(?:morning|afternoon|evening))(?:\s+jarvis)?[.!]?$",
      "greeting", None),
-    (r"^(?:thanks|thank\s+you|cheers)(?:\s+.*)?$", "thanks", None),
-    (r"^(?:you'?re\s+welcome|no\s+problem|no\s+worries)", "thanks", None),
+    (r"^(?:thanks|thank\s+you|cheers)(?:\s+(?:jarvis|sir|ma'?am|mate|so much|very much|a lot|a bunch|again|too|you too"
+     r"|for that|for (?:your|the) help))*[.!]*$", "thanks", None),   # jh-130-thanks: nothing after it that asks for more
+    (r"^(?:you'?re\s+welcome|no\s+problem|no\s+worries)(?:\s+(?:jarvis|sir|mate|at all))*[.!]*$", "thanks", None),
     # Home status
     (r"(?:home|house)\s+status",     "status", None),
     (r"how(?:'s| is)\s+the\s+house", "status", None),
@@ -249,7 +250,8 @@ _QUERY_PATTERNS = [
     (r"(?:what(?:'s| is)\s+(?:the\s+)?)?(?:energy|power)\s+(?:usage|consumption)(?!.*\b(?:today|yesterday|week|month|year|far|since|last|this|used|until now|till now|up to now)\b)", "energy"),   # jh-live-answers: right now stays
     (r"(?:what(?:'s| is)\s+(?:the\s+)?)weather(?!.*\b(?:tomorrow|tonight|week|weekend|forecast|later|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)", "weather"),
     (r"(?:what(?:'s| is)\s+(?:it\s+)?)(?:like\s+)?outside", "weather"),
-    (r"(?:how\s+(?:warm|cold|hot))\s+is\s+it",           "weather"),
+    # jh-130-cold: "how cold is it in the fridge" is not the weather
+    (r"(?:how\s+(?:warm|cold|hot))\s+is\s+it(?!\s+(?:in|inside|on|at)\b(?!\s+the\s+moment))", "weather"),
     (r"(?:what\s+)?(?:devices?|entities?)\s+(?:are\s+)?(?:in|at)\s+(?:the\s+)?(.+)", "area_devices"),
 ]
 
@@ -2161,6 +2163,23 @@ async def _jh_cost_text(hass, t, h="sir"):
     return _jh_t("jh_cost_today", total=f"{total:.2f}", unit=unit, items=items, h=h)
 
 
+def _jh_lock_elsewise(hass, locks, words) -> bool:
+    """jh-130-lockroom: the words are a room that has a lock, or another name (alias) of a lock."""
+    words = str(words or "").strip().casefold()
+    room = _jh_room_named(hass, words, kinds=())
+    if room:
+        aids = _jh_area_ids(hass, room)
+        if any(_jh_area_id_of(hass, s.entity_id) in aids for s in locks):
+            return True
+    try:
+        from homeassistant.helpers import entity_registry as er
+        registry = er.async_get(hass)
+        return any(words in {str(a).casefold() for a in getattr(registry.async_get(s.entity_id), "aliases", None) or ()}
+                   for s in locks)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def _jh_round2_answer(hass, t, h="sir"):
     """Days until a date, a lock that does not exist, what JARVIS can do. t: lower case, no punctuation."""
     m = re.fullmatch(r"how many (?:more )?(?:days|sleeps) (?:are there |is it |left )?(?:until|till|til|to|before) (.+?)"
@@ -2190,6 +2209,8 @@ async def _jh_round2_answer(hass, t, h="sir"):
         # offline the honest line) or when the words hold a real lock's name ("the front door for 30 minutes")
         if (not fit and not plural and _jh_cut < 0 and not _jh_lock_said(locks, m.group(2))
                 and _jh_named_entity(hass, frag) is None):   # a same-named device keeps its own line
+            if _jh_lock_elsewise(hass, locks, " ".join(words) or frag):
+                raise _JHNoAct   # jh-130-lockroom: the AI knows rooms and other names; nothing is switched here
             return LocalResult(text=_jh_t("jh_no_lock", what=frag, h=h), success=False)
     m = re.fullmatch(r"(?:did|have) you (?:turn(?:ed)?|switch(?:ed)?) (?:anything|something|any devices?|any lights?) (on|off)(?: today)?"
                      r"|what (?:did|have) you (?:turn(?:ed)?|switch(?:ed)?) (on|off)(?: today)?|(?:did|have) you (?:do|done) anything today"
@@ -3478,19 +3499,7 @@ def _jh_cover_kind_words():
     return sorted(out, key=lambda p: -len(p[0]))
 
 
-def _jh_area_id_of(hass, eid) -> str:
-    """jh-r23-one: the area id of an entity, or of its device ('' when none)."""
-    try:
-        from homeassistant.helpers import device_registry as dr, entity_registry as er
-        entry = er.async_get(hass).async_get(eid)
-        aid = getattr(entry, "area_id", None)
-        if not aid and getattr(entry, "device_id", None):
-            aid = getattr(dr.async_get(hass).async_get(entry.device_id), "area_id", None)
-        return str(aid or "")
-    except Exception:  # noqa: BLE001
-        return ""
-
-
+# jh-130-onearea: _jh_area_id_of is defined once, further down (that one was the one in use)
 def _jh_is_live(hass, eid) -> bool:
     return str(getattr(hass.states.get(eid), "state", "unavailable")) not in ("unavailable", "unknown")
 
@@ -3914,6 +3923,12 @@ def device_command(hass, text, aliases=None):
     return not _JH_NO_ORDER_RE.search(body) and _jh_names_device(hass, target)
 
 
+def _jh_scene_word(frag, text) -> bool:
+    """jh-130-scene: the words stand in the name as whole words (singular or plural): "bath" is not "Bathroom"."""
+    stem = frag[:-1] if len(frag) > 3 and frag.endswith("s") else frag
+    return _jh_word_in(stem, text, whole=True) or _jh_word_in(stem + "s", text, whole=True)
+
+
 def _jh_scene_cands_all(hass, name_fragment):
     """jh-r24-res (step 166, review round 24 #6): every scene or script the words could mean, from the first rule that finds
     any (the whole name, then the words in a name or id, then by sound): [] for none, one, or several (a scene and a script
@@ -3934,8 +3949,8 @@ def _jh_scene_cands_all(hass, name_fragment):
     _jh_sp = [(state.entity_id, state.attributes.get("friendly_name", state.entity_id), dtype)
               for domain, dtype in [("scene", "scene"), ("script", "script")] for state in hass.states.async_all(domain)
               if ((state.attributes.get("friendly_name") or "").lower() == fragment
-                  or _jh_word_in(fragment, (state.attributes.get("friendly_name") or "").lower())   # jh-r18-word
-                  or _jh_word_in(fragment.replace(" ", "_"), state.entity_id))]
+                  or _jh_scene_word(fragment, (state.attributes.get("friendly_name") or "").lower())
+                  or _jh_scene_word(fragment.replace(" ", "_"), state.entity_id))]
     if _jh_sp:
         return _jh_sp
     _jh_heard = _jh_sound_hits(hass, fragment, ("scene", "script"))
@@ -4221,6 +4236,137 @@ def _resp(action, fname, success, args=None, h="sir", lang="en"):
                         bp=bp, temp=temp, vol=vol, action=action)
 
 
+# jh-130-state: "is the door locked", "is the light on in the bedroom": every device the words mean is read, in the room said
+_JH_STATE_FILLER = re.compile(r"(?:^|\s+)(?:or\s+(?:on|off|open|closed|locked|unlocked|not)|right now|now|still|currently|"
+                              r"at the moment|already|yet|too|please|jarvis|sir|ครับ|ค่ะ|คะ|นะ)$")
+
+
+def _jh_trim_filler(text) -> str:
+    text = str(text or "").strip(" ?!.,")
+    while _JH_STATE_FILLER.search(text):
+        text = _JH_STATE_FILLER.sub("", text).strip(" ?!.,")
+    return text
+
+
+def _jh_opening_fits(hass, what, eid, name) -> bool:
+    """jh-doors-874: whether this contact or cover is a door (garage doors and gates too) or a window, by its class; by its name when it has
+    none. A contact that only says "opening" counts for both, unless its name says which of the two it is."""
+    st = hass.states.get(eid)
+    dc = str((getattr(st, "attributes", None) or {}).get("device_class") or "").lower()
+    if eid.startswith("cover."):
+        kind = dc or _jh_name_kind(eid, name, "cover")
+        return kind == "window" if what == "window" else kind in ("door", "garage", "gate")
+    if dc in ("door", "window", "garage_door"):
+        return (dc == "window") == (what == "window")
+    said = {JH_KIND_WORDS.get(w) for w in re.findall(r"[^\W_]+", (name + " " + eid.split(".", 1)[-1].replace("_", " ")).casefold())}
+    is_door, is_window = bool(said & {"door", "garage", "gate"}), "window" in said
+    if dc == "opening" and not is_door and not is_window:
+        return True
+    return dc in ("", "opening") and (is_window if what == "window" else is_door and not is_window)
+
+
+def _jh_state_hits(hass, words, state_word, room):
+    """(devices the words name, True when one of them has exactly that name)."""
+    contacts = ("cover", "binary_sensor")
+    groups = {"locked": (("lock",),), "unlocked": (("lock",),), "open": (contacts, ("lock",)), "closed": (contacts, ("lock",))}
+    aids = _jh_area_ids(hass, room) if room else set()
+    kind = _jh_class_of(words)
+    parts = [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words.split()]
+    for doms in groups.get(state_word, (_JH_CONTROL_DOMAINS, ("binary_sensor",))):
+        pool = [st for d in doms for st in hass.states.async_all(d)
+                if _jh_readable(hass, st.entity_id) and (not room or _jh_area_id_of(hass, st.entity_id) in aids)]
+        names = {st.entity_id: str(st.attributes.get("friendly_name") or st.entity_id) for st in pool}
+        want = _jh_norm_name(words)
+        whole = [e for e, n in names.items() if _jh_norm_name(n) == want]
+        opening = JH_KIND_WORDS.get(words) if doms == contacts and words in ("door", "doors", "window", "windows") else ""
+        if whole and not (opening and words.endswith("s")):
+            return [(e, names[e]) for e in whole], True
+        if words in ("door", "doors") and doms == ("lock",):
+            hits = list(names)
+        elif opening:
+            hits = [e for e, n in names.items() if _jh_opening_fits(hass, opening, e, n)]
+        elif kind:
+            hits = [e for e, n in names.items() if jh_kind_fits(hass, kind, e, n)]
+        else:
+            hits = [e for e, n in names.items() if parts and all(
+                _jh_word_in(w, n.casefold(), whole=True) or _jh_word_in(w + "s", n.casefold(), whole=True)
+                or _jh_word_in(w, e.split(".", 1)[1].replace("_", " "), whole=True) for w in parts)]
+        if hits:
+            return [(e, names[e]) for e in hits], False
+    return [], False
+
+
+def _jh_state_question(hass, normalized, match, name_frag, honorific, lang):
+    """None: one device or nothing to add, the normal path answers. ("ai",): the instant path cannot tell what is meant.
+    ("say", text): the states of all the devices meant."""
+    state_word = normalized[match.end(1):match.end()].strip()
+    words = _jh_trim_filler(name_frag)
+    tail = _jh_trim_filler(normalized[match.end():])
+    room = ""
+    if tail:
+        m = re.fullmatch(r"(?:in|at|on)\s+(?:the\s+|my\s+)?(.+)", tail)
+        room = _jh_room_named(hass, m.group(1), kinds=()) if m else ""
+        if not room:
+            return ("ai",)
+    else:
+        m = re.fullmatch(r"(.+?)\s+(?:in|at)\s+(?:the\s+|my\s+)?(.+)", words)
+        named = _jh_room_named(hass, m.group(2), kinds=()) if m else ""
+        if named:
+            words, room = m.group(1), named
+    words = re.sub(r"^(?:(?:all|any|both|of|the|my)\s+)+", "", words)
+    if not words or (not room and _jh_class_of(words) == "heat"):
+        return None
+    hits, whole = _jh_state_hits(hass, words, state_word, room)
+    if not hits:
+        return ("ai",) if room else None
+    if not room and len(hits) == 1 and (whole or (state_word not in ("locked", "unlocked") and not (
+            words in ("door", "doors", "window", "windows") and hits[0][0].startswith("binary_sensor.")))):
+        return None
+    if len(hits) > 10:
+        if state_word in ("locked", "closed"):   # naming only those would hide the one that is not
+            return ("ai",)
+        asked = [x for x in hits if _jh_contact_state(hass.states.get(x[0])) == state_word]
+        if not asked or len(asked) > 10:
+            return ("ai",)
+        hits = asked
+    said = []
+    for eid, name in _jh_label_dups(hass, hits) or hits:
+        if _jh_is_manual(hass, eid):
+            said.append(_jh_manual_said(hass, eid, "query_state", honorific, lang))
+        else:
+            said.append(_query_resp(hass, "query_state", eid, name, honorific, lang))
+    return ("say", " ".join(said))
+
+
+# jh-130-temp: only a sentence that asks for the present temperature reads one, and only from something that measures it
+_JH_NOT_A_READING = re.compile(r"\b(?:raise|lower|increase|decrease|reduce|turn|switch|set|put|change|make|maximum|minimum|max|"
+                               r"min|highest|lowest|average|was|were|yesterday|last\s+(?:night|week|month))\b")
+
+
+def _jh_measures_temp(hass, eid) -> bool:
+    st = hass.states.get(eid)
+    if st is None:
+        return False
+    domain = eid.split(".", 1)[0]
+    if domain in ("climate", "water_heater"):
+        return True
+    return domain == "sensor" and (st.attributes.get("device_class") == "temperature"
+                                   or str(st.attributes.get("unit_of_measurement") or "") in ("\u00b0C", "\u00b0F"))
+
+
+def _jh_temp_source(hass, words):
+    """The one thermostat or temperature sensor whose name holds every word said, else None."""
+    said = [w for w in str(words or "").casefold().split() if w not in ("the", "my", "current")]
+    found = []
+    for domain in ("climate", "water_heater", "sensor"):
+        for st in hass.states.async_all(domain):
+            name = str(st.attributes.get("friendly_name") or st.entity_id)
+            if said and _jh_measures_temp(hass, st.entity_id) and _jh_readable(hass, st.entity_id) and all(
+                    _jh_word_in(w, name.casefold(), whole=True) for w in said):
+                found.append((st.entity_id, name))
+    return found[0] if len(found) == 1 else None
+
+
 def _query_resp(hass, action, entity_id, fname, h="sir", lang="en"):
     from . import local_i18n
     if action == "query_time":
@@ -4300,8 +4446,9 @@ def _home_status(hass, h="sir", lang="en"):
                                   noun=local_i18n.noun("door", doors_open, lang)))
     if _jh_dark:
         parts.append(local_i18n.t("jh_not_reporting", lang, items=", ".join(_jh_dark)))
-    parts.append(local_i18n.t("status_people", lang, n=people,
-                              noun=local_i18n.noun("person", people, lang)))
+    if _JH_ASKER.get():   # jh-130-825a: not for a voice with no login, as "who is home"
+        parts.append(local_i18n.t("status_people", lang, n=people,
+                                  noun=local_i18n.noun("person", people, lang)))
     return " ".join(parts)
 
 
@@ -4483,8 +4630,78 @@ def _jh_shows(state, want) -> bool:
     return sum((int(a) - int(b)) ** 2 for a, b in zip(got, want)) <= 130 ** 2
 
 
-async def _jh_try_color(hass, normalized, honorific, pending_key=""):
-    """Jarvis Home patch (2026-11-05): colour commands, read from the lamp's real abilities."""
+# jh-130-lamps: the lamps a colour or effect order means, by the same rules as on / off
+def _jh_lamps_said(hass, words, fits):
+    """None: no lamp by these words. ("group", JhGroup, lamps of it that fit), ("one", lamp) or ("ask", lamps)."""
+    words = re.sub(r"^(?:the|my)\s+", "", str(words or "").strip())
+    if ((re.search(r"\b(?:lights|lamps)\b", words) or words.startswith("all "))
+            and not _jh_same_name(hass, words, domains=("light",))):
+        m = re.fullmatch(r"(?:all\s+(?:of\s+)?)?(?:the\s+)?(?:(?:lights|lamps)(?:\s+(?:in|of)\s+(?:the\s+)?(?P<at>.+))?"
+                         r"|(?P<pre>.+?)\s+(?:lights|lamps))", words)
+        if m:
+            said = m.group("at") or m.group("pre")
+            room = ""
+            if m.group("at"):
+                room = _jh_room_named(hass, said, kinds=())
+            elif said:
+                room = _jh_room_named(hass, said, None, "light", (words,))
+            if room or not said:
+                grp = jh_group_targets(hass, "light", "turn_on", None, room or None, "")
+                return None if grp.error else ("group", grp, [x for x in grp.targets if fits(x[0])])
+    dup = _jh_same_name(hass, words, domains=("light",))
+    if dup:
+        one, every = _jh_one_of(hass, dup)
+        return ("one", one) if one else ("ask", every)
+    named = _jh_whole(hass, words, ("light",), "light")
+    if named:
+        return ("one", named)
+    found = _find_entity(hass, words, "light")
+    if not found:
+        return None
+    others = [x for x in _jh_could_be(hass, words, words, found, "turn_on") if x[0] == "?" or x[0].startswith("light.")]
+    if not others:
+        return ("one", found)
+    others = [x for x in others if x[0] != "?" and fits(x[0])] or others
+    one, every = _jh_one_of(hass, others, kind=_jh_class_of(words))
+    if one:
+        return ("one", one)
+    return ("ask", every) if every else None
+
+
+async def _jh_light_all(hass, lamps, data_of, shows, value, key, honorific, note=""):
+    """One colour or effect for several lamps; done only for those that show it. key: "colour" or "effect"."""
+    live = [x for x in lamps if str(getattr(hass.states.get(x[0]), "state", "unavailable")) not in ("unavailable", "unknown")]
+    if not live:
+        return LocalResult(text=_jh_t("jh_offline_nochange", name=", ".join(n for _e, n in lamps), h=honorific), success=False)
+    if any(_needs_confirmation(hass, "turn_on", e) for e, _n in live):
+        return None
+    sent, failed = [], []
+    for eid, name in live:
+        if await _seam_execute(hass, "light", "turn_on", dict(data_of(eid), entity_id=eid), blocking=True, action="turn_on"):
+            sent.append((eid, name))
+            _update_ctx(entity=eid, domain="light", action="turn_on")
+        else:
+            failed.append(name)
+    import asyncio
+    for _ in range(8):
+        if all(shows(hass.states.get(e)) for e, _n in sent):
+            break
+        await asyncio.sleep(0.25)
+    done = [n for e, n in sent if shows(hass.states.get(e))]
+    open_ = [n for e, n in sent if not shows(hass.states.get(e))]
+    said = []
+    if done:
+        said.append(_jh_t("jh_%s_done" % key, name=done[0], value=value, h=honorific) if len(done) == 1 else
+                    _jh_t("jh_%s_done_many" % key, names=", ".join(done), value=value, h=honorific))
+    if failed:
+        said.append(_jh_t("jh_%s_fail" % key, name=", ".join(failed), value=value, h=honorific))
+    if open_:
+        said.append(_jh_t("jh_sent_unconfirmed", name=", ".join(open_), value=value, h=honorific))
+    return LocalResult(text=" ".join(said) + note, success=bool(done) and not (failed or open_))
+
+
+async def _jh_try_color(hass, normalized, honorific, pending_key="", only=None):
+    """Jarvis Home patch (2026-11-05): colour commands, read from the lamp's real abilities. only: the lamp already chosen."""
     said = _jh_opening(normalized)[0]   # "Jarvis, switch the lamp green, please" is the same colour command
     while _JH_TAIL_RE.search(said):
         said = _JH_TAIL_RE.sub("", said)
@@ -4492,38 +4709,44 @@ async def _jh_try_color(hass, normalized, honorific, pending_key=""):
     if not m or m.group(1).split()[0] in ("on", "off") or m.group(2) in ("please", "now") or m.group(1).strip() in _JH_PRONOUNS:
         return None
     from homeassistant.util.color import color_name_to_rgb
+    colour = m.group(2)
     try:
-        want = color_name_to_rgb(m.group(2))
+        want = color_name_to_rgb(colour)
     except ValueError:
         return None
-    found = _find_entity(hass, m.group(1), "light")
-    if not found:
+
+    def fits(eid):
+        st = hass.states.get(eid)
+        return bool(st and set(st.attributes.get("supported_color_modes") or []) & {"hs", "rgb", "rgbw", "rgbww", "xy"})
+
+    hit = ("one", only) if only else _jh_lamps_said(hass, m.group(1), fits)
+    if not hit:
         _jh_ears = _jh_sound_many(hass, m.group(1), None, ["light"])
         if not _jh_ears:
             return None
-        _JH_PENDING[pending_key] = {"action": "turn_on", "colour": m.group(2), "options": _jh_ears, "at": time.time()}
-        _jh_n = [x[1] for x in _jh_ears]
-        return LocalResult(text=_jh_t("jh_which", h=honorific, opts=", ".join(_jh_n[:-1]), last=_jh_n[-1]), success=False)
-    entity_id, fname = found
+        hit = ("ask", _jh_ears)
+    if hit[0] == "ask":
+        res = _jh_ask_which(hass, pending_key, "turn_on", hit[1], honorific)
+        if pending_key in _JH_PENDING:
+            _JH_PENDING[pending_key]["colour"] = colour
+        return res
+    if hit[0] == "group":
+        _kind, grp, lamps = hit
+        if not lamps:
+            names = ", ".join(n for _e, n in grp.targets)
+            return LocalResult(text=_jh_t("jh_no_colours", name=names, h=honorific), success=False) if names else None
+        return await _jh_light_all(hass, lamps, lambda _e: {"color_name": colour}, lambda st: _jh_shows(st, want), colour,
+                                   "colour", honorific, jh_group_note(hass, grp))
+    entity_id, fname = hit[1]
     state = hass.states.get(entity_id)
     if state is None or state.state in ("unavailable", "unknown"):
         return LocalResult(text=_jh_t("jh_offline_nochange", name=fname, h=honorific), success=False)
-    modes = set(state.attributes.get("supported_color_modes") or [])
-    if not modes & {"hs", "rgb", "rgbw", "rgbww", "xy"}:
+    if not fits(entity_id):
         return LocalResult(text=_jh_t("jh_no_colours", name=fname, h=honorific), success=False)
     if _needs_confirmation(hass, "turn_on", entity_id):
         return None
-    colour = m.group(2)
-    if not await _seam_execute(hass, "light", "turn_on", {"entity_id": entity_id, "color_name": colour},
-                               blocking=True, action="turn_on"):
-        return LocalResult(text=_jh_t("jh_colour_fail", name=fname, value=colour, h=honorific), success=False)
-    _update_ctx(entity=entity_id, domain="light", action="turn_on")
-    import asyncio
-    for _ in range(8):
-        if _jh_shows(hass.states.get(entity_id), want):
-            return LocalResult(text=_jh_t("jh_colour_done", name=fname, value=colour, h=honorific), success=True)
-        await asyncio.sleep(0.25)
-    return LocalResult(text=_jh_t("jh_sent_unconfirmed", name=fname, value=colour, h=honorific), success=False)
+    return await _jh_light_all(hass, [(entity_id, fname)], lambda _e: {"color_name": colour}, lambda st: _jh_shows(st, want), colour,
+                               "colour", honorific)
 
 
 _JH_EFFECT_TO_RE = re.compile(r"^(?:(?:hey\s+)?jarvis[,\s]+)?(?:please\s+|could you\s+|can you\s+|would you\s+)*"
@@ -4533,7 +4756,7 @@ _JH_EFFECT_ON_RE = re.compile(r"^(?:(?:hey\s+)?jarvis[,\s]+)?(?:please\s+|could 
                               r"(?:start|play|show|put on)\s+(?:the\s+)?(.+?)(?:\s+(?:scene|effect|mode))?\s+on\s+(?:the\s+)?(.+?)$")
 
 
-async def _jh_try_effect(hass, normalized, honorific):
+async def _jh_try_effect(hass, normalized, honorific, pending_key="", only=None):
     """Jarvis Home patch (2026-11-11): start a lamp's own effect or scene by its name, read from the lamp's effect_list."""
     said = _jh_opening(normalized)[0]
     while _JH_TAIL_RE.search(said):
@@ -4546,34 +4769,34 @@ async def _jh_try_effect(hass, normalized, honorific):
     if m:
         pairs.append((m.group(2), m.group(1)))
     for lamp, wanted in pairs:
-        if lamp.strip() in _JH_PRONOUNS or not wanted.strip():
+        wanted = wanted.strip().lower()
+        if lamp.strip() in _JH_PRONOUNS or not wanted:
             continue
-        found = _find_entity(hass, lamp, "light")
-        if not found or not str(found[0]).startswith("light."):
+
+        def pick_of(eid, wanted=wanted):
+            st = hass.states.get(eid)
+            return next((e for e in (st.attributes.get("effect_list") if st else None) or []
+                         if str(e).lower() not in ("off", "none") and str(e).lower() == wanted), None)
+
+        if not any(pick_of(st.entity_id) for st in hass.states.async_all("light")):
+            continue   # no lamp has such an effect: not an effect order, so no question either
+        hit = ("one", only) if only else _jh_lamps_said(hass, lamp, lambda e: pick_of(e) is not None)
+        if not hit:
             continue
-        entity_id, fname = found
-        state = hass.states.get(entity_id)
-        if state is None:
+        if hit[0] == "ask":
+            res = _jh_ask_which(hass, pending_key, "turn_on", hit[1], honorific)
+            if pending_key in _JH_PENDING:
+                _JH_PENDING[pending_key]["effect"] = wanted
+            return res
+        lamps, note = ([hit[1]], "") if hit[0] == "one" else (hit[2], jh_group_note(hass, hit[1]))
+        lamps = [x for x in lamps if pick_of(x[0]) is not None]
+        if not lamps:
             continue
-        pick = next((e for e in state.attributes.get("effect_list") or []
-                     if str(e).lower() not in ("off", "none") and str(e).lower() == wanted.strip().lower()), None)
-        if pick is None:
-            continue
-        if state.state in ("unavailable", "unknown"):
-            return LocalResult(text=_jh_t("jh_offline_nochange", name=fname, h=honorific), success=False)
-        if _needs_confirmation(hass, "turn_on", entity_id):
-            return None
-        if not await _seam_execute(hass, "light", "turn_on", {"entity_id": entity_id, "effect": pick},
-                                   blocking=True, action="turn_on"):
-            return LocalResult(text=_jh_t("jh_effect_fail", name=fname, value=pick, h=honorific), success=False)
-        _update_ctx(entity=entity_id, domain="light", action="turn_on")
-        import asyncio
-        for _ in range(8):
-            now = hass.states.get(entity_id)
-            if now is not None and now.state == "on" and now.attributes.get("effect") == pick:
-                return LocalResult(text=_jh_t("jh_effect_done", name=fname, value=pick, h=honorific), success=True)
-            await asyncio.sleep(0.25)
-        return LocalResult(text=_jh_t("jh_sent_unconfirmed", name=fname, value=pick, h=honorific), success=False)
+        value = ", ".join(sorted({pick_of(e) for e, _n in lamps}))
+        return await _jh_light_all(hass, lamps, lambda e: {"effect": pick_of(e)},
+                                   lambda st: st is not None and st.state == "on"
+                                   and str(st.attributes.get("effect") or "").lower() == wanted,
+                                   value, "effect", honorific, note)
     return None
 
 
@@ -5128,6 +5351,10 @@ def _jh_command_text(normalized: str) -> str:
     """The order itself: no 'jarvis', 'please', 'can you' in front, no 'please' or 'now' at the end."""
     t = _jh_lead_off(normalized)
     t = _JH_POLITE_ORDER.sub("", t, count=1) if _JH_POLITE_ORDER.match(t) else t
+    # jh-130-thanks: "thank you, turn off ..." is the order that follows the thanks
+    t = re.sub(r"^(?:thanks|thank you|cheers)(?:[\s,!.]+(?:jarvis|sir|so much|very much|a lot))*[\s,!.]+"
+               r"(?=(?:(?:please|can you|could you|would you)\s+)*(?:turn|switch|shut|lock|unlock|open|close|dim|brighten|set|"
+               r"pause|stop|resume|play|mute|unmute|activate|run|start|toggle)\b)", "", t)
     t = re.sub(r"^please\s+", "", t)
     t = re.sub(r"\s+(?:please|now|right now|for me|jarvis|thanks|thank you)$", "", t)
     t = re.sub(r"(\d)\s*(?:%|percent|procent|prozent)", r"\1", t)   # "to 30%" is "to 30"
@@ -5394,6 +5621,11 @@ def _jh_contact_answer(hass, frag, h, lang):
     want = re.sub(r"\s+", " ", str(frag or "").strip().lower())
     if not want:
         return None
+    if want in ("door", "doors", "window", "windows"):   # jh-doors-874: all of them, covers too
+        hits, _whole = _jh_state_hits(hass, want, "open", "")
+        if not hits or len(hits) > 10 or hits[0][0].startswith("lock."):
+            return None
+        return " ".join(_query_resp(hass, "query_state", eid, name, h, lang) for eid, name in _jh_label_dups(hass, hits) or hits)
     cands = [st for st in hass.states.async_all("binary_sensor")
              if st.attributes.get("device_class") in _JH_CONTACT_CLASSES and _jh_readable(hass, st.entity_id)]
     if not cands:
@@ -6111,6 +6343,12 @@ def _jh_private_fallback(hass):
     location, mobile-app entity (and every entity of a mobile-app device) and every health reading."""
     hid = set()
     try:
+        from .agent import VOICE, _jh_room_ids   # jh-noroomtools-918
+        if VOICE.get():
+            hid |= _jh_room_ids(hass)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         for d in ("person", "device_tracker"):
             hid |= {s.entity_id for s in hass.states.async_all(d)}
         hid |= {s.entity_id for s in hass.states.async_all("sensor") if s.entity_id.endswith("_geocoded_location")}
@@ -6141,6 +6379,8 @@ async def _jh_local_private(hass):
             hidden = set(await _jh_ag28._jh_private_ids(hass))
         finally:
             _jh_ag28._JH_CALLER.reset(tok)
+        if _jh_ag28.VOICE.get():   # jh-noroomtools-918: the same sensors as the tools
+            hidden |= _jh_ag28._jh_room_ids(hass)
         return lambda e: str(e) in hidden
     except Exception as exc:  # noqa: BLE001
         _LOGGER.debug("JARVIS: the private set could not be read (%s); people's devices are hidden", exc)
@@ -6172,6 +6412,10 @@ async def try_local(hass, text, honorific="sir", force=False, lang=None, pending
     _JH_TAIL is set for the whole request and every actuation path calls _jh_act_guard(). Online the AI gets the order, offline
     the reply says honestly that nothing was switched. A "which one?" about such an order is not asked either (its bare answer
     would act at once). Everything that switches nothing (answers, questions) works as before."""
+    if len(str(text or "")) > 500:   # jh-130-long: no instant order is that long, and some patterns grow with the square
+        _JH_PENDING.pop(pending_key, None)
+        _JH_GN_ASKED.pop(pending_key, None)
+        return None
     tail = jh_order_tail(text, hass)   # jh-r20-name (step 162): a time word inside a real name is no tail
     if tail and force and jh_answer_elsewhere(text) and _jh_order_shape(text):
         return LocalResult(text=_jh_tail_reply(honorific, text), success=False)   # offline, in the order's own language
@@ -6344,8 +6588,10 @@ async def _jh_try_local_inner(hass, text, honorific="sir", force=False, lang=Non
         _jh_m = [x for x in _jh_p["options"] if _jh_w and set(_jh_w) <= set(re.sub(r"[()]", " ", x[1].lower()).split())]   # jh-r23-dup: the room
         if not _jh_m and len(_jh_p["options"]) == 1 and re.fullmatch(_JH_YES, " ".join(_jh_w)):
             _jh_m = _jh_p["options"]   # "Do you mean X?" has a yes for an answer
-        if len(_jh_m) == 1 and _jh_p.get("colour"):
-            return await _jh_try_color(hass, f"set {_jh_m[0][1].lower()} to {_jh_p['colour']}", honorific)
+        if len(_jh_m) == 1 and _jh_p.get("colour"):   # jh-130-lamps: the lamp chosen, by its id
+            return await _jh_try_color(hass, f"set it2 to {_jh_p['colour']}", honorific, only=_jh_m[0])
+        if len(_jh_m) == 1 and _jh_p.get("effect"):
+            return await _jh_try_effect(hass, f"set it2 to {_jh_p['effect']}", honorific, only=_jh_m[0])
         if len(_jh_m) == 1:
             _jh_eid, _jh_name = _jh_m[0]
             if _jh_p["action"] == "activate":   # jh-r24-res (step 166, review round 24 #6): the scene or script chosen, only that one
@@ -6381,7 +6627,7 @@ async def _jh_try_local_inner(hass, text, honorific="sir", force=False, lang=Non
 
     _jh_color = await _jh_try_color(hass, normalized, honorific, pending_key)
     if _jh_color is None:   # Jarvis Home patch (2026-11-11): a lamp's own effect or scene by name
-        _jh_color = await _jh_try_effect(hass, normalized, honorific)
+        _jh_color = await _jh_try_effect(hass, normalized, honorific, pending_key)
     if _jh_color is not None:
         return _jh_color
 
@@ -6389,6 +6635,8 @@ async def _jh_try_local_inner(hass, text, honorific="sir", force=False, lang=Non
     for pattern, qtype in _QUERY_PATTERNS:
         match = None if _JH_MULTI.get() else re.search(pattern, normalized)   # jh-no-act-on-questions: one question only
         if match:
+            if qtype == "area_devices" and (_jh_order_shape(text) or {"turn", "switch", "shut", "power"} & set(normalized.split())):
+                continue   # jh-130-devlist: "turn off all devices in ..." is an order, not a request for the list
             area_m = match.group(1) if match.lastindex else ""
             resp = (await _jh_who_home(hass, honorific, lang)) if qtype == "who_home" else _ctx_query(hass, qtype, honorific, area_m, lang)
             if not resp and qtype == "energy":   # Jarvis Home patch (2026-11-10): no whole-house meter - the devices, read live
@@ -6619,7 +6867,8 @@ async def _jh_try_local_inner(hass, text, honorific="sir", force=False, lang=Non
         if action in ("query_time", "query_date", "greeting", "thanks", "status"):   # jh-no-act-on-questions: a short sentence only
             match = None if (_JH_MULTI.get() or len(normalized.split()) > 8) else re.search(pattern, normalized)
         elif action.startswith("query_"):
-            match = re.search(pattern, normalized)
+            match = None if action == "query_temp" and (   # jh-130-temp
+                _JH_NOT_A_READING.search(normalized) or _jh_order_shape(normalized)) else re.search(pattern, normalized)
         else:
             match = re.fullmatch(pattern, _jh_command_text(normalized))   # the whole order, not a part of a sentence
         if not match:
@@ -6712,10 +6961,12 @@ async def _jh_try_local_inner(hass, text, honorific="sir", force=False, lang=Non
         # device ("the bed lights" is the Bed Lights strip), and only for the one area whose whole name is the words ("room" is
         # no room); the reply names the real area
         _jh_room = None
+        # jh-130-said: the name is cut from the text the pattern matched (an order: without its polite words)
+        _jh_src = normalized if action.startswith("query_") else _jh_command_text(normalized)
         if (action in ("turn_on", "turn_off", "dim", "brighten") and name_frag
                 and re.search(r"\b(?:lights|lamps)\b", _jh_command_text(normalized))):
             # jh-r16-room: the shared room rule (one function for the room order, the bulk order and the media order)
-            _jh_area0 = _jh_room_named(hass, name_frag, _jh_action_domains(action), domain_hint, (normalized[match.start(1):],))
+            _jh_area0 = _jh_room_named(hass, name_frag, _jh_action_domains(action), domain_hint, (_jh_src[match.start(1):],))
             # jh-r25-group (step 167): the room's lights through THE group function (every light of the room, the kind, the
             # hidden-twin rule, no manual heater); what it left out is named
             _jh_g0 = (jh_group_targets(hass, "light", "turn_off" if action == "turn_off" else "turn_on", None, _jh_area0, "")
@@ -6741,8 +6992,12 @@ async def _jh_try_local_inner(hass, text, honorific="sir", force=False, lang=Non
         if name_frag.strip() in _JH_PRONOUNS:
             _last_failed_name = name_frag
             continue
-        _jh_said = normalized[match.start(1):]
+        _jh_said = _jh_src[match.start(1):]
         _jh_doms = _jh_action_domains(action)
+        if action == "query_state":   # jh-130-state
+            _jh_sq = _jh_state_question(hass, normalized, match, name_frag, honorific, lang)
+            if _jh_sq:
+                return LocalResult(text=_jh_sq[1], success=True) if _jh_sq[0] == "say" else None
         # jh-r23-single (step 165, review round 23 #1 and #2): orders that carry no value can be finished by the which-one answer
         _jh_novalue = action in ("turn_on", "turn_off", "lock", "unlock", "open", "close", "brighten", "toggle")
         _jh_pin, _jh_many23 = None, False
@@ -6875,6 +7130,11 @@ async def _jh_try_local_inner(hass, text, honorific="sir", force=False, lang=Non
             # then the AI or the honest "couldn't find"
             _last_failed_name = name_frag
             continue
+        if action == "query_temp" and not _jh_measures_temp(hass, resolved[0]):   # jh-130-temp: never a lamp
+            resolved = _jh_temp_source(hass, name_frag)
+            if not resolved:
+                _last_failed_name = name_frag
+                continue
         entity_id, fname = resolved
         _jh_svc = _service_for(action, entity_id)
         if _jh_svc and _jh_svc[0] != entity_id.split(".")[0]:
@@ -7051,6 +7311,7 @@ def _looks_like_entity_name(text: str) -> bool:
         # English (these normally match a command pattern already; defensive)
         "turn", "switch", "dim", "brighten", "open", "close", "lock",
         "unlock", "set", "play", "pause", "activate", "run", "mute", "unmute",
+        "raise", "lower", "increase", "decrease", "reduce",
     )
     if words[0] in _COMMAND_VERBS:
         return False

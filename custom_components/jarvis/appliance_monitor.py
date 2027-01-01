@@ -90,11 +90,16 @@ _POWER_FINGERPRINTS = [
 ]
 
 
+def _jh_has_word(text: str, word: str) -> bool:   # jh-130-800a: "range" is not part of "orange"
+    import re
+    return re.search(r"(?<![a-z])" + re.escape(word) + r"s?(?![a-z])", text) is not None
+
+
 def _classify_appliance(entity_id: str, friendly_name: str) -> Optional[ApplianceType]:
     """Identify appliance type from entity_id or friendly_name."""
     search = (entity_id + " " + friendly_name).lower()
     for keyword in sorted(_KEYWORDS, key=len, reverse=True):
-        if keyword in search:
+        if (_jh_has_word(search, keyword) if keyword == "range" else keyword in search):
             return _KEYWORDS[keyword]
     return None
 
@@ -210,6 +215,45 @@ def _learn_watts(ap: dict, observed_w: float, ambiguous: bool) -> None:
     ap["observed_n"] = ap.get("observed_n", 0) + 1
 
 
+# jh-130-800f: the wattage learned from the whole-home meter is kept across restarts and profile saves
+def _learned_path(hass) -> str:
+    from .paths import config_path_str
+    return config_path_str("jarvis", "appliance_learned.json", hass=hass)
+
+
+def _read_learned(path: str) -> dict:
+    import json
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _write_learned(path: str, data: dict) -> None:
+    import json
+    import os
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(path + ".tmp", path)
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("Appliance: saving the learned wattage failed: %s", exc)
+
+
+def _apply_learned(profile: list, saved: dict) -> None:
+    """Only while the declared wattage is still the one it was learned from."""
+    for ap in profile:
+        s = saved.get(ap["name"])
+        if isinstance(s, dict) and s.get("watts") == ap["watts"]:
+            try:
+                ap["learned_w"], ap["observed_n"] = float(s["learned_w"]), int(s["observed_n"])
+            except (KeyError, TypeError, ValueError):
+                pass
+
+
 # ── Per-sensor state machine ────────────────────────────────────────────────
 
 @dataclass
@@ -279,7 +323,7 @@ def _is_never_announce(appliance, label: str, friendly: str) -> bool:
     if appliance == ApplianceType.OVEN:
         return True
     text = f"{label} {friendly}".lower()
-    if any(h in text for h in _NEVER_ANNOUNCE_HINTS):
+    if any(_jh_has_word(text, h) if h == "range" else h in text for h in _NEVER_ANNOUNCE_HINTS):
         return True
     import re as _re
     toks = set(_re.findall(r"[a-z0-9/]+", text))
@@ -817,6 +861,10 @@ async def _tick(_now=None) -> None:
         completed = _process_reading(sensor, power_w)
         if completed:
             hass.async_create_task(_announce_done(sensor, completed))
+    if _MON.delta and _MON.delta.active_deltas:   # jh-130-800d: a flat low reading ends a whole-home load too
+        power_w = _power_of(hass.states.get(_MON.delta.entity_id))
+        if power_w is not None:
+            _process_delta(power_w)
     snap = _cycle_snapshot()
     if snap != _MON.__dict__.get("_last_cycles"):
         _MON.__dict__["_last_cycles"] = snap
@@ -918,6 +966,15 @@ _DELTA_JUMP_THRESHOLD = 200   # W — minimum jump to register as appliance star
 _DELTA_DROP_THRESHOLD = 200   # W — minimum drop to register as appliance stop
 _DELTA_SUSTAIN_SECONDS = 30   # Must sustain the new level for this long
 _DELTA_MAX_SAMPLES = 20       # Rolling baseline window
+_DELTA_STACK_THRESHOLD = 300  # jh-130-800c: W above the running loads that makes a further load
+
+
+def _delta_settle(dinfo: dict) -> float:
+    """How long the low level must hold before this load counts as finished (a heater pauses while the drum turns)."""
+    if dinfo.get("matched"):
+        return _type_to_appliance(dinfo["matched"]["type"]).settle_seconds
+    found = _fingerprint_from_power(dinfo["delta_w"])
+    return (found[0] if found else ApplianceType.GENERIC).settle_seconds
 
 
 def _process_delta(power_w: float) -> None:
@@ -942,13 +999,17 @@ def _process_delta(power_w: float) -> None:
     diff = power_w - dt.baseline_w
 
     # ── Detect new jump (appliance started) ─────────────────────────
-    if diff > _DELTA_JUMP_THRESHOLD:
+    threshold = _DELTA_JUMP_THRESHOLD
+    if dt.active_deltas:   # jh-130-800c: only what is above the baseline and the running loads is a further load
+        diff -= sum(d["delta_w"] for d in dt.active_deltas.values() if d.get("low_since") is None)
+        threshold = _DELTA_STACK_THRESHOLD
+    if diff > threshold:
         already_tracked = False
         for did, dinfo in dt.active_deltas.items():
-            if abs(dinfo["delta_w"] - diff) < 300:
+            # a paused load that comes back (no bigger than it was) is the same load
+            if dinfo.get("low_since") is not None and diff <= dinfo["delta_w"] + _DELTA_STACK_THRESHOLD:
                 already_tracked = True
-                if power_w > dinfo["peak_w"]:
-                    dinfo["peak_w"] = power_w
+                dinfo["low_since"] = None
                 break
 
         if not already_tracked:
@@ -988,8 +1049,16 @@ def _process_delta(power_w: float) -> None:
     to_remove = []
     for did, dinfo in dt.active_deltas.items():
         elapsed = now - dinfo["start_time"]
-        if power_w < dt.baseline_w + _DELTA_DROP_THRESHOLD:
-            if elapsed > _DELTA_SUSTAIN_SECONDS and not dinfo["announced"]:
+        dinfo["peak_w"] = max(dinfo["peak_w"], power_w)
+        if power_w >= dt.baseline_w + _DELTA_DROP_THRESHOLD:
+            dinfo["low_since"] = None
+        else:
+            if dinfo.get("low_since") is None:
+                if elapsed <= _DELTA_SUSTAIN_SECONDS:
+                    to_remove.append(did)   # a blip, not an appliance: nothing is said or learned
+                    continue
+                dinfo["low_since"] = now
+            if now - dinfo["low_since"] >= _delta_settle(dinfo) and not dinfo["announced"]:
                 dinfo["announced"] = True
                 guess = dinfo["appliance_guess"]
                 delta_w = dinfo["delta_w"]
@@ -1005,6 +1074,12 @@ def _process_delta(power_w: float) -> None:
                 if matched:
                     # Confirmed appliance — confident name; refine its profile.
                     _learn_watts(matched, delta_w, dinfo.get("ambiguous", False))
+                    try:
+                        _MON.hass.async_add_executor_job(_write_learned, _learned_path(_MON.hass), {
+                            ap["name"]: {"watts": ap["watts"], "learned_w": ap["learned_w"], "observed_n": ap["observed_n"]}
+                            for ap in _MON.profile})
+                    except Exception as exc:  # noqa: BLE001
+                        _LOGGER.debug("Appliance: learned wattage not saved: %s", exc)
                     atype = _type_to_appliance(matched["type"])
                     synth = _SensorState(
                         entity_id=dt.entity_id,
@@ -1097,7 +1172,8 @@ async def _announce_done(sensor: _SensorState, appliance_label: str) -> None:
         )
         return
 
-    honorific = config.get("honorific", "sir")
+    from .text_tidy import live_honorific   # jh-honorific-835
+    honorific = live_honorific(hass, config)
     nice_name = appliance_label.replace("_", " ").title()
     friendly = sensor.friendly_name or nice_name
 
@@ -1117,6 +1193,8 @@ async def _announce_done(sensor: _SensorState, appliance_label: str) -> None:
             f"The {nice_name} is done."
         )
 
+    from .text_tidy import tidy_address
+    message = tidy_address(message)
     _LOGGER.info(
         "Appliance announcement: %s (peak=%.0fW, method=%s)",
         message, sensor.peak_power, sensor.discovery_method,
@@ -1200,7 +1278,8 @@ async def _announce_done(sensor: _SensorState, appliance_label: str) -> None:
                 urgency="medium",
                 broadcast_group=broadcast_group,
                 announcement_speakers=ann_speakers,
-                is_sleeping=sleeping,
+                is_sleeping=(sleeping or sleep_detection._in_quiet_hours(   # jh-130-800e: quiet hours, as the observer
+                    config.get("observer_quiet_start", "22:00"), config.get("observer_quiet_end", "07:00"))),
             )
 
             if mode in ("suppressed", "notify_only") or not targets:
@@ -1351,7 +1430,7 @@ async def start(hass: HomeAssistant, config: dict) -> None:
     explicit = config.get("appliance_sensors", {})
     if isinstance(explicit, dict):
         for sensor_id, label in explicit.items():
-            if sensor_id not in _MON.sensors:
+            if True:   # jh-130-800b: a configured sensor is configured, also when discovery found it first
                 atype = _classify_appliance(sensor_id, label) or ApplianceType.GENERIC
                 state = hass.states.get(sensor_id)
                 fname = ""
@@ -1374,6 +1453,10 @@ async def start(hass: HomeAssistant, config: dict) -> None:
     # ── User-declared appliance profile (Settings → Appliances) ──────────────
     _MON.announce_unknown = bool(config.get("appliance_announce_unknown", False))
     _MON.profile = _normalize_profile(config)
+    try:
+        _apply_learned(_MON.profile, await hass.async_add_executor_job(_read_learned, _learned_path(hass)))
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("Appliance: learned wattage not restored: %s", exc)
     _MON.claimed = set()
     _MON.disagg = []
     for ap in _MON.profile:
@@ -1388,10 +1471,10 @@ async def start(hass: HomeAssistant, config: dict) -> None:
             unit = (st.attributes.get("unit_of_measurement", "") if st else "") or ""
             dclass = (st.attributes.get("device_class", "") if st else "") or ""
             is_power = (dclass == "power") or unit.lower() in ("w", "kw", "watt", "watts")
-            if is_power and ent not in _MON.sensors:
+            if is_power:   # jh-130-800b: the declared name and type replace what discovery made of this sensor
                 _, siblings = _get_device_siblings(hass, ent)
                 _MON.sensors[ent] = _SensorState(
-                    entity_id=ent, friendly_name=fname, appliance=atype,
+                    entity_id=ent, friendly_name=ap["name"], appliance=atype,
                     discovery_method="declared_entity", identified=True,
                     sibling_entities=siblings,
                 )

@@ -62,9 +62,18 @@ TPL_PROBLEMS = (
     "{%- endfor -%}"
     "{{ out.l }}"
 )
+# The helper holds the reported ids. When they do not fit in its 255 characters it starts with "*<number of problems>": then
+# something is new only when there are more problems than that.
 TPL_NEW = ("{%- set had = (states('" + HELPER + "') | string).split(',') -%}"
-           "{{ problems | reject('match', '^(' ~ (had | select | join('|') or 'x^') ~ ')\\\\|') | list }}")
-TPL_IDS = "{{ (problems | map('regex_replace', '\\\\|.*$', '') | join(','))[:255] }}"
+           "{%- set over = had[0][1:] | int(0) if had[0].startswith('*') else none -%}"
+           "{{ [] if over is not none and problems | count <= over else "
+           "problems | reject('match', '^(' ~ (had | reject('match', '\\\\*') | select | join('|') or 'x^') ~ ')\\\\|') | list }}")
+TPL_IDS = ("{%- set ids = problems | map('regex_replace', '\\\\|.*$', '') | join(',') -%}"
+           "{{ ids if ids | length <= 255 else ('*' ~ (problems | count) ~ ',' ~ ids)[:255] }}")
+# the texts before, replaced in an automation that was made earlier (the rest of it is yours and stays)
+OLD_TPL_NEW = ("{%- set had = (states('" + HELPER + "') | string).split(',') -%}"
+               "{{ problems | reject('match', '^(' ~ (had | select | join('|') or 'x^') ~ ')\\\\|') | list }}")
+OLD_TPL_IDS = "{{ (problems | map('regex_replace', '\\\\|.*$', '') | join(','))[:255] }}"
 TPL_LINES = ("{%- set ns = namespace(l=[]) -%}{%- for p in problems -%}{%- set x = p.split('|') -%}"
              "{%- set ns.l = ns.l + [x[1] ~ (' - offline for ' ~ unavailable_minutes ~ '+ min' if x[2] == 'offline' "
              "else ' - no report for ' ~ silent_hours ~ '+ h')] -%}{%- endfor -%}{{ ns.l | join('\\n') }}")
@@ -114,6 +123,10 @@ async def _helpers(hass) -> None:
     await ka.ensure_helper(hass, "input_text", "sensor_health_alerted",
                            {"name": "Sensor health alerted", "min": 0, "max": 255, "mode": "text", "icon": "mdi:heart-pulse"})
     ka.ensure_label(hass, SKIP_LABEL, icon="mdi:heart-off", description="JARVIS: no health alerts for this entity or device")
+    try:
+        await ka.patch_text(hass, [AUTO_ID], [(OLD_TPL_NEW, TPL_NEW), (OLD_TPL_IDS, TPL_IDS)])
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("JARVIS: the sensor health automation was not updated: %s", type(exc).__name__)
 
 
 def panel_config(hass) -> dict:

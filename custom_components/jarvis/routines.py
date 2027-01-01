@@ -7,6 +7,7 @@ narrates. Configurable at runtime — users can override any step via
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Any
@@ -26,11 +27,11 @@ ROUTINE_FILE = config_path_str("jarvis_routines.yaml")
 DEFAULT_ROUTINES: dict[str, list[dict]] = {
     "goodnight": [
         {"service": "light.turn_off", "target": {"entity_id": "all"}, "announce": "Turning off lights, {honorific}."},
-        {"service": "lock.lock",      "target": {"area_id": "all"},   "announce": "Locking up."},
+        {"service": "lock.lock",      "target": {"locks": "all"},     "announce": "Locking up."},
         {"service": "cover.close_cover", "target": {"device_class": "shade"}, "announce": "Closing the shades."},
         # Scene for final state — users should define scene.nighttime or similar
         {"service": "scene.turn_on",  "data": {"entity_id": "scene.nighttime"}, "optional": True},
-        {"announce": "Goodnight, {honorific}."},
+        {"announce": "{unlocked}Goodnight, {honorific}."},
     ],
     "goodmorning": [
         {"service": "cover.open_cover", "target": {"device_class": "shade"}, "announce": "Opening the shades, {honorific}."},
@@ -40,14 +41,50 @@ DEFAULT_ROUTINES: dict[str, list[dict]] = {
     "leaving": [
         {"service": "light.turn_off",  "target": {"entity_id": "all"}, "announce": "Shutting everything down, {honorific}."},
         {"service": "climate.set_preset_mode", "data": {"preset_mode": "eco"}, "target": {"entity_id": "all"}, "optional": True},
-        {"service": "lock.lock",       "target": {"area_id": "all"}},
-        {"announce": "Locked up. Have a good one, {honorific}."},
+        {"service": "lock.lock",       "target": {"locks": "all"}},
+        {"announce": "{locked}Have a good one, {honorific}."},
     ],
     "arriving": [
         {"service": "scene.turn_on",  "data": {"entity_id": "scene.welcome"}, "optional": True, "announce": "Welcome home, {honorific}."},
         {"service": "climate.set_preset_mode", "data": {"preset_mode": "home"}, "target": {"entity_id": "all"}, "optional": True},
     ],
 }
+
+
+LOCK_WAIT = 10   # seconds a lock gets to report that it is locked
+
+
+def _live_target(hass: HomeAssistant, domain: str, target):
+    """jh-routine-target-792: Home Assistant has no target for a device class or for "every lock". {"device_class": ...} and
+    {"locks": "all"} (without the settings of a device, such as a child lock) become the entities the home has now; None when it
+    has none. Any other target is returned as it is."""
+    if not isinstance(target, dict):
+        return target
+    if set(target) == {"device_class"}:
+        want = target["device_class"]
+        want = [want] if isinstance(want, str) else list(want or [])
+        ids = [s.entity_id for s in hass.states.async_all(domain) if s.attributes.get("device_class") in want]
+    elif domain == "lock" and target == {"locks": "all"}:
+        from .cognitive_core import _jh_is_setting
+        ids = [s.entity_id for s in hass.states.async_all("lock") if not _jh_is_setting(hass, s.entity_id)]
+    else:
+        return target
+    return {"entity_id": ids} if ids else None
+
+
+async def _lock_words(hass: HomeAssistant, ids: list[str]) -> dict:
+    """What may be said about the locks a routine locked, read from their states: {locked} and {unlocked} in an announcement."""
+    def _open():
+        return [s for s in map(hass.states.get, ids) if s is not None and s.state != "locked"]
+    for _ in range(LOCK_WAIT):
+        if not any(s.state not in ("unavailable", "unknown", "jammed") for s in _open()):
+            break
+        await asyncio.sleep(1)
+    left = [str(s.attributes.get("friendly_name") or s.entity_id) for s in _open()]
+    if left:
+        warn = f"I could not confirm that {' and '.join(left)} {'is' if len(left) == 1 else 'are'} locked. "
+        return {"locked": warn, "unlocked": warn}
+    return {"locked": "Locked up. " if ids else "", "unlocked": ""}
 
 
 def _load_routines() -> dict[str, list[dict]]:
@@ -90,20 +127,30 @@ async def async_run_routine(
 
     errors = []
     executed = 0
+    locks: list[str] = []
     for step in steps:
         try:
+            service = step.get("service")
+            target = step.get("target") or None
+            if service and target:
+                target = _live_target(hass, service.split(".", 1)[0], target)
+                if target is None:
+                    _LOGGER.debug("JARVIS: routine step %s left out: the home has nothing for it", service)
+                    continue
+                if step["target"] == {"locks": "all"}:
+                    locks = target["entity_id"]
+
             # Announce, if present
             announce_text = step.get("announce")
             if announce_text:
-                text = announce_text.format(honorific=honorific)
+                words = await _lock_words(hass, locks) if "locked}" in announce_text else {}
+                text = announce_text.format(honorific=honorific, **words)
                 await async_announce(hass, text, tts_entity, speakers)
 
             # Service call, if present
-            service = step.get("service")
             if service:
                 domain, svc = service.split(".", 1)
                 data = step.get("data", {})
-                target = step.get("target") or None
                 try:   # Jarvis Home patch (2026-11-15): a routine never switches a manual heater
                     from .local_engine import jh_strip_manual
                     data, target, _jh_skip = jh_strip_manual(hass, domain, svc, data, target)
