@@ -2447,6 +2447,13 @@ async def _exec_execute_plan(hass: HomeAssistant, args: dict) -> str:
                 _jh_ctx_i = _jh_ctx
 
             async def _run(_s, _d=domain, _svc=service, _data=svc_data, _c=_jh_ctx_i):
+                if _d in ("tts", "assist_satellite"):   # jh-robot-951: a step that speaks, for a page that shows the robot
+                    from . import robot_voice
+                    if robot_voice.asked(hass):
+                        with robot_voice.words(_data.get("message") or _data.get("start_message") or _data.get("question")):
+                            _d, _svc, _data = await robot_voice.step(hass, _d, _svc, dict(_data))
+                            await hass.services.async_call(_d, _svc, dict(_data), blocking=True, context=_c)
+                        return True
                 await hass.services.async_call(_d, _svc, dict(_data), blocking=True, context=_c)
                 return True
 
@@ -3505,7 +3512,8 @@ async def _exec_relay_message(hass: HomeAssistant, args: dict) -> str:
                            "now; try again in a moment"})
     try:
         from . import relay
-        result = await relay.async_relay(hass, to, message[:300], frm)
+        from . import robot_voice   # jh-robot-951
+        result = await relay.async_relay(hass, to, message[:300], frm, **({"robot": True} if robot_voice.asked(hass) else {}))
     except Exception as exc:
         return json.dumps({"error": str(exc)})
     if result.get("success"):

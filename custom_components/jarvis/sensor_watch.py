@@ -11,7 +11,9 @@ On by default (Settings > Safety & Energy > Sensor watch: on / off, day, hour, r
                contact sensor that changed 5 or more times in the 7 days before but not once in those 3 days (conservative).
   low battery  a battery level under 20 percent (a sensor with device class battery, a battery_level / battery attribute) or a battery
                binary sensor that is on.
-  unavailable  every sensor entity of a device unavailable for more than an hour.
+  unavailable  every sensor entity of a device unavailable for more than an hour. Only the entities of the device's own integration count
+               (its primary config entry in Home Assistant's registry): a helper that another integration put on the same device never
+               goes unavailable and says nothing about the device. Without such entities all of them count.
 
 Camera detections (motion / person entities of a device that has a camera), phones, JARVIS's own entities and anything labelled "No health
 alerts", "Offline is normal" or with "ignore" in its label are left out.
@@ -57,6 +59,7 @@ CONTACT_CLASSES = frozenset(("door", "window", "opening", "garage_door"))
 HISTORY_CLASSES = PRESENCE_CLASSES | CONTACT_CLASSES   # step 620: the binary sensors whose history is read
 DEFAULT_SETTINGS = {"enabled": True, "urgent": True, "day": 0, "hour": 9}
 UNUSABLE = ("unavailable", "unknown")
+GUEST_PLATFORMS = ("battery_notes",)   # notes on other integrations' devices: never a sign that the device answers
 TEXT = {
     "en": {"title": "Sensors to check", "urgent_title": "Sensor offline", "none": "Nothing to check.",
            "unavailable": "unavailable for %(h)s", "battery": "battery %(pct)d%%", "battery_low": "battery low",
@@ -114,17 +117,18 @@ def drop_bursts(by_entity: dict) -> dict:
 
 
 def device_findings(dev: dict, now: float) -> list:
-    """dev: {"id", "name", "room", "entities": [{"eid", "domain", "dc", "state", "changed", "updated", "battery", "low"}], "times": [ts]}.
+    """dev: {"id", "name", "room", "entities": [{"eid", "domain", "dc", "state", "changed", "updated", "battery", "low",
+    "own": of the device's own integration}], "times": [ts]}.
     Returns [{"kind", "detail", "seconds", ...}] in the order unavailable, battery, quiet."""
     out = []
     ents = [e for e in dev.get("entities", []) if e.get("domain") in ("sensor", "binary_sensor", "lock")]
     usable = [e for e in ents if e["state"] not in UNUSABLE]
-    if ents and not usable:
-        age = now - max(e["changed"] for e in ents)   # since the last one went
+    own = [e for e in ents if e.get("own", True)] or ents
+    if own and all(e["state"] in UNUSABLE for e in own):
+        age = now - max(e["changed"] for e in own)   # since the last one went
         if age > UNAVAILABLE_S:
-            urgent = any(e["domain"] == "lock" or (e["domain"] == "binary_sensor" and e.get("dc") in URGENT_CLASSES) for e in ents)
+            urgent = any(e["domain"] == "lock" or (e["domain"] == "binary_sensor" and e.get("dc") in URGENT_CLASSES) for e in own)
             return [{"kind": "unavailable", "seconds": age, "urgent": urgent}]
-        return []
     low = [e["battery"] for e in usable if e.get("battery") is not None and e["battery"] < BATTERY_BELOW]
     if low:
         out.append({"kind": "battery", "pct": int(min(low))})
@@ -279,11 +283,13 @@ def gather(hass, now: float, history_days: int = HISTORY_DAYS) -> tuple:
                 pass
         elif ent.domain == "binary_sensor" and dc == "battery":
             low = st.state == "on"
+        main = getattr(dev, "primary_config_entry", None)
         d = devs.setdefault(ent.device_id, {"id": ent.device_id, "name": dev.name_by_user or dev.name or "?", "room": "", "area_id": dev.area_id,
                                             "entities": [], "times": []})
         d["entities"].append({"eid": ent.entity_id, "domain": ent.domain, "dc": dc, "state": st.state, "changed": st.last_changed.timestamp(),
                               "updated": st.last_updated.timestamp(), "battery": bat, "low": low,
-                              "sched": ent.domain == "sensor" and dc in SCHEDULED_CLASSES})
+                              "sched": ent.domain == "sensor" and dc in SCHEDULED_CLASSES,
+                              "own": ent.platform not in GUEST_PLATFORMS and (not main or getattr(ent, "config_entry_id", None) == main)})
         if (ent.domain == "sensor" and dc in SCHEDULED_CLASSES) or (ent.domain == "binary_sensor" and dc in HISTORY_CLASSES):
             ids.append(ent.entity_id)   # step 620: only the entities whose history is read below (rhythm of the scheduled sensors, room presence / contacts)
         if ent.area_id and not d["area_id"]:

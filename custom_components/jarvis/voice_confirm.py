@@ -220,7 +220,9 @@ async def confirm(hass, question: str, *, entity_id: str = "",
         mode = _mode(hass)
         if mode == "native" or (mode == "auto" and _satellite_has_audio_out(hass, satellite)):
             _jh_t = _jh_mint(hass, entity_id, timeout)   # jh-undo-532
-            ok = await _confirm_native(hass, satellite, question, timeout)
+            from . import robot_voice   # jh-robot-951: the question of a page that shows the robot
+            with robot_voice.words(question, robot_voice.asked(hass), robot_voice.CONFIRM_WAIT):
+                ok = await _confirm_native(hass, satellite, question, timeout)
             if ok is not None:
                 return _jh_redeem(hass, _jh_t, ok)
             # native failed to run → fall through to gated
@@ -303,11 +305,12 @@ async def _confirm_gated(hass, satellite: str, question: str,
     confirm never auto-approves a protected action on its own. This keeps the
     fail-safe property while still voicing the prompt and listening."""
     from . import tts_helper
+    from . import robot_voice
     tts_entity, speakers = _speaker_for_satellite(hass, satellite)
     if tts_entity and speakers:
         try:
             await tts_helper.async_announce(hass, question, tts_entity, speakers,
-                                            context="confirm")
+                                            context="confirm", **({"robot": True} if robot_voice.asked(hass) else {}))
         except Exception as exc:
             _LOGGER.debug("voice_confirm gated announce failed: %s", exc)
     else:

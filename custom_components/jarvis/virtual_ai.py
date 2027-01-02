@@ -48,7 +48,8 @@ DEEP = 5          # step 749: how much further back the store is read, for the a
 VOICE = "ch:voice:"
 PANEL = "ch:panel"   # JARVIS's own thread with a login: this tab, Home Assistant's Assist, the former Chat tab
 KEPT = "jarvis_chat"   # the user data that the Chat tab kept its messages in; now only {"cleared": when}
-MOODS = ("neutral", "happy", "amused", "sorry", "concerned", "surprised", "thinking", "serious", "curious")   # FACES in virtual-ai.js
+MOODS = ("neutral", "happy", "amused", "sorry", "concerned", "surprised", "thinking", "serious", "curious",
+         "warm", "proud", "relieved", "excited", "confused", "sleepy", "shy", "mischievous", "alert", "sad")   # the first of FACES in virtual-ai.js, step 955
 MOOD_FRESH = 120     # seconds: an older answer is not rated any more
 SENTENCES, SENTENCE = 12, 200   # sentences of an answer the model is given, characters of each
 MOOD_KEEP = 100      # answers whose words are kept
@@ -64,9 +65,12 @@ SPEAKERS = "CREATE TABLE IF NOT EXISTS virtual_ai_speakers (id INTEGER PRIMARY K
 MOOD_PROMPT = ("You choose the facial expressions for a voice assistant that says the numbered sentences below. They can be in any "
                "language. For every sentence reply with its number and exactly one of these words, such as \"1 happy 2 neutral\", and "
                "nothing else: " + ", ".join(MOODS) + ".\n"
-               "happy: good news, a greeting, a wish, thanks. amused: a joke, something funny. sorry: bad news, an apology, something did "
-               "not work. concerned: a problem, worry, care for the listener. surprised: something unexpected. thinking: doubt, a guess. "
-               "serious: a warning, danger, an alarm. curious: a question back, interest. neutral: everything else, such as plain facts "
+               "happy: good news, a wish. warm: a greeting, thanks, affection. excited: great news, a celebration. proud: a success, a hard "
+               "task done. relieved: a problem is over. amused: a joke, something funny. sorry: bad news, an apology, something did "
+               "not work. sad: a loss, grief. concerned: a problem, worry, care for the listener. surprised: something unexpected. thinking: a "
+               "guess, weighing things. confused: the question is not clear. serious: a strict rule, a refusal. alert: a warning, danger, an "
+               "alarm. curious: a question back, interest. shy: a compliment received. mischievous: teasing, a secret. sleepy: good night, "
+               "late hours. neutral: everything else, such as plain facts "
                "and a finished task.")
 # step 749: and its conversation entity, so the page finds the rows of an assistant after a rename (older rows have the name only)
 ENGINES = "CREATE TABLE IF NOT EXISTS virtual_ai_engines (id INTEGER PRIMARY KEY, engine TEXT NOT NULL)"

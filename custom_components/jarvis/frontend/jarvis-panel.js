@@ -1609,7 +1609,7 @@ class JarvisPanel extends HTMLElement {
 
   // Jarvis Home patch (2026-11-15): jh-user-prefs. Choices that follow the Home Assistant login, not the browser.
   _jhPrefKeys() { return ["jarvis_active_cam", "jarvis_faces_snap_cam", "jarvis_chat_speak", "jarvis_chat_wake", "jarvis_ptz_step", "jarvis_faces_snap_cams",
-    "jarvis_residence_style", "jarvis_cam_order", "jarvis_cam_pin", "jarvis_cam_sound", "jarvis_cam_on", "jarvis_tab", "jarvis_vai_pipeline", "jarvis_vai_used", "jarvis_vai_me", "jarvis_vai_you"]; }   // jh-doctor-538: + the tab this login was on   // jh-cam-onoff-499: + Camera Watch on/off   // jh-pref-keys-498: + Residence style (494) and Camera Watch stream (497)   // jh-r9-ptz-step: + the pan/tilt step; jh-r13-snapcam: + the camera per resident
+    "jarvis_residence_style", "jarvis_cam_order", "jarvis_cam_pin", "jarvis_cam_sound", "jarvis_cam_on", "jarvis_tab", "jarvis_vai_pipeline", "jarvis_vai_used", "jarvis_vai_robot", "jarvis_vai_me", "jarvis_vai_you"]; }   // jh-doctor-538: + the tab this login was on   // jh-cam-onoff-499: + Camera Watch on/off   // jh-pref-keys-498: + Residence style (494) and Camera Watch stream (497)   // jh-r9-ptz-step: + the pan/tilt step; jh-r13-snapcam: + the camera per resident
 
   _jhPrefsBoot() {
     if (this._jhPrefsUid !== undefined) return;
@@ -2987,6 +2987,44 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     } catch (err) { ctx?.close()?.catch?.(() => {}); throw err; }
   }
 
+  // jh-ear-keeps-970: the same for Hey JARVIS, caught outside the page's own thread, so a busy page loses nothing. null where the browser
+  // cannot (no https, an old one): _micPipe then. onPcm also gets the context's time of the last sample.
+  async _micWork(stream, onPcm) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!window.AudioWorkletNode || !window.isSecureContext) return null;
+    const code = `registerProcessor("jh-mic", class extends AudioWorkletProcessor {
+      constructor() { super(); this.pcm = new Int16Array(4096); this.n = 0; }
+      process(inputs) {
+        const f = inputs[0] && inputs[0][0];
+        for (let i = 0; i < 128; i++) this.pcm[this.n + i] = f ? Math.max(-1, Math.min(1, f[i])) * 0x7fff : 0;
+        if ((this.n += 128) === 4096) {
+          this.port.postMessage([this.pcm, (currentFrame + 128) / sampleRate], [this.pcm.buffer]);
+          this.pcm = new Int16Array(4096); this.n = 0;
+        }
+        return true;
+      }
+    });`;
+    let ctx, src, late;
+    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    try {
+      try {
+        ctx = new AC({ sampleRate: 16000 });
+        src = ctx.createMediaStreamSource(stream);
+      } catch (err) {
+        ctx?.close()?.catch?.(() => {});
+        ctx = new AC();
+        src = ctx.createMediaStreamSource(stream);
+      }
+      await Promise.race([ctx.audioWorklet.addModule(url), new Promise((_, no) => { late = setTimeout(() => no(new Error("late")), 3000); })]);
+      const proc = new AudioWorkletNode(ctx, "jh-mic", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit" });
+      proc.port.onmessage = (e) => onPcm(e.data[0], e.data[1]);
+      src.connect(proc);
+      proc.connect(ctx.destination);
+      return { ctx, src, proc };
+    } catch (err) { ctx?.close()?.catch?.(() => {}); return null; }
+    finally { clearTimeout(late); URL.revokeObjectURL(url); }
+  }
+
   _micSend(conn, hid, pcm) {
     const msg = new Uint8Array(1 + pcm.byteLength);
     msg[0] = hid;
@@ -3046,10 +3084,12 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       if (!rest) { clearTimeout(this._wakeTimer); this._wakeTimer = null; }
       this._wakeShow();
     }
-    if (!this._wakeOn || !this.isConnected || !conn || conn.connected === false) { this._wakeHalt(); return; }
+    if (!this._wakeOn || !this.isConnected) { this._wakeHalt(); return; }
+    if (!conn || conn.connected === false) { this._wakePause(); return; }
     this._wakeHook(conn);
-    if (rest || this._wakeBusy()) {
-      this._wakeHalt();
+    this._wakeHeld = !!(rest || this._wakeBusy());
+    if (this._wakeHeld) {
+      this._wakePause();
       this._wakeLater(500);
     } else if (!this._wakeRun && !this._wakeTimer) this._wakeStart(conn);
   }
@@ -3075,11 +3115,21 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     this._wakeConn = null;
   }
 
-  _wakeHalt() {
+  _wakePause() {   // no runs; the microphone stays open
     clearTimeout(this._wakeTimer);
     this._wakeTimer = null;
-    this._wakeRun?.end();
-    this._wakeRun = null;
+    for (const run of [this._wakeOld, this._wakeRun]) run?.end();
+    this._wakeOld = this._wakeRun = null;
+    if (this._wakeHot) this._wakeMark(false);
+    this._wakeTick();
+  }
+
+  _wakeHalt() {
+    this._wakePause();
+    if (this._wakeShut()?.resume) this._wakeShow();
+  }
+
+  _wakeShut() {   // lets go of the microphone
     const mic = this._wakeMic;
     this._wakeMic = null;
     if (mic) {
@@ -3089,8 +3139,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       mic.stream.getTracks().forEach((t) => t.stop());
       mic.ctx.close()?.catch?.(() => {});
     }
-    if (this._wakeHot) this._wakeMark(false);
-    else if (mic?.resume) this._wakeShow();
+    return mic;
   }
 
   _wakeMark(hot) {
@@ -3109,12 +3158,15 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       btn.setAttribute("aria-pressed", this._wakeOn ? "true" : "false");
       const asleep = !!(this._wakeOn && this._wakeMic?.ctx.state && this._wakeMic.ctx.state !== "running");
       btn.classList.toggle("asleep", asleep);
+      const starting = !!(this._wakeOn && !asleep && !this._wakeHot && !this._wakeRest && !this._wakeWarm);
+      btn.classList.toggle("starting", starting);
       const other = !!(this._wakeOn && this._wakeOther && !this._wakeHot);
       btn.classList.toggle("other", other);
       btn.title = asleep ? "Click anywhere to let the page use the microphone"
         : this._wakeHot ? "Hey JARVIS heard you and is listening"
         : other ? "Another microphone took it"
         : this._wakeOn && this._wakeRest ? "Hey JARVIS is resting while you type. It listens again when you leave or empty the box. Click to turn it off"
+        : starting ? ((t) => (this._uiStrings || {})[t] || t)("Hey JARVIS is starting and hears you in a moment. Click to turn it off")
         : this._wakeOn ? "Hey JARVIS is on: listening for the wake word" + (this._wakeNames?.length ? (this._wakeNames.length > 1 ? "s: " : ": ")
           + this._wakeNames.join(", ") : "") + ". Click to turn it off"
         : "Hey JARVIS is off. Click to listen for the wake word";
@@ -3151,43 +3203,143 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   }
 
   async _wakeOpen(conn, gone) {   // true when the microphone is ready for this run
-    if (this._wakeMic) return true;
-    const off = (t) => { if (!gone()) this._wakeSet(false, t + " Hey JARVIS is off."); return false; };
-    if (!navigator.mediaDevices?.getUserMedia) return off("The microphone needs the https address of this page.");
+    const now = this._wakeMic, state = now?.ctx.state;
+    // it stays open from run to run; one that went silent meanwhile (muted or held by the system, as after a phone call) is opened again
+    if (now && !now.stream.getAudioTracks().some((t) => t.muted || t.readyState === "ended") && (now.waits || !state || state === "running")) return true;
+    if (now) this._wakeShut();
+    const why = await (this._wakeOpening = this._wakeOpening || this._wakeGet().finally(() => { this._wakeOpening = null; }));
+    if (gone()) return false;
+    if (why) this._wakeSet(false, why + " Hey JARVIS is off.");
+    return !why && !!this._wakeMic;
+  }
+
+  async _wakeGet() {   // opens it; returns what went wrong, if anything
+    const want = () => this._wakeOn && this.isConnected;
+    if (!navigator.mediaDevices?.getUserMedia) return "The microphone needs the https address of this page.";
     let stream, mic;
     try { stream = await navigator.mediaDevices.getUserMedia(this._jhMic()); }
-    catch (err) { return off("Microphone not available: " + (err?.message || err) + "."); }
-    if (gone()) { stream.getTracks().forEach((t) => t.stop()); return false; }
+    catch (err) { return "Microphone not available: " + (err?.message || err) + "."; }
+    const stop = () => stream.getTracks().forEach((t) => t.stop());
+    if (!want()) { stop(); return ""; }
     try {
-      mic = { stream, ...this._micPipe(stream, (pcm) => {
-        const run = this._wakeRun;
-        if (run && run.legs && !run.over) this._wakeFan(conn, run, pcm);
-        else if (run && run.hid !== null && !run.over) {
-          this._micSend(conn, run.hid, pcm);
-          if (run.past) this._wakeKeep(run, pcm, this._wakeMic.ctx.sampleRate);
-          this._wakeLevel(conn, run, pcm);
-        } else if (run && run.hold && !run.over) this._wakeListen(run, pcm);
-      }) };
+      const hear = (pcm, t) => { if (mic) this._wakeHear(mic, pcm, t); };
+      const pipe = (await this._micWork(stream, hear)) || this._micPipe(stream, hear);
+      // pos: samples caught so far; ring: the last 2.5 s as [pos at its end, sound]; from: what a new run may get begins here; clean: the
+      // context's time from which sound counts
+      mic = { stream, ...pipe, pos: 0, ring: [], from: 0, clean: -Infinity };
     } catch (err) {
-      stream.getTracks().forEach((t) => t.stop());
-      return off("Microphone not available: " + (err?.message || err) + ".");
+      stop();
+      return "Microphone not available: " + (err?.message || err) + ".";
     }
     mic.lost = () => { if (this._wakeMic === mic) this._wakeSet(false, `The microphone was lost, ${this._honorific()}. Hey JARVIS is off.`); };
     stream.getAudioTracks().forEach((t) => t.addEventListener("ended", mic.lost));
+    if (!want()) { this._wakeMic = mic; this._wakeShut(); return ""; }   // switched off while it was opened
     if (mic.ctx.state && mic.ctx.state !== "running") {   // a page opened with the switch on: the browser waits for a first touch or key
       const unhook = () => { for (const n of ["pointerdown", "keydown"]) window.removeEventListener(n, mic.resume, true); };
       mic.resume = (e) => {
         if (e?.composedPath?.().some((n) => n.id === "chat-wake")) this._wakeUnmuted = Date.now();   // that press on the ear only wakes it
         mic.ctx.resume?.()?.catch?.(() => {});
       };
-      mic.ctx.onstatechange = () => { if (mic.ctx.state === "running") unhook(); this._wakeShow(); };
+      mic.waits = true;
+      mic.ctx.onstatechange = () => { if (mic.ctx.state === "running") { mic.waits = false; unhook(); } this._wakeShow(); };
       mic.unhook = unhook;
       mic.resume();
       for (const n of ["pointerdown", "keydown"]) window.addEventListener(n, mic.resume, true);
     }
     this._wakeMic = mic;
     this._wakeShow();
+    return "";
+  }
+
+  _wakeHear(mic, pcm, t) {   // every piece of sound of the ear, whatever runs there are
+    if (this._wakeMic !== mic) return;
+    const rate = mic.ctx.sampleRate, now = mic.ctx.currentTime, drop = () => { mic.ring = []; mic.from = mic.pos; };
+    mic.pos += pcm.length;
+    mic.at = t ?? now;   // the context's time of its last sample
+    if (this._wakeBusy() || this._wakeTyping()) { mic.held = true; drop(); return; }   // he answers, or a message is typed: nothing is kept
+    if (mic.held) this._wakeClean(mic);
+    const cut = Math.ceil((mic.clean - mic.at) * rate) + pcm.length;   // samples caught before he was silent
+    if (cut > 0) {
+      drop();
+      if (cut >= pcm.length) return;
+      pcm = pcm.slice(cut);
+      mic.from -= pcm.length;
+    }
+    mic.ring.push([mic.pos, pcm]);
+    while (mic.pos - mic.ring[0][0] >= (this._wakeBack ?? 2.5) * rate) mic.ring.shift();
+    for (const run of [this._wakeOld, this._wakeRun]) {
+      if (!run || run.over) continue;
+      if (run.legs) this._wakeFan(run.conn, run, pcm);
+      else if (run.hid !== null) {
+        this._micSend(run.conn, run.hid, pcm);
+        if (run.past) this._wakeKeep(run, pcm, rate);
+        this._wakeLevel(run.conn, run, pcm);
+      } else if (run.hold) this._wakeListen(run, pcm);
+    }
+    this._wakeTick();
+  }
+  _wakeClean(mic) {   // he is silent from now: what was caught before, and the echo of a moment, does not count
+    mic.held = false;
+    mic.clean = mic.ctx.currentTime + (this._wakeTail ?? 0.3);
+  }
+  _wakeFree() {   // told by the page as an answer ends
+    if (this._wakeMic && !this._wakeBusy()) this._wakeClean(this._wakeMic);
+    if (this._wakeHeld) this._wakeLater(0);
+  }
+  _wakePrime(conn, x) {   // x, a run or a leg that has just started, first gets what was said before
+    const mic = this._wakeMic;
+    for (const [end, pcm] of mic?.ring || []) {
+      const part = pcm.slice(Math.max(0, mic.from - end + pcm.length));
+      if (!part.length) continue;
+      this._micSend(conn, x.hid, part);
+      if (x.past) this._wakeKeep(x, part, mic.ctx.sampleRate);
+    }
+  }
+  _wakeCall(run, ms) {   // where in the sound the call was; false when it is the call before it once more
+    const mic = this._wakeMic, all = run.at || 0;
+    if (!mic) return true;
+    const rate = mic.ctx.sampleRate, back = all - Math.min(all, Math.round(ms * rate / 1000)), at = mic.pos - back;
+    if (all && at - mic.last < rate) return false;
+    mic.last = at;
+    mic.from = Math.max(mic.from, at);
+    const s = this._wakeStats, late = Math.round((mic.ctx.currentTime - mic.at + back / rate) * 1000);
+    s.calls++;
+    if (late >= 0) { s.late = late; s.lateMax = Math.max(s.lateMax, late); console.debug(`Hey JARVIS: heard ${late} ms after the call`); }
     return true;
+  }
+  _wakeWin(run) {   // this one heard the call: a second set of runs is not needed any more
+    for (const x of [this._wakeOld, this._wakeRun]) if (x && x !== run) x.end();
+    this._wakeOld = null;
+    this._wakeRun = run;
+  }
+  _wakeHas(run, sec) {   // every wake run has started, and has had this much sound
+    const on = !run || run.over ? [] : run.legs ? run.legs.filter((x) => !x.dead) : [run];
+    return !!on.length && on.every((x) => x.hid !== null && (x.at || 0) >= sec * (this._wakeMic?.ctx.sampleRate || 0));
+  }
+  _wakeUp(run) {   // all started: the ones before them stop. Not at once: a slow wake word service can still name a call of a moment ago
+    const old = this._wakeOld;
+    if (old && run === this._wakeRun && this._wakeHas(run, 0)) setTimeout(() => {
+      if (this._wakeOld !== old) return;
+      this._wakeOld = null;
+      old.end();
+    }, this._wakeLinger ?? 2000);
+    this._wakeTick();
+  }
+  // the ear's look, and how long nothing listened. _wakeStats: numbers only, read in the browser's console, like the debug lines
+  _wakeTick() {
+    const s = this._wakeStats = this._wakeStats || { calls: 0, late: 0, lateMax: 0, gaps: 0, gap: 0, gapMax: 0 };
+    const runs = [this._wakeOld, this._wakeRun], now = performance.now();
+    if (!this._wakeOn || this._wakeHeld) this._wakeGap = null;
+    else if (!this._wakeHot && !runs.some((x) => this._wakeHas(x, 0))) this._wakeGap = this._wakeGap ?? now;
+    else if (this._wakeGap != null) {
+      const ms = Math.round(now - this._wakeGap);
+      this._wakeGap = null;
+      if (ms >= 20) { s.gaps++; s.gap = ms; s.gapMax = Math.max(s.gapMax, ms); console.debug(`Hey JARVIS: no run for ${ms} ms`); }
+    }
+    const warm = runs.some((x) => this._wakeHas(x, 2));
+    if (warm === !!this._wakeWarm) return;
+    this._wakeWarm = warm;
+    this._wakeShow();
   }
 
   // jh-ha-up-731: false while Home Assistant starts (or cannot be asked): no voice run then, or its start-up waits for the run
@@ -3255,14 +3407,14 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   _wakeRepick() {   // another assistant was picked: a command being heard is finished first
     const run = this._wakeRun;
     if (!run || run.hot) return;
-    run.end();
-    this._wakeRun = null;
+    this._wakePause();
     this._wakeSync();
   }
 
   async _wakeStart(conn) {
-    const run = { t0: Date.now(), hid: null, unsub: null, over: false, hot: false };
+    const run = { conn, at: 0, t0: Date.now(), hid: null, unsub: null, over: false, hot: false };
     this._wakeRun = run;
+    this._wakeTick();
     const gone = () => this._wakeRun !== run;
     run.end = () => {
       if (run.over) return;
@@ -3273,6 +3425,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       run.hid = null;
       if (run.unsub) { const u = run.unsub; run.unsub = null; Promise.resolve().then(u).catch(() => {}); }
       for (const leg of run.legs || []) this._wakeDrop(conn, leg);
+      this._wakeTick();
     };
     let [up, row] = await Promise.all([this._jhHaUp(), this._chatPipelineRow()]);   // jh-ha-up-731
     if (gone()) return;
@@ -3287,6 +3440,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     if (gone()) return;
     const follow = heard.length > 1 || (heard.length === 1 && !ear?.wake_word_entity);   // jh-wake-calls-746
     if (!follow && ear && !ear.wake_word_entity) { this._wakeSet(false, this._wakeNone(), true); return; }
+    this._wakeWordIds = (follow ? heard : [ear]).map((x) => x?.wake_word_id).filter(Boolean);
     this._wakeNames = (follow ? heard : [ear]).map((x) => this._wakeName(x?.wake_word_id)).filter(Boolean);
     this._wakeShow();   // jh-r33-wake-persist (step 177): persist off when no entity, same as missing engine
     if (!(await this._wakeOpen(conn, gone)) || gone()) return;
@@ -3301,10 +3455,13 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           run.at = 0;
           this._wakeKeep(run, run.hold, this._wakeMic.ctx.sampleRate);
           run.hold = null;
-        }
+        } else if (run.hid !== null && !run.hot) this._wakePrime(conn, run);
+        this._wakeUp(run);
       }
       else if (ev.type === "wake_word-end") {
         if (!Object.keys(ev.data?.wake_word_output || {}).length) return;   // the audio ended and nothing was heard
+        if (!this._wakeCall(run, ev.data.wake_word_output.timestamp ?? Infinity)) { this._wakeAgain(run); return; }
+        this._wakeWin(run);
         run.hot = true;
         run.hotAt = Date.now();
         this._wakeMark(true);
@@ -3335,7 +3492,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         }
         run.hid = null;
       } else if (ev.type === "stt-end") {
-        const said = (ev.data?.stt_output?.text || "").trim(), text = this._wakeStrip(said, run.word);
+        const said = (ev.data?.stt_output?.text || "").trim(), bare = this._wakeStrip(said, run.word), text = this._wakeCalls(bare) ? "" : bare;
         // Speech-to-text invents a short word such as "Okay." from silence: a lone filler word is not a command.
         // The same for the closing words of films and videos it was trained on.
         if (!/[\p{L}\p{N}]/u.test(text) || /^(ok(ay)?|thank you|thanks|you|bye|yeah|hmm+|uh+|um+)[.!?]*$/i.test(text)
@@ -3360,19 +3517,25 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       const unsub = await conn.subscribeMessage((ev) => { if (mine === asked) onEvent(ev); }, msg, { resubscribe: false });
       if (run.over || mine !== asked) Promise.resolve().then(unsub).catch(() => {}); else run.unsub = unsub;
     };
-    if (then && !follow) { run.past = []; run.at = 0; }   // what was sent, with the number of samples up to the end of each piece
+    if (!follow) run.past = [];   // what was sent, with the number of samples up to the end of each piece
     try {
       if (follow) await this._wakeLegs(conn, run, heard, onEvent, (pipe) => { then = pipe; });
       else await listen({ type: "assist_pipeline/run", pipeline: ear?.id, start_stage: "wake_word", end_stage: "stt",
         input: { sample_rate: Math.round(this._wakeMic.ctx.sampleRate), timeout: 0, ...this._jhAudio(this._wakeMic.ctx.sampleRate) }, timeout: 300 });
       if (run.over) return;
       // HA ends a run at its timeout, wherever the person is in a sentence. A fresh run before that keeps a command whole.
-      run.turn = setTimeout(() => {
-        if (run.over || run.hot) return;
-        run.end();
-        this._wakeRun = null;
-        this._wakeSync();
-      }, this._wakeTurn ?? 270000);
+      // The ones before it listen until it has started.
+      run.renew = (ms) => {
+        clearTimeout(run.turn);
+        run.turn = setTimeout(() => {
+          if (run.over || run.hot || this._wakeRun !== run) return;
+          this._wakeOld?.end();
+          this._wakeOld = run;
+          this._wakeRun = null;
+          this._wakeSync();
+        }, ms);
+      };
+      run.renew(this._wakeTurn ?? 270000);
     } catch (err) { if (!run.over) this._wakeError(run, err?.code, err?.message || String(err)); }
   }
 
@@ -3417,12 +3580,16 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     const fail = (leg, code, message) => {
       const soft = ["wake-word-timeout", "timeout", "duplicate_wake_up_detected", "wake_word_detection_aborted", "stt-no-text-recognized"];
       // one assistant that cannot hear does not deafen the ear; the last one is handled as ever
-      if (!soft.includes(code) && legs.some((x) => x !== leg && !x.dead)) this._wakeDrop(conn, leg);
+      if (!soft.includes(code) && legs.some((x) => x !== leg && !x.dead)) { this._wakeDrop(conn, leg); this._wakeUp(run); }
       else this._wakeError(run, code, message);
     };
     const on = (leg, ev) => {
       if (leg.dead || run.over || run.legs !== legs) return;
-      if (ev.type === "run-start") leg.hid = ev.data?.runner_data?.stt_binary_handler_id ?? null;
+      if (ev.type === "run-start") {
+        leg.hid = ev.data?.runner_data?.stt_binary_handler_id ?? null;
+        if (leg.hid !== null) this._wakePrime(conn, leg);
+        this._wakeUp(run);
+      }
       else if (ev.type === "wake_word-end") {
         if (!Object.keys(ev.data?.wake_word_output || {}).length) return;
         for (const x of legs) if (x !== leg) this._wakeDrop(conn, x);
@@ -3507,6 +3674,13 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     run.hold = run.hold || new Int16Array(0);
     run.scan = { at: 0, from: 0, loud: 0, quiet: 0 };
     this._wakeListen(run);
+  }
+  _wakeCalls(text) {   // jh-only-calls-971: nothing in it but wake calls, of whichever assistant
+    for (let was = ""; text && text !== was;) {
+      was = text;
+      for (const id of this._wakeWordIds || []) text = this._wakeStrip(text, id);
+    }
+    return !text;
   }
   _wakeStrip(text, word) {   // the text without the wake call at its start, also when it is written a little differently
     const plain = (t) => t.normalize("NFD").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
@@ -3598,7 +3772,10 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       this._wakeSet(false, this._wakeNone(), true);   // jh-r33-wake-persist (step 177): persist the off-state so a missing engine never loops on reload
       return;
     }
-    if (code === "duplicate_wake_up_detected") this._wakeElsewhere();
+    if (code === "duplicate_wake_up_detected") {
+      if (this._wakeMic) this._wakeMic.from = this._wakeMic.pos;   // that call is answered there: no new run may hear it again
+      this._wakeElsewhere();
+    }
     const soft = ["wake-word-timeout", "timeout", "duplicate_wake_up_detected", "wake_word_detection_aborted", "stt-no-text-recognized"].includes(code);
     if (!soft && !this._wakeWarned) {
       this._wakeWarned = true;
@@ -3610,12 +3787,22 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   // Listen again after a wait that grows while runs keep ending early. Ordinary endings stay within a few seconds.
   _wakeAgain(run, hard) {
     run.end();
+    const old = this._wakeOld;
+    if (old === run) { this._wakeOld = null; return; }   // the new ones are on their way
     if (this._wakeRun === run) this._wakeRun = null;
+    if (old && !old.over && !this._wakeRun) {   // the new ones did not start: the ones before them go on, and it is tried again
+      this._wakeOld = null;
+      this._wakeRun = old;
+      old.renew(this._wakeRetry ?? 10000);
+      this._wakeTick();
+      return;
+    }
     this._wakeMark(false);
-    if (Date.now() - run.t0 > 10000) this._wakeFails = 0;
+    const called = run.hot && !hard;   // a call was heard, but no command: at once
+    if (called || Date.now() - run.t0 > 10000) this._wakeFails = 0;
     const fails = this._wakeFails || 0;
-    this._wakeFails = fails + 1;
-    this._wakeLater(Math.min(hard ? 30000 : 4000, (this._wakeBase ?? 500) * 2 ** fails));
+    if (!called) this._wakeFails = fails + 1;
+    this._wakeLater(called ? 0 : Math.min(hard ? 30000 : 2000, (this._wakeBase ?? 500) * 2 ** fails));   // 2 s: what is kept covers it
   }
 
   _chatIcon(path) { return `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="${this._esc(path)}"/></svg>`; }
@@ -5758,7 +5945,11 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   // Parse a comma-separated settings field into a clean list — trimmed, blanks
   // dropped (settings-audit list overrides, 9.166.0). "a, b , ,c" -> ["a","b","c"].
   _cfgCsv(raw) {
-    return String(raw == null ? '' : raw)
+    const text = String(raw == null ? '' : raw).trim();
+    if (text.startsWith('[')) {   // jh-listval-940: a pasted JSON list
+      try { const l = JSON.parse(text); if (Array.isArray(l)) return l.map(s => String(s).trim()).filter(Boolean); } catch (e) { /* not JSON */ }
+    }
+    return text
       .split(',')
       .map(s => s.trim())
       .filter(Boolean);
@@ -13174,12 +13365,23 @@ ${this._renderExcludedEntities(d)}
         el.className = "jh-hls";
         el.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:block;";
         el.hass = this._hass; el.stateObj = st; el.muted = true; el.controls = false; el.fitMode = "contain";
+        this._jhNoPoster(el);
         h.el = el;
         feed.prepend(el);
         h.check = setInterval(() => this._jhHlsCheck(h), 1000);
       } catch (e) { fail(); }
     })();
     return true;
+  }
+  // jh-poster-941: while Home Assistant's stream element has no address of a still yet (or gets none), its player would ask the server for
+  // "undefined". It gets an empty picture instead; a real address goes through as it is.
+  _jhNoPoster(el) {
+    const NONE = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    let d = null;
+    for (let o = Object.getPrototypeOf(el); o && !d; o = Object.getPrototypeOf(o)) d = Object.getOwnPropertyDescriptor(o, "_posterUrl");
+    if (!d || !d.get || !d.set) return;   // another version of the element
+    Object.defineProperty(el, "_posterUrl", { configurable: true, get() { return d.get.call(this); }, set(v) { d.set.call(this, v || NONE); } });
+    el._posterUrl = NONE;
   }
   _jhHlsVideo(root, d) {
     d = d || 0;
@@ -13220,6 +13422,25 @@ ${this._renderExcludedEntities(d)}
     try { if (h.el) h.el.remove(); } catch (e) {}
     const img = this.shadowRoot && this.shadowRoot.querySelector("#cam-feed > img");
     if (img) img.style.display = "";
+  }
+  // jh-camwait-942: says that the first picture is on its way; goes as soon as a picture or another note is there
+  _jhCamWait(entity) {
+    clearInterval(this._jhCamWaitT);
+    const box = () => this.shadowRoot && this.shadowRoot.getElementById("cam-feed"), feed = box(), t0 = Date.now();
+    const drop = () => { if (feed) feed.querySelectorAll(".cam-wait").forEach((n) => n.remove()); };
+    drop();
+    this._jhCamWaitT = setInterval(() => {
+      const img = feed && feed.querySelector("img"), r = this._jhRtc, h = this._jhHls;
+      const seen = (img && img.style.display !== "none" && img.naturalWidth > 0) || (r && r.playing) || (h && h.playing);
+      if (!feed || feed !== box() || this._activeCam !== entity || this._jhCamAway() || seen || feed.querySelector(".cam-none")) {
+        clearInterval(this._jhCamWaitT); this._jhCamWaitT = null;
+        drop();
+      } else if (Date.now() - t0 >= 1500 && !feed.querySelector(".cam-wait")) {
+        const n = document.createElement("div");
+        n.className = "cam-wait"; n.textContent = "Loading...";
+        feed.appendChild(n);
+      }
+    }, 500);
   }
   _jhStreamWait() { return 12000; }   // jh-cam-wait-236 (step 236): the MJPEG tier's first-frame window (weak Wi-Fi: ~6 s)
   // jh-cam-wait-236: the footer's tier label, where the footer has one
@@ -13846,6 +14067,7 @@ ${this._renderExcludedEntities(d)}
         if (_jhHeavy || _jhPin === "stills") this._jhLiveStills(entity);   // jh-r36-feed-lowlag: straight to the sized stills; jh-cam-pin-497: or chosen
         else { this._armCamWatchdog(entity, img, "stream", this._jhStreamWait()); this._jhLowLagWatch(entity, src, img); }
       }
+      this._jhCamWait(entity);   // jh-camwait-942
       if (_jhPin === "auto") this._jhRtcTry(entity, src, img);   // jh-rtc (step 155): WebRTC when Home Assistant offers it; jh-cam-pin-497: AUTO only
     }
     if (stripEl && this._camMode !== "jarvis") {
@@ -19265,6 +19487,8 @@ ${this._renderExcludedEntities(d)}
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     color: var(--text-faint); font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.1em;
   }
+  .cam-wait { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none;
+    color: var(--text-dim); font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.1em; }
   .cam-vig { position: absolute; inset: 0; z-index: 3; pointer-events: none;
     background: radial-gradient(ellipse 78% 80% at 50% 46%, transparent 55%, rgba(0,0,0,0.7) 100%); }
   /* jh-r34-cam-scan (step 178): .cam-scan rule removed */

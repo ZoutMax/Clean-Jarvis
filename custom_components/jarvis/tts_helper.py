@@ -327,6 +327,7 @@ async def async_announce(
     use_announce: bool = True,
     context: str = "chat",
     person: str | None = None,   # jh-speak-191: a message for one person is never spoken on room speakers
+    robot: bool = False,   # jh-robot-951: in the voice of the VIRTUAL AI tab's robot (robot_voice.py)
 ) -> bool:
     """
     Speak text via tts_entity to the given speaker list. No-op if either empty.
@@ -411,6 +412,12 @@ async def async_announce(
     # so every path speaks in the chosen voice, not just Piper (issue #400).
     opts = voice_options(hass, tts_entity, _rcs)
     lang = voice_language(hass, tts_entity, _rcs)
+
+    if robot:   # jh-robot-951: the same speakers; when it cannot be made, the normal voice below
+        from . import robot_voice
+        soon = {"wait": robot_voice.CONFIRM_WAIT} if context == "confirm" else {}   # the answer's window is running
+        if await robot_voice.play(hass, text, tts_entity, lang, opts, speakers, **soon):
+            return True
 
     service_data = {
         "media_player_entity_id": list(speakers),

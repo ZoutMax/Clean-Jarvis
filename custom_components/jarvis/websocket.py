@@ -67,6 +67,8 @@ def async_register(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_forget_knowledge)
         from .virtual_ai import register as _jh_vai723   # jh-virtualai-723: the log of the VIRTUAL AI tab
         _jh_vai723(hass)
+        from .robot_voice import register as _jh_rv951   # jh-robot-951
+        _jh_rv951(hass)
         from .ear_yield import register as _jh_ear747   # jh-ear-yield-747
         _jh_ear747(hass)
         from .coder_api import register as _jh_coder716   # jh-coder-716: the Coder tool set and its commands
@@ -175,6 +177,12 @@ def _runtime_opt(hass: HomeAssistant, entry, key: str, default=None):
     config.json → options → data → default)."""
     from . import jarvis_config
     return jarvis_config.runtime_get(hass, entry, key, default)
+
+
+def _jh_list(value) -> list:
+    """jh-listval-940: a list setting for the panel, never the characters of a text."""
+    from .jarvis_config import list_value
+    return list_value(value) or []
 
 
 def _as_csv(v) -> str:
@@ -1420,7 +1428,7 @@ async def ws_get_panel_data(
                 # surfaced here. ──
                 "observer_quiet_start": quiet_start,
                 "observer_quiet_end": quiet_end,
-                "bedroom_areas": list(bedroom_areas or []),
+                "bedroom_areas": _jh_list(bedroom_areas),
                 "broadcast_group": broadcast_group,
                 # ── Issue #400 settings ──
                 # (arrival_greeting_enabled is surfaced once, with its canonical
@@ -1428,7 +1436,7 @@ async def ws_get_panel_data(
                 # emitted True was removed in the 9.166.0 panel settings audit.)
                 "arrival_min_away_minutes": int(_runtime_opt(hass, entry, "arrival_min_away_minutes", 10) or 0),
                 "quiet_hours_push_critical_only": bool(_runtime_opt(hass, entry, "quiet_hours_push_critical_only", False)),
-                "presence_only_entities": list(_runtime_opt(hass, entry, "presence_only_entities", []) or []),
+                "presence_only_entities": _jh_list(_runtime_opt(hass, entry, "presence_only_entities", [])),
                 "proactive_questions_interactive": bool(_runtime_opt(hass, entry, "proactive_questions_interactive", True)),
                 "directive_preset": str(_runtime_opt(hass, entry, "directive_preset", _DEF_DIR_PRESET)
                                         or _DEF_DIR_PRESET),
@@ -1532,7 +1540,7 @@ async def ws_get_panel_data(
                 "pattern_learn_motion": bool(_runtime_opt(hass, entry, "pattern_learn_motion", False)),
                 "suggest_garage_confirmation": bool(_runtime_opt(hass, entry, "suggest_garage_confirmation", False)),
                 "operational_mode_auto": bool(_runtime_opt(hass, entry, "operational_mode_auto", True)),
-                "lab_areas": _runtime_opt(hass, entry, "lab_areas", []) or [],
+                "lab_areas": _jh_list(_runtime_opt(hass, entry, "lab_areas", [])),
                 "movie_area": str(_runtime_opt(hass, entry, "movie_area", "") or ""),
                 "movie_media_player": str(_runtime_opt(hass, entry, "movie_media_player", "") or ""),
                 "movie_dim_pct": int(_runtime_opt(hass, entry, "movie_dim_pct", 15) or 15),
@@ -3540,6 +3548,13 @@ async def ws_update_config(
         except ValueError as exc:
             connection.send_error(msg["id"], "invalid_" + key, str(exc))
             return
+    if value is not None:   # jh-listval-940: a list setting is stored as a list, also when a text comes in
+        from .jarvis_config import LIST_KEYS, list_value
+        if key in LIST_KEYS:
+            value = list_value(value)
+            if value is None:
+                connection.send_error(msg["id"], "invalid_" + key, "A list is expected, or names with a comma between them")
+                return
     if key == "location_sharing":   # Jarvis Home patch (2026-11-15): household or private
         try:
             from .presence import jh_clean_sharing
@@ -5716,6 +5731,8 @@ async def ws_announce(
     target_speakers = [str(s).strip() for s in raw_speakers if str(s).strip()]
     if single_speaker and single_speaker not in target_speakers:
         target_speakers.append(single_speaker)
+    from . import robot_voice   # jh-robot-951: asked by a page that shows the robot: in its voice
+    robot = {"robot": True} if robot_voice.asked(hass) else {}
     try:
         from . import relay
         res = await relay.async_relay(
@@ -5724,6 +5741,7 @@ async def ws_announce(
             text,
             jh_sender or str(msg.get("from", "")).strip() or None,   # jh-announce-727: a member's own name only
             speakers=target_speakers or None,
+            **robot,
         )
         if res.get("success"):
             # Don't log the user-typed recipient — the debug log is readable by

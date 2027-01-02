@@ -108,7 +108,8 @@ def presence_note(person: Optional[dict]) -> str:
 
 async def async_relay(hass, to_name: str, message: str,
                       from_name: Optional[str] = None,
-                      speakers: Optional[list[str]] = None) -> dict:
+                      speakers: Optional[list[str]] = None,
+                      robot: bool = False) -> dict:   # jh-robot-951
     """Announce a message for ``to_name`` on the household speakers, or on the
     explicit ``speakers`` (media_player entity_ids) chosen from the panel.
 
@@ -158,7 +159,7 @@ async def async_relay(hass, to_name: str, message: str,
     try:
         from .tts_helper import async_announce
         delivered = await async_announce(hass, text, tts_entity, speakers,
-                                         context="announcement")
+                                         context="announcement", **({"robot": True} if robot else {}))
     except Exception as exc:
         return {"success": False, "error": f"announcement failed: {exc}"}
     if not delivered:

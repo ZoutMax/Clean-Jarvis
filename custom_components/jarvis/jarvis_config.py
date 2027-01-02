@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from pathlib import Path
 from typing import Any, Optional
@@ -46,6 +47,76 @@ def set_config_path(path: str | Path) -> None:
     if new_path != CONFIG_PATH:
         CONFIG_PATH = new_path
         _loaded = False
+
+
+# jh-listval-940: the settings that are a list of ids or names and that the panel saves as a list
+LIST_KEYS = frozenset((
+    "presence_only_entities", "outdoor_areas", "outdoor_entities", "indoor_entities", "voice_confirm_entities",
+    "energy_mode_bump", "tts_premium_contexts", "bedroom_areas", "lab_areas"))
+_LIST_TOLD: set = set()   # list settings named in the log because they cannot be read
+
+
+def _json_list(text: str) -> Optional[list]:
+    try:
+        out = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(out, list) or any(isinstance(x, (list, dict)) for x in out):
+        return None
+    return [str(x).strip() for x in out if x is not None and str(x).strip()]
+
+
+def _is_cut(value) -> bool:
+    """A list that starts as the single characters of a text: no id or name of one character contains such a mark."""
+    run = []
+    for x in value:
+        if not isinstance(x, str) or len(x) != 1:
+            break
+        run.append(x)
+    return len(run) > 1 and (run[0] == "[" or (len(run) == len(value) and any(c in run for c in ',."')))
+
+
+def list_value(value) -> Optional[list]:
+    """What a list setting means: a list is itself; a JSON text of a list, a comma-separated text and either of them cut into single
+    characters are turned back into the list. None when it cannot be read."""
+    if isinstance(value, (list, tuple)):
+        if not _is_cut(value):
+            return list(value)
+        n = next((i for i, x in enumerate(value) if not isinstance(x, str) or len(x) != 1), len(value))
+        text, rest = "".join(value[:n]), list(value[n:])   # rest: what was typed behind the characters
+        if text.startswith("["):
+            out = _json_list(text)
+            if out is None:   # saved once more by the panel: the commas and spaces were lost
+                out = _json_list(text.replace('""', '","'))
+            return None if out is None else out + rest
+        parts = [p.strip() for p in text.split(",")]
+        ok = all(parts) and (len(parts) > 1 or re.fullmatch(r"!?[a-z0-9_*?]+\.[a-z0-9_*?]+", text))
+        return parts if ok and not any(c in text for c in '[]{}"') else None
+    if isinstance(value, str):
+        text = value.strip()
+        if text[:1] in ("[", "{") or '"' in text:
+            return _json_list(text)
+        return [p.strip() for p in text.split(",") if p.strip()]
+    return None
+
+
+def _repair_lists(cfg: dict) -> bool:
+    """The stored list settings that are no list any more, turned back into one. One that cannot be read stays as it is."""
+    fixed = []
+    for key in LIST_KEYS:
+        value = cfg.get(key)
+        if not (isinstance(value, str) and value.strip()) and not (isinstance(value, list) and _is_cut(value)):
+            continue
+        out = list_value(value)
+        if out is not None:
+            cfg[key] = out
+            fixed.append(key)
+        elif key not in _LIST_TOLD:
+            _LIST_TOLD.add(key)
+            _LOGGER.warning("JARVIS config: the setting %s is not a list and cannot be read; choose it again in Settings", key)
+    if fixed:
+        _LOGGER.warning("JARVIS config: repaired the list setting(s) %s", ", ".join(sorted(fixed)))
+    return bool(fixed)
 
 
 def _ensure_dir():
@@ -78,6 +149,7 @@ def load() -> dict:
     crashing setup (v6.48.0 — a hand-edited config took the panel down)."""
     global _cache, _loaded, last_load_error
     _ensure_dir()
+    repaired = False
     with _lock:
         last_load_error = None
         try:
@@ -86,6 +158,10 @@ def load() -> dict:
                     data = json.load(f)
                 if isinstance(data, dict):
                     _cache = data
+                    try:   # jh-listval-940: a fault in the repair never costs the stored settings
+                        repaired = _repair_lists(_cache)
+                    except Exception as exc:  # noqa: BLE001
+                        _LOGGER.warning("JARVIS config: the list settings were not repaired: %s", type(exc).__name__)
                 else:
                     _cache = {}
                     _sideline_corrupt(
@@ -105,6 +181,8 @@ def load() -> dict:
             _LOGGER.warning("JARVIS config load error: %s", exc)
             _cache = {}
             _loaded = True
+    if repaired:
+        save()
     return dict(_cache)
 
 

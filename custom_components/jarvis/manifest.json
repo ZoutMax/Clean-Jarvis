@@ -3,6 +3,8 @@
   "name": "JARVIS AI Assistant",
   "after_dependencies": [
     "conversation",
+    "assist_satellite",
+    "ffmpeg",
     "tuya",
     "zha",
     "homeassistant",
@@ -44,5 +46,5 @@
     "anthropic>=0.39.0",
     "pypdf>=4.0.0"
   ],
-  "version": "1.0.30"
+  "version": "1.0.31"
 }

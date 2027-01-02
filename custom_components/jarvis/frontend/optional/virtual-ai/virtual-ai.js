@@ -10,8 +10,17 @@
 //             of a sentence comes from the length of the voice, else from a speaking rate. Nods, brows, eyes and a slight tilt go with it
 //   eyes      left a machine with a red light, right a human eye: a blue iris painted on a canvas, its pupil follows the state (step 741)
 //             and has the light and the colour of the machine, in every view (step 930)
-//   me        the button ME (step 750): the whole head as the dark face of the right half, mirrored, without net, dots and lines; per login. All that moves or lights is the same in every view
+//   me        the button ME (step 750): the whole head as the dark face of the right half, mirrored, without net, dots and lines; per login. All that moves or lights is the same in every view, but the normal head turns
+//             and tilts only 0.6 as far (HALF): its middle line stands still
 //   you       the button YOU (step 753): the same for the left half: the net and the machine's eye on both halves; it and ME release each other
+//   robot     a press on the word of the state (step 950) puts a small robot in the place of the head and its voice, and back; per login. It is
+//             made here of simple shapes (class Robot): two barrels with lenses, which tilt and rise like eyebrows, give its expressions (MIMIC).
+//             The answers that this page plays go through an effect then (class RobotVoice); otherwise nothing of it is in the sound's way;
+//             What this page makes him say on other devices gets the same voice from the server (step 951: _robotSays, robot_voice.py)
+//   mien      one list of expressions and short movements (step 955) for every look: the names of FACES and GESTURES. What causes one never
+//             asks which look is there (_wear, _act); each look has its own way to show it: the heads FACES, POSTURE and MOVES, the robot
+//             MIMIC and ROBOT_MOVES, and every part of it is held by another one (joints) and goes only where its joint lets it (moves). setExpression(name) of this element shows one for a while; the address ?expr=name, or ?expr=all for
+//             all in turn, shows them on the robot, with &look=normal, me or you on that head
 //   breath    he breathes (step 751), in every view: the head rises a little and leans back with the inhale; the pattern follows his expression
 //             (AIR), and while he speaks he breathes in between the sentences
 //   log       jarvis/virtual_ai_subscribe (virtual_ai.py decides who sees what, sends each change, and after it the moods of an answer, from
@@ -46,21 +55,69 @@
   // points, how open to the light each is, the four-sided faces, the units of the rig (which points move and how far), and the landmarks
   // and drawn lines, each tied to the skin so that they move with it
   const RIG = ["jaw", "smile", "frown", "upper", "lower", "pucker", "round", "wide", "press", "grin", "browDown", "browLeft", "browRight", "browIn", "closed", "open", "squint"];
+  // step 955: more units, made of those (one side, or the middle only) and of soft regions of the skin (loadMesh). At 0 they move nothing
+  const MORE = ["downLeft", "downRight", "smileLeft", "smileRight", "closedLeft", "closedRight", "squintLeft", "squintRight", "tight", "liftLeft", "liftRight", "inner", "cheek", "nose", "chin", "knit"];
+  const UNITS = RIG.concat(MORE);
   const MOST = 1.6;   // a unit never goes further than this
   const SEEN = 0.01;  // a smaller change of a unit is not worth working the face out again
-  // every expression is a blend of those units; the server answers with the first nine words (virtual_ai.py MOODS)
+  // every expression is a blend of those units, after how the muscles of a face do it: brows (inner, outer, knit), lids, cheeks, nose, corners
+  // of the mouth, lips, chin, jaw. The server answers with the first nineteen words (virtual_ai.py MOODS). The same names have AIR, POSTURE
+  // and, for the robot, MIMIC
   const FACES = {
     neutral: {},
-    happy: { smile: 0.95, grin: 0.2, squint: 0.55, browLeft: 0.45, browRight: 0.45 },
-    amused: { smile: 0.85, grin: 0.8, squint: 0.75, browLeft: 0.6, browRight: 0.3 },
-    sorry: { frown: 1.0, browIn: 1.6, closed: 0.14, press: 0.15 },
-    concerned: { browIn: 1.1, browDown: 0.5, frown: 0.45, press: 0.35, squint: 0.2 },
-    surprised: { browLeft: 1.6, browRight: 1.6, browIn: 0.7, open: 1.5, jaw: 0.2, round: 0.2 },
-    thinking: { browDown: 0.45, browRight: 1.5, squint: 0.4, press: 0.55, frown: 0.15 },
-    serious: { browDown: 1.6, squint: 0.65, press: 0.7, frown: 0.25 },
-    curious: { browLeft: 0.35, browRight: 1.15, browIn: 0.2, open: 0.6, smile: 0.15 },
-    listening: { browLeft: 0.7, browRight: 0.7, browIn: 0.3, open: 0.5 },
+    happy: { smile: 1.0, grin: 0.25, squint: 0.35, cheek: 1.0, liftLeft: 0.35, liftRight: 0.35 },
+    amused: { smile: 0.95, grin: 0.4, squint: 0.55, cheek: 1.3, liftLeft: 0.9, liftRight: 0.1 },
+    sorry: { frown: 0.85, browIn: 0.6, inner: 1.2, open: 0.25, tight: 0.5, chin: 0.3 },
+    concerned: { inner: 0.7, knit: 0.9, frown: 0.45, tight: 0.5, squint: 0.2 },
+    surprised: { liftLeft: 1.3, liftRight: 1.3, inner: 0.6, open: 1.4, jaw: 0.36, round: 0.3 },
+    thinking: { browDown: 0.4, browRight: 1.3, liftRight: 0.9, squint: 0.3, tight: 0.6, frown: 0.2 },
+    serious: { browDown: 1.4, squint: 0.35, tight: 0.7, frown: 0.3 },
+    curious: { liftLeft: 0.3, liftRight: 1.2, browIn: 0.2, open: 0.6, smile: 0.2, jaw: 0.04 },
+    warm: { smile: 0.7, cheek: 0.7, squint: 0.3, inner: 0.7, closed: 0.08 },
+    proud: { smile: 0.75, cheek: 0.5, tight: 0.5, chin: 0.9, closed: 0.3, liftLeft: 0.7, liftRight: 0.7 },
+    relieved: { smile: 0.5, cheek: 0.3, inner: 0.9, closed: 0.6, jaw: 0.07, lower: 0.12 },
+    excited: { smile: 1.05, grin: 0.35, cheek: 0.5, open: 1.1, liftLeft: 1.1, liftRight: 1.1, jaw: 0.06 },
+    confused: { downLeft: 1.3, liftRight: 1.2, inner: 0.3, squintLeft: 0.5, upper: 0.16, frown: 0.45, smileLeft: 0.35, wide: 0.2 },
+    sleepy: { closed: 0.62, liftLeft: 0.5, liftRight: 0.5, jaw: 0.07, frown: 0.15 },
+    shy: { smile: 0.55, smileRight: 0.25, tight: 0.5, cheek: 0.7, inner: 0.7, closed: 0.12 },
+    mischievous: { smileRight: 1.3, smileLeft: 0.15, cheek: 0.4, downLeft: 0.9, liftRight: 1.1, squint: 0.45 },
+    alert: { open: 1.3, liftLeft: 0.7, liftRight: 0.7, jaw: 0.05 },
+    sad: { inner: 1.4, browIn: 0.5, frown: 1.0, chin: 0.7, closed: 0.3, lower: 0.06 },
+    joyful: { smile: 1.25, grin: 0.45, cheek: 1.5, squint: 0.7, liftLeft: 0.8, liftRight: 0.8, jaw: 0.05 },
+    pleased: { smile: 0.65, cheek: 0.6, tight: 0.4, squint: 0.2, closed: 0.1 },
+    interested: { liftLeft: 0.8, liftRight: 0.8, open: 0.7, smile: 0.3, cheek: 0.2 },
+    afraid: { inner: 1.3, liftLeft: 0.8, liftRight: 0.8, knit: 0.7, open: 1.6, wide: 0.8, lower: 0.3, jaw: 0.14 },
+    worried: { inner: 1.2, knit: 1.1, open: 0.5, wide: 0.5, tight: 0.7, frown: 0.5 },
+    doubtful: { knit: 0.5, liftLeft: 0.7, liftRight: 0.4, squint: 0.35, frown: 0.85, chin: 1.1, tight: 0.5 },
+    sceptical: { downLeft: 1.3, liftRight: 1.4, squint: 0.4, squintLeft: 0.2, smileLeft: 0.7, tight: 0.7 },
+    disgusted: { nose: 1.6, upper: 0.34, browDown: 0.9, squint: 0.55, frown: 0.6, cheek: 0.6 },
+    bored: { closed: 0.44, frown: 0.45, smileLeft: 0.4, tight: 0.3, downRight: 0.3 },
+    embarrassed: { tight: 0.4, wide: 1.0, smile: 0.35, smileLeft: 0.3, inner: 1.1, closed: 0.2, squint: 0.2, cheek: 0.7 },
+    determined: { browDown: 1.0, downLeft: 0.2, downRight: 0.2, tight: 0.7, press: 0.3, chin: 1.0, frown: 0.25, squint: 0.35 },
+    angry: { browDown: 1.6, knit: 0.7, open: 0.6, squint: 0.3, nose: 1.0, upper: 0.14, frown: 0.8, lower: 0.1 },
+    pondering: { browDown: 0.8, knit: 0.9, squint: 0.5, pucker: 0.5, chin: 0.4 },
+    focused: { browDown: 0.7, squint: 0.6, tight: 0.4 },
+    listening: { liftLeft: 0.45, liftRight: 0.45, browIn: 0.3, open: 0.5, smile: 0.12 },
+    speaking: { liftLeft: 0.12, liftRight: 0.12, open: 0.1 },
   };
+  // other words for the same, for whoever asks with them (setExpression, the address)
+  const ALSO = { joy: "joyful", tired: "sleepy", affectionate: "warm", tender: "warm", attentive: "listening", startled: "afraid", fear: "afraid", sadness: "sad", apologetic: "sorry", anger: "angry", stern: "serious", disgust: "disgusted",
+    contempt: "sceptical", interest: "interested", confusion: "confused", concentration: "focused", doubt: "doubtful", embarrassment: "embarrassed", pride: "proud", relief: "relieved", boredom: "bored", determination: "determined", playful: "mischievous", "thinking-hard": "pondering", agree: "nod", disagree: "shake" };
+  // what the head and the eyes do with it, where it is not nothing. turn, nod, roll: of the head, rad (turn above 0: to the viewer's right, nod
+  // above 0: down, roll above 0: to the viewer's left); lean: towards the viewer; lookX, lookY: of the eyes, in the units of THINKING_LOOK;
+  // pupil: wider; lamp: the light of the mechanical eye, brighter
+  const POSTURE = {
+    happy: { nod: -0.02, roll: 0.02, lamp: 0.08 }, amused: { nod: 0.03, roll: -0.05, lamp: 0.08 }, sorry: { nod: 0.08, roll: 0.07, lookY: 0.013, lamp: -0.15 }, concerned: { roll: 0.05, lean: 0.12, nod: 0.02 },
+    surprised: { nod: -0.04, lean: -0.1, pupil: 0.1, lamp: 0.15 }, thinking: { roll: -0.03, nod: -0.035, turn: 0.05, lookX: 0.022, lookY: 0.014 }, serious: { nod: 0.03, lean: 0.08 }, curious: { roll: 0.08, lean: 0.12, turn: -0.03, pupil: 0.05 },
+    warm: { roll: 0.06, nod: 0.02, pupil: 0.08 }, proud: { nod: -0.09, lean: -0.05 }, relieved: { nod: 0.05, roll: -0.03, lookY: -0.01, lamp: -0.15 }, excited: { nod: -0.04, lean: 0.15, pupil: 0.1, lamp: 0.2 },
+    confused: { roll: -0.1, turn: 0.04, lookX: -0.02, lookY: 0.006 }, sleepy: { nod: 0.09, roll: 0.05, lookY: -0.02, lamp: -0.35 }, shy: { turn: -0.12, nod: 0.08, roll: -0.04, lookX: -0.036, lookY: -0.026, pupil: 0.05 },
+    mischievous: { turn: -0.09, nod: 0.03, roll: -0.05, lookX: 0.046 }, alert: { nod: -0.05, lean: 0.1, pupil: 0.06, lamp: 0.2 }, sad: { nod: 0.12, turn: -0.03, roll: 0.03, lookY: -0.036, lamp: -0.3 }, joyful: { nod: -0.05, roll: 0.03, lamp: 0.2 },
+    pleased: { nod: 0.02, roll: 0.035 }, interested: { lean: 0.22, nod: 0.02, roll: -0.03, pupil: 0.08, lamp: 0.1 }, afraid: { nod: -0.03, lean: -0.3, turn: 0.05, pupil: 0.14, lamp: 0.1 }, worried: { nod: 0.03, turn: 0.05, roll: 0.02, lookX: -0.03, lookY: -0.006 },
+    doubtful: { roll: 0.08, turn: 0.05, lookX: -0.052, lookY: 0.008 }, sceptical: { turn: 0.09, roll: -0.05, nod: -0.02, lookX: -0.017, pupil: -0.05 }, disgusted: { turn: -0.12, nod: -0.05, roll: 0.03, lean: -0.2, lookX: 0.03, lookY: -0.014, pupil: -0.06 },
+    bored: { roll: -0.1, nod: 0.02, turn: 0.03, lookX: 0.05, lookY: 0.006, lamp: -0.25 }, embarrassed: { turn: 0.08, nod: 0.1, roll: 0.02, lookX: 0.04, lookY: -0.036 }, determined: { nod: 0.05, lean: 0.2, lamp: 0.12 }, angry: { nod: 0.07, lean: 0.18, pupil: -0.08, lamp: 0.2 },
+    pondering: { turn: -0.06, nod: 0.06, roll: 0.03, lookX: -0.046, lookY: -0.026 }, focused: { nod: 0.06, lean: 0.25, pupil: -0.06, lookY: -0.008 }, listening: { roll: 0.035, nod: 0.02, lean: 0.14 },
+  };
+  const EXPRESSIONS = Object.keys(FACES);
   const isFace = (word) => Object.prototype.hasOwnProperty.call(FACES, word);
   const GLOW = { idle: 0.08, listening: 0.4, thinking: 0.5, speaking: 0.45 };
   const BREATH = { idle: [0.52, 0.34, 3.5], listening: [0.72, 0.28, 2.7], thinking: [0.72, 0.28, 2.4], speaking: [0.90, 0.10, 2.8] };   // the red eye: middle, depth, seconds
@@ -79,6 +136,31 @@
     concerned: [16, 0.45, 0, 0.05, 0.8],
     serious: [18, 0.33, 0, 0.03, 1.2],
     sorry: [10, 0.30, 0, 0.10, 1.15],
+    warm: [12, 0.42, 0.04, 0.12, 1.1],
+    proud: [12.5, 0.42, 0.12, 0.06, 1.3],
+    relieved: [10.5, 0.32, 0, 0.16, 1.35],
+    excited: [19, 0.40, 0, 0.03, 1.3],
+    confused: [14, 0.38, 0.06, 0.10, 0.85],
+    sleepy: [9, 0.40, 0, 0.20, 1.25],
+    shy: [15, 0.42, 0.05, 0.08, 0.75],
+    mischievous: [14.5, 0.38, 0.06, 0.08, 1],
+    alert: [16, 0.34, 0.12, 0.04, 0.9],
+    sad: [9.5, 0.30, 0, 0.16, 1.1],
+    joyful: [19, 0.38, 0, 0.03, 1.35],
+    pleased: [13, 0.42, 0, 0.10, 1.1],
+    interested: [14, 0.42, 0.08, 0.08, 0.9],
+    afraid: [19, 0.40, 0.06, 0.02, 0.85],
+    worried: [17, 0.44, 0.04, 0.04, 0.8],
+    doubtful: [13, 0.36, 0.04, 0.14, 0.9],
+    sceptical: [12.5, 0.36, 0, 0.14, 0.95],
+    disgusted: [14, 0.30, 0.06, 0.08, 0.8],
+    bored: [10.5, 0.36, 0, 0.18, 1.2],
+    embarrassed: [16, 0.38, 0.08, 0.06, 0.75],
+    determined: [15, 0.36, 0.06, 0.04, 1.25],
+    angry: [19, 0.36, 0, 0.02, 1.25],
+    pondering: [9.5, 0.42, 0.06, 0.22, 0.85],
+    focused: [11, 0.42, 0.04, 0.16, 0.75],
+    speaking: [13.8, 0.40, 0, 0.10, 1],
   };
   const SPOKEN = [12, 0.12, 0, 0.02], RISE = 0.026, LEAN = 0.011, AIR_EASE = 1.5;
   const soft = (x) => x * x * (3 - 2 * x), chance = (n) => { const x = Math.sin(n * 12.9898 + 4.1) * 43758.5453; return 2 * (x - Math.floor(x)) - 1; };   // chance: -1 to 1, the same for the same n
@@ -91,24 +173,54 @@
     spare: [[1, 0, 0.75], [0, 0.85, 1], [0.55, 0.22, 1], [1, 0.82, 0]] };   // magenta, cyan, violet, yellow
   // EASE: seconds from one colour to the next. TURN: the share of a pulse, from its dimmest point to its brightest, a list's change takes
   const EASE = 0.5, TURN = 0.5, PICK = "jarvis_vai_pipeline", USED = "jarvis_vai_used";   // USED: the other assistants this login asked from here, for CLEAN
-  const VIEWS = { me: "jarvis_vai_me", you: "jarvis_vai_you" };   // the views of the head beside "normal": the class of the button and the saved choice; of two saved ones the first counts
+  const VIEWS = { me: "jarvis_vai_me", you: "jarvis_vai_you" }, ROBOT = "jarvis_vai_robot";   // the views of the head beside "normal": the class of the button and the saved choice; of two saved ones the first counts. ROBOT is over them: without it the view from before is there again
 
   // ------------------------------------------------------------------------------------------ what he says, sentence by sentence (step 738)
   const RATE = 15, PAUSE = 6;   // characters spoken in a second when no voice tells the length; the pause after a sentence, in characters
   const SENTENCES = 12, SENTENCE = 200;   // as virtual_ai.py gives them to the model
   const ATTACK = 0.1, RELEASE = 0.36, SMILE_RELEASE = 0.6;   // seconds: a unit is nearly there after 2.5 of them; nothing snaps
   const NOD = 0.035, TILT = 0.025, ONSET = 0.12, ROOM_FRESH = 45000;   // rad; the rise of the voice that is a stressed syllable; ms: a room's stored answer may be this much older than its voice
-  // a few words per feeling, as whole words or phrases, then what is found anywhere (Thai has no spaces; emoji). The first that fits counts,
-  // so "no problem" is happy before "problem" is a concern
+  // a few words per feeling, as whole words or phrases (an apostrophe parts them), then what is found anywhere (Thai has no spaces; emoji).
+  // The first that fits counts, so "no problem" is happy before "problem" is a concern, and "I did not understand, sorry" is confused
   const HINTS = [
     ["serious", "warning|danger|dangerous|alarm|emergency|smoke|attention|alerte|urgence|fumée|warnung|gefahr|achtung|notfall|waarschuwing|gevaar|let op|noodgeval|advertencia|peligro|alerta|emergencia|attenzione|pericolo|allarme|emergenza", ["\u26a0", "🚨", "อันตราย", "คำเตือน", "ระวัง", "ฉุกเฉิน"]],
-    ["sorry", "sorry|unfortunately|apologies|failed|i cannot|i could not|désolé|désolée|malheureusement|pardon|échoué|leider|entschuldigung|tut mir leid|helaas|het spijt me|lo siento|lamentablemente|desafortunadamente|perdón|mi dispiace|purtroppo|scusa", ["😢", "😞", "ขอโทษ", "ขออภัย", "เสียใจ", "น่าเสียดาย"]],
+    ["confused", "i don t understand|i didn t understand|i do not understand|did you mean|i m confused|could you repeat|je ne comprends pas|je n ai pas compris|voulez vous dire|veux tu dire|pouvez vous répéter|ich verstehe nicht|nicht verstanden|meinst du|meinen sie|ik begrijp het niet|niet begrepen|bedoel je|bedoelt u|no entiendo|no he entendido|quieres decir|non capisco|non ho capito|intendi dire", ["😕", "😵", "ไม่เข้าใจ", "หมายถึง"]],
+    ["relieved", "fortunately|luckily|all clear|phew|solved|resolved|heureusement|ouf|résolu|zum glück|glücklicherweise|behoben|gelöst|gelukkig|opgelost|por suerte|afortunadamente|resuelto|solucionado|per fortuna|fortunatamente|risolto", ["😌", "😮\u200d💨", "โชคดี", "โล่งอก", "แก้ไขแล้ว"]],
+    ["mischievous", "just kidding|kidding|it s a secret|je plaisante|je rigole|c est un secret|nur spaß|kleiner scherz|geheimnis|grapje|geheimpje|es broma|es un secreto|sto scherzando|è un segreto", ["😏", "😈", "😉", "😜", "ล้อเล่น", "ความลับ"]],
+    ["sad", "i m sad|sad news|i miss you|passed away|died|triste|tu me manques|décédé|décédée|traurig|ich vermisse dich|gestorben|verdrietig|ik mis je|overleden|te echo de menos|ha muerto|mi manchi", ["😢", "😭", "💔", "เศร้า", "เสียชีวิต", "คิดถึง"]],
+    ["sorry", "sorry|unfortunately|apologies|failed|i cannot|i could not|désolé|désolée|malheureusement|pardon|échoué|leider|entschuldigung|tut mir leid|helaas|het spijt me|lo siento|lamentablemente|desafortunadamente|perdón|mi dispiace|purtroppo|scusa", ["😞", "ขอโทษ", "ขออภัย", "เสียใจ", "น่าเสียดาย"]],
+    ["embarrassed", "oops|whoops|my mistake|oups|au temps pour moi|hoppla|mein fehler|oeps|mijn fout|culpa mía|errore mio", ["😅", "😳", "อุ๊ย"]],
     ["amused", "haha|hahaha|hihi|lol|funny|joke|mdr|blague|drôle|lustig|witz|grappig|jaja|jajaja|chiste|gracioso|ahah|barzelletta|divertente", ["😂", "🤣", "😄", "😆", "ฮ่าฮ่า", "ตลก"]],
+    ["shy", "you flatter me|you re too kind|you are too kind|i m blushing|tu me flattes|trop gentil|je rougis|du schmeichelst mir|zu freundlich|ich werde rot|je vleit me|te aardig|ik bloos|me halagas|demasiado amable|me sonrojo|mi lusinghi|troppo gentile|arrossisco", ["☺", "🙈", "เขิน", "ชมเกินไป"]],
+    ["sleepy", "good night|goodnight|sleep well|sweet dreams|bonne nuit|dors bien|gute nacht|schlaf gut|schlafen sie gut|goedenacht|welterusten|slaap lekker|buenas noches|que descanses|dulces sueños|buonanotte|buona notte|sogni d oro", ["😴", "🥱", "🌙", "ราตรีสวัสดิ์", "ฝันดี", "นอนหลับ"]],
+    ["joyful", "hooray|hurray|yay|hourra|youpi|hurra|juhu|hoera|joepie|hurra|yupi|urrà|evviva", ["🥳", "ไชโย"]],
+    ["excited", "can t wait|let s go|how exciting|j ai hâte|on y va|ich freue mich auf|los geht s|ik heb er zin in|daar gaan we|qué emoción|qué ganas|vamos allá|non vedo l ora|che emozione|andiamo", ["🤩", "🚀", "ตื่นเต้น"]],
+    ["warm", "good morning|good afternoon|good evening|hello|hi|welcome home|take care|i love you|bonjour|bonsoir|salut|coucou|bienvenue|prends soin|je t aime|guten morgen|guten tag|guten abend|hallo|willkommen zu hause|pass auf dich auf|ich liebe dich|goedemorgen|goedemiddag|goedenavond|hoi|welkom thuis|ik hou van je|hola|buenos días|buenas tardes|bienvenido|bienvenida|cuídate|te quiero|ciao|buongiorno|buonasera|bentornato|bentornata|ti voglio bene", ["❤", "💙", "🥰", "🤗", "สวัสดี", "ยินดีต้อนรับ", "รักคุณ"]],
+    ["proud", "well done|proud|good job|you are great|you re great|you are the best|you re the best|bien joué|fier|fière|tu es génial|tu es le meilleur|gut gemacht|stolz|du bist toll|du bist der beste|goed gedaan|trots|je bent geweldig|je bent de beste|bien hecho|orgulloso|orgullosa|eres genial|eres el mejor|ben fatto|orgoglioso|orgogliosa|sei fantastico|sei il migliore", ["💪", "🏆", "ภูมิใจ", "เก่งมาก"]],
     ["happy", "thanks|thank you|great|congratulations|wonderful|excellent|glad|happy|no problem|welcome|merci|super|génial|félicitations|bravo|avec plaisir|pas de problème|danke|toll|prima|glückwunsch|gerne|kein problem|dankjewel|bedankt|geweldig|gefeliciteerd|graag gedaan|geen probleem|gracias|genial|felicidades|estupendo|ningún problema|grazie|ottimo|complimenti|fantastico|nessun problema", ["🎉", "😊", "🙂", "👍", "ขอบคุณ", "ยินดี", "เยี่ยม", "ดีมาก"]],
-    ["concerned", "problem|worried|worry|careful|leak|problème|inquiet|prudence|souci|sorge|vorsicht|probleem|zorgen|voorzichtig|problema|preocupado|cuidado|preoccupato", ["ปัญหา", "เป็นห่วง", "กังวล"]],
+    ["determined", "leave it to me|count on me|i will make sure|compte sur moi|comptez sur moi|je m en occupe|verlass dich auf mich|ich kümmere mich|reken op mij|ik regel het|cuenta conmigo|yo me encargo|conta su di me|ci penso io", ["ไว้ใจ", "จัดการให้"]],
+    ["afraid", "scary|frightening|effrayant|j ai peur|gruselig|ich habe angst|griezelig|ik ben bang|da miedo|tengo miedo|spaventoso|ho paura", ["😱", "😨", "น่ากลัว"]],
+    ["disgusted", "yuck|disgusting|beurk|dégoûtant|igitt|eklig|ekelhaft|bah|walgelijk|qué asco|asqueroso|che schifo|disgustoso", ["🤢", "🤮", "แหวะ", "ขยะแขยง"]],
+    ["concerned", "problem|worried|worry|careful|leak|not responding|offline|unavailable|problème|inquiet|prudence|ne répond pas|hors ligne|indisponible|souci|sorge|vorsicht|antwortet nicht|nicht erreichbar|probleem|zorgen|voorzichtig|reageert niet|onbereikbaar|problema|preocupado|cuidado|no responde|sin conexión|preoccupato|non risponde|non disponibile", ["ปัญหา", "เป็นห่วง", "กังวล", "ไม่ตอบสนอง", "ออฟไลน์"]],
+    ["alert", "reminder|doorbell|at the door|detected|time is up|rappel|sonnette|à la porte|détecté|détectée|le temps est écoulé|erinnerung|türklingel|an der tür|erkannt|die zeit ist um|herinnering|deurbel|aan de deur|gedetecteerd|de tijd is om|recordatorio|timbre|en la puerta|detectado|detectada|se acabó el tiempo|promemoria|campanello|alla porta|rilevato|rilevata|il tempo è scaduto", ["🔔", "⏰", "แจ้งเตือน", "ตรวจพบ", "หมดเวลา"]],
     ["surprised", "wow|surprisingly|amazing|unbelievable|incroyable|surprenant|unglaublich|überraschend|ongelooflijk|verrassend|increíble|sorprendente|incredibile", ["😮", "😲", "ว้าว", "ไม่น่าเชื่อ"]],
+    ["doubtful", "i doubt|not certain|i m not sure|je doute|pas certain|je ne suis pas sûr|ich bezweifle|nicht sicher|ik betwijfel|niet zeker|lo dudo|no estoy seguro|ne dubito|non sono sicuro", ["🤨", "ไม่แน่ใจ", "สงสัย"]],
+    ["interested", "interesting|intéressant|interessant|interesante|interessante", ["🧐", "น่าสนใจ"]],
     ["thinking", "maybe|perhaps|probably|i think|let me see|peut être|probablement|je pense|vielleicht|wahrscheinlich|misschien|waarschijnlijk|quizá|quizás|tal vez|probablemente|forse|probabilmente", ["🤔", "อาจจะ", "น่าจะ"]],
   ].map(([word, words, any]) => [word, words.split("|"), any]);
+  // step 955. What the words of a question do to the face that hears them: by the feeling HINTS finds in them
+  const HEARD = { happy: "pleased", proud: "shy", shy: "warm", warm: "warm", sleepy: "sleepy", joyful: "joyful", excited: "excited", amused: "amused", mischievous: "mischievous", serious: "alert", sad: "concerned", sorry: "warm", afraid: "concerned",
+    concerned: "concerned", surprised: "interested", interested: "interested", disgusted: "disgusted", confused: "interested", relieved: "relieved", embarrassed: "amused" };
+  // an answer that begins with yes or no. "No" only when it stands alone: "No one is home" is no refusal
+  const YES = ["yes|yeah|yep|sure|of course|certainly|absolutely|oui|bien sûr|certainement|ja|jawohl|natürlich|selbstverständlich|jazeker|natuurlijk|zeker|sí|claro|por supuesto|sì|certo|certamente", ["ใช่", "ได้ครับ", "ได้ค่ะ", "แน่นอน"]];
+  const NO = ["no|nope|not at all|non|pas du tout|nein|überhaupt nicht|nee|helemaal niet|para nada|per niente", ["ไม่ใช่", "ไม่ครับ", "ไม่ค่ะ", "ไม่ได้"]];
+  const [yes, no] = [YES, NO].map(([words, starts]) => [new RegExp("^(?:" + words + ")(?![\\p{L}\\p{M}'\u2019-])(\\s*(?:[,.!:;\u2026\u2014-]|$))?", "iu"), starts]);
+  // a yes that the next word takes back: "Of course not". "No" and "non" only alone or after "que": "Absolutely no problem" is a yes
+  const NOT = new RegExp("^(?:" + YES[0] + ")\\s+(?:(?:not|nicht|niet|pas)(?![\\p{L}\\p{M}])|(?:que|che) (?:no|non)(?![\\p{L}\\p{M}])|(?:no|non)(?=\\s*(?:[,.!:;\u2026\u2014-]|$)))|^แน่นอน(?:ว่า)?ไม่", "iu");
+  const answers = (sentence) => {   // 1 for yes, -1 for no, else 0
+    const line = String(sentence || "").trim().normalize("NFC"), a = yes[0].exec(line), b = no[0].exec(line);
+    return NOT.test(line) || b && b[1] !== undefined || no[1].some((w) => line.startsWith(w)) ? -1 : a || yes[1].some((w) => line.startsWith(w)) ? 1 : 0;
+  };
   // cut at new lines and after . ! ? or an ellipsis followed by a space: exactly as virtual_ai.py sentences(), or its words would miss
   const pieces = (text) => String(text || "").replace(/([.!?\u2026]+)[ \t\r\u00a0]+/g, "$1\n").split("\n").map((s) => s.trim()).filter(Boolean);
   const sentences = (text) => pieces(text).slice(0, SENTENCES).map((s) => s.slice(0, SENTENCE));
@@ -215,17 +327,46 @@
     for (const k of [...u16(units)]) {
       const id = u16(k), d = real(k * 3), all = new Float32Array(n * 3);
       id.forEach((v, i) => { for (let c = 0; c < 3; c++) all[v * 3 + c] = d[i * 3 + c]; });
+      learn(all);
+    }
+    function learn(all) {
       const move = rounder.of(all, 3), n1 = normals(move.map((x, i) => x + at0[i]), rounder.faces), list = [];
       for (let i = 0; i < move.length / 3; i++) if (Math.abs(move[i * 3]) + Math.abs(move[i * 3 + 1]) + Math.abs(move[i * 3 + 2]) > 1e-4) list.push(i);
       const dp = new Float32Array(list.length * 3), dn = new Float32Array(list.length * 3);
       list.forEach((v, i) => { for (let c = 0; c < 3; c++) { dp[i * 3 + c] = move[v * 3 + c]; dn[i * 3 + c] = n1[v * 3 + c] - n0[v * 3 + c]; } });
       rig.push({ id: Uint16Array.from(list), dp, dn });
     }
+    for (const unit of MORE) {
+      if (PARTS[unit]) { const [of, share] = PARTS[unit], u = rig[RIG.indexOf(of)], dp = new Float32Array(u.dp.length), dn = new Float32Array(u.dn.length); u.id.forEach((v, i) => { const k = share(at0[v * 3]); for (let c = i * 3; c < i * 3 + 3; c++) { dp[c] = u.dp[c] * k; dn[c] = u.dn[c] * k; } }); rig.push({ id: u.id, dp, dn }); continue; }
+      const all = new Float32Array(n * 3);
+      for (let v = 0; v < n * 3; v += 3) for (const [x, y, w, h, dx, dy, dz] of REGIONS[unit]) {   // soft hills, 0 beyond twice their width; not on the back of the head
+        const X = (base[v] - x) / w, Y = (base[v + 1] - y) / h, r = X * X + Y * Y;
+        if (r >= 4 || base[v + 2] < 0.4) continue;
+        const k = Math.exp(-r * 1.2) * (1 - r / 4) ** 2;
+        all[v] += dx * k; all[v + 1] += dy * k; all[v + 2] += dz * k;
+      }
+      learn(all);
+    }
     const corners = u16(points * 3), ties = real(points * 5);   // tied to the skin as it was: the rounder skin lies a little deeper
     for (let i = 0; i < points; i++) for (let c = 0; c < 3; c++) ties[i * 5 + 2 + c] += onSkin(corners, ties, i, c, base, at0, -1);
     return { at: at0, normal: n0, light: rounder.of(open, 1), faces: rounder.faces, rig, points, corners, ties, nodes, look: u16(nodes), net: u16(net * 3), lines: u16(lines * 3) };
   })().catch((e) => { mesh = null; throw e; }));
 
+  // the units of MORE: one side or the middle of a unit of the rig (the two sides together are the whole), and regions of the skin:
+  // [x, y, half width, half height, and how far it goes: x, y, z]
+  const sided = (side) => (x) => soft(Math.min(1, Math.max(0, 0.5 + side * x / 0.16))), PARTS = {
+    downLeft: ["browDown", sided(-1)], downRight: ["browDown", sided(1)], smileLeft: ["smile", sided(-1)], smileRight: ["smile", sided(1)], closedLeft: ["closed", sided(-1)], closedRight: ["closed", sided(1)],
+    squintLeft: ["squint", sided(-1)], squintRight: ["squint", sided(1)], tight: ["press", (x) => Math.exp(-((x / 0.19) ** 2))],
+  };
+  const both = (x, ...a) => [[x, ...a], [-x, a[0], a[1], a[2], -a[3], a[4], a[5]]], brow = (s) => [[0.37 * s, 0.34, 0.20, 0.12, 0.008 * s, 0.080, 0.018], [0.29 * s, 0.48, 0.24, 0.055, 0, 0.010, 0.015], [0.29 * s, 0.575, 0.24, 0.05, 0, 0.004, -0.012]];   // the brow and two folds over it
+  const REGIONS = {
+    liftLeft: brow(-1), liftRight: brow(1),
+    inner: [...both(0.12, 0.34, 0.13, 0.12, -0.004, 0.058, 0.012), [0, 0.48, 0.18, 0.055, 0, 0.010, 0.014], [0, 0.575, 0.19, 0.05, 0, 0, -0.012]],
+    cheek: [...both(0.33, -0.10, 0.15, 0.12, 0.006, 0.046, 0.034), ...both(0.34, 0.085, 0.12, 0.035, 0, 0.018, 0.006)],
+    nose: [...both(0.13, -0.19, 0.07, 0.08, 0.006, 0.040, 0.006), ...both(0.17, -0.02, 0.07, 0.10, -0.004, 0.026, 0.014), [0, 0.20, 0.10, 0.035, 0, -0.010, 0.010]],
+    chin: [[0, -0.74, 0.15, 0.11, 0, 0.044, 0.022], [0, -0.60, 0.15, 0.05, 0, 0.022, 0.022]],
+    knit: [...both(0.15, 0.30, 0.10, 0.07, -0.026, -0.010, 0.012), [0, 0.32, 0.028, 0.09, 0, 0, -0.016]],
+  };
   // one round of Catmull-Clark: four smaller faces for each, and a rounder skin. of(values, k) does it for any k numbers per point
   const refine = (n, quads) => {
     const f = quads.length / 4, edge = new Map(), ends = [], sides = [], on = new Int32Array(f * 4), many = new Uint8Array(n), rim = new Uint8Array(n);
@@ -278,8 +419,9 @@
   };
 
   // The picture is planned on a sheet where the middle line is x = 603 and the head goes from y = 30 to 678: one unit of the sheet is
-  // `scale` pixels, the same for the head and for what is drawn behind it
-  const scale = (w, h) => Math.min(h / 697, w / 590), sheet = (x, y) => [(x - 603) / 324, 1 - (y - 30) / 324];
+  // `scale` pixels, the same for the head and for what is drawn behind it. TALL: the head is this much higher than its mesh, as wide and as
+  // deep as it; the eyes keep their own shape and size. It needs 735 units: its picture goes on below the stage (under), down to the line of the wave
+  const TALL = 1.1, scale = (w, h, under) => Math.min(h / 697, (h + under) / 735, w / 590), sheet = (x, y) => [(x - 603) / 324, 1 - (y - 30) / 324];
   // the eye: the centre of the mechanical one (the human eye is its mirror image) and the radius of the socket; RIM: the middle of the
   // glowing rim and of the frame around the right eye
   const EYE = { x: 0.3372, y: 0.1761, z: 0.8493, r: 0.1565 }, RIM = [0.347, 0.18];
@@ -290,7 +432,7 @@
   const LIGHT = HUE + `
     vec3 violet(vec3 p) { float v = smoothstep(0.62, 1.0, p.y) + smoothstep(-0.42, -0.78, p.y) + exp(-pow((p.x + 0.13) * 11.0, 2.0) - pow((p.y + 0.28) * 7.0, 2.0)); return mix(vec3(0.22, 0.33, 1.0), vec3(0.60, 0.24, 1.0), clamp(v, 0.0, 1.0)); }
     uniform float red; float ember(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / vec2(0.165, 0.125); return red * exp(-dot(d, d)); }
-    bool orbit(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / ${EYE.r}; return dot(d, d) < 0.97 && p.z < ${EYE.z} + 0.146 * sqrt(1.0 - dot(d, d)); }   // the red eye's light on the skin and the net around it
+    bool orbit(vec3 p) { vec2 d = (p.xy - vec2(-${EYE.x}, ${EYE.y})) / vec2(${EYE.r}, ${EYE.r / TALL}); return dot(d, d) < 0.97 && p.z < ${EYE.z} + 0.146 * sqrt(1.0 - dot(d, d)); }   // the red eye's light on the skin and the net around it
     uniform float you; uniform vec3 lampL; uniform vec3 lampR;
     vec3 leftward(vec3 p) { return you > 0.5 ? vec3(-abs(p.x), p.yz) : p; }   // the place on the left half
     vec3 lampAt(float x) { return mix(lampL, lampR, you * smoothstep(-0.25, 0.0, x)); }   // the lamp that shines on the dotted half there`;
@@ -474,17 +616,538 @@
   const FADE = 1.6, GAP = [0.6, 0.8], SPARE = 8, BUSY = 7, ALPHA = [0.85, 0.32, -0.75];   // ALPHA: the three kinds of link, below 0: dashed
   const LINES_PACE = 3;   // the open tab runs the net's time this many times faster than FADE and GAP say (step 742)
 
+  // ---------------------------------------------------------------------------------------------------------- the mien (step 955)
+  // short movements over the expression of the moment, the same names for every look: seconds
+  const GESTURES = { blink: 0.24, slowblink: 0.85, doubleblink: 0.55, wink: 0.7, nod: 1.15, shake: 1.35, tilt: 1.9, glance: 1.7, doubletake: 2.2, laugh: 1.7, sigh: 2.8, yawn: 3.6, perk: 1.0 };
+  // a line through points: [place 0 to 1, value, place, value ...], softly from one to the next. All of them begin and end at 0
+  const along = (line, x) => {
+    let i = 2;
+    while (i < line.length - 2 && x > line[i]) i += 2;
+    return line[i - 1] + (line[i + 1] - line[i - 1]) * soft(Math.min(1, Math.max(0, (x - line[i - 2]) / (line[i] - line[i - 2]))));
+  };
+  // on the heads: units of the rig and POSTURE's names. Small movements before the large one, and a slower way back
+  const MOVES = {
+    blink: { closed: [0, 0, 0.4, 1, 0.55, 1, 1, 0] },
+    slowblink: { closed: [0, 0, 0.35, 1, 0.55, 1, 1, 0], nod: [0, 0, 0.45, 0.015, 1, 0] },
+    doubleblink: { closed: [0, 0, 0.2, 1, 0.42, 0.1, 0.62, 1, 1, 0] },
+    wink: { closedRight: [0, 0, 0.3, 1, 0.55, 1, 1, 0], squintRight: [0, 0, 0.3, 0.3, 0.6, 0.3, 1, 0], smileRight: [0, 0, 0.35, 0.6, 0.7, 0.5, 1, 0], liftLeft: [0, 0, 0.35, 0.6, 0.7, 0.4, 1, 0], roll: [0, 0, 0.4, -0.045, 0.7, -0.04, 1, 0] },
+    nod: { nod: [0, 0, 0.12, -0.02, 0.34, 0.12, 0.56, -0.012, 0.76, 0.06, 1, 0], closed: [0, 0, 0.22, 0, 0.32, 0.8, 0.44, 0, 1, 0], liftLeft: [0, 0, 0.14, 0.3, 0.5, 0, 1, 0], liftRight: [0, 0, 0.14, 0.3, 0.5, 0, 1, 0] },
+    shake: { turn: [0, 0, 0.17, 0.11, 0.40, -0.12, 0.62, 0.08, 0.82, -0.035, 1, 0], browDown: [0, 0, 0.2, 0.35, 0.7, 0.3, 1, 0], closed: [0, 0, 0.1, 0.7, 0.22, 0, 1, 0] },
+    tilt: { roll: [0, 0, 0.28, 0.115, 0.68, 0.11, 1, 0], liftRight: [0, 0, 0.25, 0.7, 0.7, 0.5, 1, 0], lean: [0, 0, 0.3, 0.1, 0.7, 0.1, 1, 0] },
+    glance: { lookX: [0, 0, 0.05, 0.055, 0.58, 0.055, 0.66, 0, 1, 0], turn: [0, 0, 0.10, 0, 0.32, 0.075, 0.62, 0.075, 1, 0], closed: [0, 0, 0.05, 0.85, 0.12, 0, 0.56, 0, 0.63, 0.9, 0.72, 0, 1, 0] },
+    doubletake: { turn: [0, 0, 0.16, 0.115, 0.34, 0.10, 0.40, 0.02, 0.44, -0.01, 0.9, 0, 1, 0], lookX: [0, 0, 0.10, 0.046, 0.33, 0.034, 0.37, 0, 1, 0], open: [0, 0, 0.36, 0, 0.44, 1.4, 0.75, 1.1, 1, 0], liftLeft: [0, 0, 0.36, 0, 0.45, 1.4, 0.75, 1.0, 1, 0], liftRight: [0, 0, 0.36, 0, 0.45, 1.4, 0.75, 1.0, 1, 0],
+      jaw: [0, 0, 0.38, 0, 0.47, 0.22, 0.75, 0.14, 1, 0], lean: [0, 0, 0.37, 0, 0.47, 0.22, 0.75, 0.2, 1, 0], closed: [0, 0, 0.33, 0, 0.36, 1, 0.41, 0, 1, 0] },
+    laugh: { nod: [0, 0, 0.1, -0.05, 0.22, 0.01, 0.33, -0.045, 0.45, 0.01, 0.57, -0.035, 0.69, 0.01, 0.8, -0.015, 1, 0], smile: [0, 0, 0.14, 0.6, 0.7, 0.55, 1, 0], grin: [0, 0, 0.14, 0.7, 0.28, 0.35, 0.4, 0.65, 0.52, 0.3, 0.64, 0.5, 1, 0], cheek: [0, 0, 0.15, 1, 0.7, 0.9, 1, 0], squint: [0, 0, 0.15, 0.4, 0.7, 0.35, 1, 0],
+      roll: [0, 0, 0.3, 0.03, 0.65, -0.02, 1, 0], jaw: [0, 0, 0.14, 0.14, 0.28, 0.05, 0.4, 0.12, 0.52, 0.04, 0.64, 0.08, 1, 0] },
+    sigh: { nod: [0, 0, 0.3, -0.045, 0.42, -0.045, 0.75, 0.05, 1, 0], inner: [0, 0, 0.3, 0.5, 0.6, 0.4, 1, 0], closed: [0, 0, 0.36, 0, 0.5, 0.75, 0.72, 0.55, 1, 0], round: [0, 0, 0.42, 0, 0.52, 0.34, 0.75, 0.22, 1, 0], jaw: [0, 0, 0.42, 0, 0.54, 0.08, 0.8, 0.05, 1, 0], lean: [0, 0, 0.35, 0.05, 0.75, -0.08, 1, 0] },
+    yawn: { jaw: [0, 0, 0.12, 0.06, 0.38, 0.72, 0.62, 0.76, 0.82, 0.04, 1, 0], round: [0, 0, 0.35, 0.25, 0.62, 0.3, 0.8, 0, 1, 0], closed: [0, 0, 0.25, 0.3, 0.42, 1, 0.68, 1, 0.84, 0.35, 0.9, 0.7, 1, 0], liftLeft: [0, 0, 0.35, 0.8, 0.65, 0.8, 0.9, 0, 1, 0], liftRight: [0, 0, 0.35, 0.8, 0.65, 0.8, 0.9, 0, 1, 0],
+      nose: [0, 0, 0.35, 0.5, 0.65, 0.5, 0.85, 0, 1, 0], nod: [0, 0, 0.38, -0.075, 0.62, -0.075, 0.86, 0.03, 1, 0], roll: [0, 0, 0.4, 0.03, 0.65, 0.03, 1, 0] },
+    perk: { liftLeft: [0, 0, 0.2, 0.9, 0.5, 0.5, 1, 0], liftRight: [0, 0, 0.2, 0.9, 0.5, 0.5, 1, 0], open: [0, 0, 0.16, 1.1, 0.5, 0.6, 1, 0], nod: [0, 0, 0.1, 0.01, 0.3, -0.045, 0.6, -0.03, 1, 0], lean: [0, 0, 0.3, 0.14, 0.6, 0.1, 1, 0] },
+  };
+  const CARRIED = ["turn", "nod", "roll", "lean", "lookX", "lookY", "pupil", "lamp"], GAZE = { lookX: 1, lookY: 1 };   // how the head is carried
+  const SIDED = { turn: 1, roll: 1, lookX: 1 };   // what goes to either side, by chance
+  const FOLLOW = 6.5, GAZES = 22;   // rad/s: how fast the head and the eyes go to where the expression has them, without going past it
+  const HALF = 0.6;   // the normal look turns and tilts less: its middle line stands still
+  // what a feeling does besides, when it comes up
+  const WITH = { amused: "laugh", joyful: "laugh", relieved: "sigh", surprised: "doubletake", confused: "tilt", curious: "tilt", warm: "slowblink", sleepy: "slowblink", mischievous: "wink", excited: "perk", alert: "perk", proud: "slowblink", determined: "nod", doubtful: "glance", shy: "glance" };
+  // at rest: a short movement, or for a moment an expression (the names of FACES), never the same twice in a row
+  const IDLE = ["glance", "glance", "glance", "slowblink", "doubleblink", "tilt", "curious", "pleased", "interested", "pondering", "sigh", "warm"], NIGHT = ["slowblink", "slowblink", "yawn", "sigh", "glance", "sleepy", "sleepy", "doubleblink"];
+  const LIDS = { closed: 1, closedRight: 1 }, SPEECH = { jaw: 1, round: 1, grin: 1, smile: 1, smileRight: 1 };
+  const HOLD = 6, LONG = 7;   // seconds: setExpression's, when it says no other; thinking for longer than this shows
+  const ACTS = 4;   // short movements that may be under way or wait at once
+  const night = () => { const hour = new Date().getHours(); return hour >= 23 || hour < 6; };
+  const nameOf = (name) => { const n = String(name || "").toLowerCase(), w = Object.prototype.hasOwnProperty.call(ALSO, n) ? ALSO[n] : n; return isFace(w) || Object.prototype.hasOwnProperty.call(GESTURES, w) ? w : ""; };
+  const NOTHING = Object.freeze(Object.fromEntries(CARRIED.map((k) => [k, 0])));
+  const NAMES = [...EXPRESSIONS, ...Object.keys(GESTURES)];
+
+  // ---------------------------------------------------------------------------------------------------------------- the robot (step 950)
+  // its expressions: what differs from REST. A pair is [left, right] as the viewer sees them, one number is for both.
+  //   tilt  of a barrel, rad: above 0 its outer side hangs (sad), below 0 its inner side (angry)     lift  how far a barrel goes up
+  //   top  how far the upper shutter covers a lens: 0 away, 1.3 shut     bottom  how much shows of the lower one, 0 to 1, a sliver at most (SLIVER)     slope  of the upper shutter, as tilt
+  //   iris  0 a small pupil, 1 a wide one     look  where the eyes look, -1 to 1     gap  more room between the barrels     brow  the bar above a lens goes up
+  //   turn, nod, roll  of the head, rad (nod above 0: down; roll above 0: to the viewer's left)     neck  longer or shorter     lean  towards the viewer
+  //   ears  -1 hanging, 1 upright     bounce  how much it hops     sway  how much it shifts now and then     shiver
+  const REST = { tilt: 0.03, lift: 0, top: 0.13, bottom: 0.03, slope: 0, iris: 0.6, look: [0, 0], gap: 0, brow: 0, turn: 0, nod: 0, roll: 0, neck: 0, lean: 0, ears: 0.15, bounce: 0, sway: 0.3, shiver: 0 };
+  const MIMIC = {
+    neutral: {},
+    happy: { tilt: 0.1, top: 0.04, bottom: 0.72, iris: 0.8, look: [0, 0.3], brow: 0.05, roll: 0.07, neck: 0.04, ears: 0.8, bounce: 1, nod: -0.05 },
+    amused: { tilt: [0.20, 0.06], lift: [0, 0.03], top: [0.2, 0.1], bottom: 0.86, iris: 0.7, roll: -0.2, neck: -0.04, ears: [0.9, 0.3], bounce: 0.7, nod: 0.07 },
+    sorry: { tilt: 0.42, top: 0.10, slope: 0.22, bottom: 0.10, iris: 0.95, look: [0, 0.6], nod: 0.22, roll: 0.2, neck: -0.15, ears: -0.8, gap: -0.015, sway: 0.5 },
+    concerned: { tilt: 0.24, top: 0.18, slope: 0.2, bottom: 0.14, iris: 0.55, roll: 0.14, lean: 0.9, ears: -0.15, brow: 0.05, nod: 0.05 },
+    surprised: { tilt: 0.1, lift: 0.06, top: 0, bottom: 0, iris: 1, brow: 0.09, neck: 0.15, gap: 0.06, nod: -0.06, ears: 1, sway: 0 },
+    thinking: { tilt: [0.1, -0.2], lift: [-0.02, 0.06], top: [0.34, 0.06], bottom: [0.16, 0], iris: 0.3, look: [0.72, 0.78], turn: 0.2, nod: -0.1, roll: -0.08, ears: [-0.1, 0.5], sway: 0.8 },
+    serious: { tilt: -0.2, top: 0.42, slope: -0.2, bottom: 0.08, iris: 0.35, ears: 0.35, neck: 0.03, lean: 0.3, sway: 0 },
+    curious: { tilt: [0.14, -0.2], lift: [-0.05, 0.10], top: [0.3, 0], bottom: [0.12, 0], iris: [0.45, 0.85], brow: [0, 0.07], look: [0.12, 0.05], turn: 0.1, roll: 0.24, neck: 0.07, ears: [0.1, 1] },
+    warm: { tilt: 0.24, top: 0.14, bottom: 0.34, iris: 1, roll: 0.17, lean: 0.6, ears: 0.3, gap: -0.035, nod: 0.05, sway: 1 },
+    proud: { tilt: -0.05, top: 0.48, bottom: 0.14, iris: 0.5, neck: 0.15, nod: -0.2, ears: 0.95, brow: 0.05, lean: -0.3, sway: 0.2 },
+    relieved: { tilt: 0.22, top: 0.66, bottom: 0.28, iris: 0.6, neck: -0.10, nod: 0.08, roll: 0.06, ears: -0.25, sway: 1 },
+    excited: { tilt: [0.2, 0.12], lift: [0, 0.04], top: 0, bottom: 0.4, iris: 1, look: [0, 0.2], brow: 0.10, neck: 0.07, lean: 0.9, roll: 0.1, ears: 1.25, bounce: 2, shiver: 0.5, gap: 0.03, sway: 1 },
+    confused: { tilt: [0.34, -0.26], lift: [-0.05, 0.07], top: [0.34, 0.08], bottom: [0.22, 0.04], iris: [0.25, 0.75], look: [-0.25, 0.3], roll: -0.3, turn: 0.06, ears: [-0.7, 0.7], sway: 0.6 },
+    sleepy: { tilt: 0.14, top: 0.72, bottom: 0.1, iris: 0.5, look: [0, -0.3], nod: 0.16, roll: -0.2, neck: -0.18, ears: -0.75, sway: 2 },
+    shy: { tilt: [0.2, 0.12], top: 0.2, bottom: 0.3, iris: 0.85, look: [0.5, 0.4], turn: -0.42, nod: 0.2, roll: -0.16, neck: -0.2, ears: -0.4 },
+    mischievous: { tilt: [-0.30, -0.12], lift: [-0.03, 0.05], top: [0.46, 0.16], slope: -0.1, bottom: [0.46, 0.34], iris: 0.4, look: [0.55, 0.05], turn: -0.24, roll: -0.12, ears: [0.1, 1], brow: [0, 0.08], lean: 0.5 },
+    alert: { tilt: -0.03, top: 0, bottom: 0, iris: 0.7, brow: 0.06, neck: 0.17, ears: 1.3, lean: 0.2, sway: 0 },
+    sad: { tilt: 0.46, lift: -0.03, top: 0.44, slope: 0.22, bottom: 0.02, iris: 0.62, look: [0, -0.6], nod: 0.24, roll: 0.06, neck: -0.19, ears: -1, gap: 0.01, sway: 0.5 },
+    joyful: { tilt: 0.16, lift: 0.03, top: 0, bottom: 0.84, iris: 1, look: [0, 0.3], brow: 0.09, neck: 0.08, nod: -0.14, roll: 0.04, ears: 1.2, bounce: 2, gap: 0.04 },
+    pleased: { tilt: 0.1, top: 0.36, bottom: 0.44, iris: 0.7, roll: 0.1, neck: 0.02, ears: 0.45, nod: 0.03, sway: 0.8 },
+    interested: { tilt: 0.04, top: 0, bottom: 0, iris: 0.95, lean: 1.4, neck: 0.05, ears: 0.95, brow: 0.05, gap: -0.02, roll: -0.10, nod: 0.03 },
+    worried: { tilt: 0.36, top: 0.2, slope: 0.22, bottom: 0.24, iris: 0.16, look: [0, 0.16], nod: 0.04, neck: -0.13, ears: -0.55, brow: 0.05, gap: -0.01, shiver: 1, sway: 0 },
+    afraid: { tilt: 0.30, top: 0, bottom: 0, iris: 0, neck: -0.25, gap: -0.035, ears: -1, shiver: 2, lean: -1, nod: -0.02, brow: 0.05, sway: 0 },
+    doubtful: { tilt: [0.05, 0.28], top: [0.52, 0.34], bottom: [0.26, 0.18], iris: 0.35, look: [-0.72, 0.1], turn: 0.16, roll: 0.13, ears: [-0.4, 0.1], neck: -0.05 },
+    sceptical: { tilt: [-0.30, 0.02], lift: [-0.04, 0.09], top: [0.60, 0.14], bottom: [0.3, 0.06], iris: 0.2, brow: [0, 0.10], look: [-0.35, 0], turn: 0.26, roll: -0.06, ears: [-0.3, 0.6], lean: -0.3, sway: 0 },
+    disgusted: { tilt: -0.14, top: 0.48, slope: -0.1, bottom: 0.46, iris: 0.1, look: [-0.55, -0.1], turn: 0.38, nod: -0.10, roll: 0.14, neck: 0.04, lean: -0.9, ears: -0.6, gap: -0.02, sway: 0 },
+    bored: { tilt: [0.2, 0.1], top: 0.60, bottom: 0.04, iris: 0.45, look: [0.75, 0.2], roll: 0.3, neck: -0.13, ears: [-0.7, -0.3], sway: 1.4 },
+    embarrassed: { tilt: [0.36, 0.22], top: 0.44, bottom: 0.42, iris: 0.5, look: [-0.5, -0.5], turn: 0.32, nod: 0.26, neck: -0.23, ears: -0.95, gap: -0.03, roll: 0.1, shiver: 0.4 },
+    determined: { tilt: -0.26, top: 0.26, slope: -0.22, bottom: 0.04, iris: 0.6, neck: 0.07, nod: 0.06, lean: 1.2, ears: 1, sway: 0 },
+    angry: { tilt: -0.36, top: 0.44, slope: -0.3, bottom: 0.2, iris: 0.14, nod: 0.1, neck: -0.12, lean: 0.9, ears: -0.35, brow: -0.02, sway: 0 },
+    pondering: { tilt: [-0.12, 0.16], top: [0.46, 0.34], bottom: [0.38, 0.26], iris: 0.15, look: [-0.6, -0.55], turn: -0.18, nod: 0.14, roll: 0.12, ears: [0.4, -0.3], sway: 1.2 },
+    focused: { tilt: -0.06, top: 0.38, bottom: 0.38, iris: 0.2, lean: 1.5, gap: -0.03, nod: 0.08, neck: -0.02, ears: 0.1, sway: 0 },
+    listening: { tilt: 0.06, top: 0, bottom: 0, iris: 1, lean: 1, nod: 0.05, roll: 0.1, neck: 0.03, ears: 1.15, brow: 0.05 },
+    speaking: { tilt: 0.07, top: 0.05, bottom: 0.16, iris: 0.6, ears: 0.5, brow: 0.02 },
+  };
+  // the mouth of the robot is a row of nine lights, and has a line for each expression. What is not named is as in FLAT
+  //   bend  its ends up (1) or down (-1)     skew  one corner up: above 0 the viewer's right     wave  a zigzag     wide  how far from the middle it is lit, 1.2 all of it
+  //   tall  half the height of a light     open  only the edge of the shape is lit: an o     glow  how bright     slide  the lit part to one side, and drift  to and fro
+  //   pulse  how much it dims and brightens, slowly     sweep  where a taller wave is, which runs along it in a laugh (-1.7 outside)
+  const FLAT = { bend: 0, skew: 0, wave: 0, wide: 1.2, tall: 0.13, open: 0, glow: 0.55, slide: 0, drift: 0, pulse: 0, sweep: -1.7 };
+  const LINE = {
+    neutral: {},
+    happy: { bend: 0.8, tall: 0.16, glow: 0.7 },
+    amused: { bend: 0.6, skew: 0.45, tall: 0.15, glow: 0.65 },
+    sorry: { bend: -0.6, wide: 0.85, tall: 0.11, glow: 0.35 },
+    concerned: { bend: -0.4, wide: 0.9 },
+    surprised: { wide: 0.62, tall: 0.7, open: 1, glow: 0.8 },
+    thinking: { wide: 0.3, tall: 0.15, slide: 0.2, drift: 0.6, glow: 0.6 },
+    serious: { tall: 0.07, glow: 0.5 },
+    curious: { wide: 0.38, tall: 0.44, open: 1, slide: 0.25, glow: 0.6 },
+    warm: { bend: 0.5, tall: 0.15, glow: 0.6, pulse: 0.3 },
+    proud: { bend: 0.45, tall: 0.11, glow: 0.75 },
+    relieved: { bend: 0.35, wide: 0.8, pulse: 0.4 },
+    excited: { bend: 0.9, tall: 0.36, glow: 0.95 },
+    confused: { wave: 0.8, skew: 0.3, tall: 0.12, glow: 0.55 },
+    sleepy: { wide: 0.5, tall: 0.08, pulse: 0.7, glow: 0.5 },
+    shy: { bend: 0.4, wide: 0.5, tall: 0.10, glow: 0.2, slide: 0.15 },
+    mischievous: { skew: 1, bend: 0.15, tall: 0.14, glow: 0.7 },
+    alert: { wide: 0.62, tall: 0.24, glow: 0.8 },
+    sad: { bend: -1, tall: 0.11, glow: 0.3 },
+    joyful: { bend: 1, tall: 0.26, glow: 1 },
+    pleased: { bend: 0.6, wide: 0.85, glow: 0.6 },
+    interested: { bend: 0.25, wide: 0.62, tall: 0.18, glow: 0.65 },
+    worried: { wave: 0.45, bend: -0.45, tall: 0.10 },
+    afraid: { wave: 0.6, tall: 0.28, wide: 0.85, glow: 0.7 },
+    doubtful: { bend: -0.5, skew: -0.45, wide: 0.9, tall: 0.10 },
+    sceptical: { skew: -0.9, bend: -0.1, tall: 0.09, glow: 0.5 },
+    disgusted: { bend: -0.6, skew: 0.7, wave: 0.2, tall: 0.11, glow: 0.5 },
+    bored: { skew: 0.25, bend: -0.2, tall: 0.07, glow: 0.25 },
+    embarrassed: { wave: 0.3, wide: 0.62, tall: 0.09, glow: 0.3 },
+    determined: { bend: -0.15, wide: 0.85, tall: 0.18, glow: 0.8 },
+    angry: { bend: -0.75, tall: 0.24, glow: 0.9 },
+    pondering: { wide: 0.42, tall: 0.16, wave: 0.35, slide: -0.35, drift: 0.3, glow: 0.55 },
+    focused: { wide: 0.4, tall: 0.08, glow: 0.7 },
+    listening: { bend: 0.2, tall: 0.10, glow: 0.35, pulse: 0.3 },
+    speaking: { bend: 0.25, tall: 0.14, glow: 0.55 },
+  };
+  // the short movements on the robot, added to the expression: as MOVES, in REST's names with L and R for one side. Blink and doubletake are in _alive
+  const ROBOT_MOVES = {
+    slowblink: { topL: [0, 0, 0.35, 1.3, 0.6, 1.3, 1, 0], topR: [0, 0, 0.35, 1.3, 0.6, 1.3, 1, 0], bottomL: [0, 0, 0.35, 0.5, 0.6, 0.5, 1, 0], bottomR: [0, 0, 0.35, 0.5, 0.6, 0.5, 1, 0], neck: [0, 0, 0.45, -0.03, 1, 0] },
+    doubleblink: { topL: [0, 0, 0.16, 1.3, 0.30, 1.3, 0.46, 0, 0.62, 1.3, 0.76, 1.3, 1, 0], topR: [0, 0, 0.16, 1.3, 0.30, 1.3, 0.46, 0, 0.62, 1.3, 0.76, 1.3, 1, 0], bottomL: [0, 0, 0.2, 0.5, 0.46, 0, 0.66, 0.5, 1, 0], bottomR: [0, 0, 0.2, 0.5, 0.46, 0, 0.66, 0.5, 1, 0] },
+    wink: { skew: [0, 0, 0.25, 0.8, 0.65, 0.8, 1, 0], topR: [0, 0, 0.22, 1.3, 0.62, 1.3, 1, 0], bottomR: [0, 0, 0.22, 0.75, 0.62, 0.75, 1, 0], tiltR: [0, 0, 0.25, 0.2, 0.62, 0.2, 1, 0], liftL: [0, 0, 0.25, 0.05, 0.62, 0.05, 1, 0], browL: [0, 0, 0.25, 0.07, 0.62, 0.07, 1, 0], roll: [0, 0, 0.3, -0.2, 0.65, -0.18, 1, 0], earsL: [0, 0, 0.3, 0.6, 0.65, 0.5, 1, 0] },
+    nod: { bend: [0, 0, 0.34, 0.4, 0.76, 0.3, 1, 0], nod: [0, 0, 0.12, -0.10, 0.34, 0.40, 0.56, -0.08, 0.76, 0.22, 1, 0], neck: [0, 0, 0.12, 0.04, 0.34, -0.08, 0.56, 0.03, 0.76, -0.04, 1, 0], earsL: [0, 0, 0.34, 0.4, 0.56, -0.2, 1, 0], earsR: [0, 0, 0.34, 0.4, 0.56, -0.2, 1, 0] },
+    shake: { bend: [0, 0, 0.2, -0.4, 0.8, -0.4, 1, 0], turn: [0, 0, 0.17, 0.44, 0.40, -0.46, 0.62, 0.32, 0.82, -0.14, 1, 0], lookX: [0, 0, 0.12, 0.3, 0.35, -0.3, 0.57, 0.2, 1, 0], topL: [0, 0, 0.2, 0.24, 0.8, 0.2, 1, 0], topR: [0, 0, 0.2, 0.24, 0.8, 0.2, 1, 0], earsL: [0, 0, 0.2, -0.5, 0.42, 0.3, 0.65, -0.3, 1, 0], earsR: [0, 0, 0.2, 0.3, 0.42, -0.5, 0.65, 0.2, 1, 0] },
+    tilt: { skew: [0, 0, 0.26, 0.4, 0.7, 0.4, 1, 0], roll: [0, 0, 0.08, -0.06, 0.26, 0.34, 0.70, 0.32, 1, 0], liftR: [0, 0, 0.26, 0.06, 0.70, 0.06, 1, 0], tiltR: [0, 0, 0.26, -0.14, 0.70, -0.14, 1, 0], earsR: [0, 0, 0.3, 0.8, 0.70, 0.7, 1, 0], irisR: [0, 0, 0.3, 0.3, 0.7, 0.3, 1, 0] },
+    glance: { lookX: [0, 0, 0.05, 0.85, 0.58, 0.85, 0.66, 0, 1, 0], turn: [0, 0, 0.08, -0.05, 0.16, 0.36, 0.60, 0.36, 0.70, 0, 1, 0], roll: [0, 0, 0.16, -0.10, 0.60, -0.10, 0.72, 0, 1, 0], neck: [0, 0, 0.18, 0.05, 0.60, 0.05, 1, 0], earsR: [0, 0, 0.2, 0.6, 0.6, 0.6, 1, 0] },
+    laugh: { sweep: [0, 0, 0.18, 3.4, 0.36, 0, 0.54, 3.4, 0.72, 0, 1, 0], bend: [0, 0, 0.1, 0.9, 0.75, 0.8, 1, 0], glow: [0, 0, 0.1, 0.4, 0.75, 0.3, 1, 0], neck: [0, 0, 0.1, 0.07, 0.22, -0.03, 0.33, 0.06, 0.45, -0.03, 0.57, 0.05, 0.69, -0.02, 0.8, 0.02, 1, 0], roll: [0, 0, 0.16, 0.14, 0.38, -0.14, 0.60, 0.10, 0.8, -0.05, 1, 0], nod: [0, 0, 0.15, -0.14, 0.7, -0.08, 1, 0], bottomL: [0, 0, 0.12, 0.7, 0.75, 0.7, 1, 0], bottomR: [0, 0, 0.12, 0.7, 0.75, 0.7, 1, 0], earsL: [0, 0, 0.15, 0.7, 0.75, 0.6, 1, 0], earsR: [0, 0, 0.15, 0.7, 0.75, 0.6, 1, 0] },
+    sigh: { bend: [0, 0, 0.3, 0.1, 0.66, -0.5, 1, 0], wide: [0, 0, 0.3, 0, 0.5, -0.75, 0.75, -0.75, 1, 0], tall: [0, 0, 0.3, 0, 0.5, 0.2, 0.75, 0.1, 1, 0], glow: [0, 0, 0.5, 0, 0.8, -0.2, 1, 0], neck: [0, 0, 0.3, 0.09, 0.42, 0.09, 0.66, -0.15, 0.85, -0.12, 1, 0], nod: [0, 0, 0.3, -0.10, 0.42, -0.10, 0.68, 0.18, 1, 0], topL: [0, 0, 0.42, 0, 0.6, 0.6, 0.8, 0.45, 1, 0], topR: [0, 0, 0.42, 0, 0.6, 0.6, 0.8, 0.45, 1, 0], tiltL: [0, 0, 0.42, 0, 0.66, 0.2, 1, 0], tiltR: [0, 0, 0.42, 0, 0.66, 0.2, 1, 0], earsL: [0, 0, 0.3, 0.4, 0.68, -0.8, 1, 0], earsR: [0, 0, 0.3, 0.4, 0.68, -0.8, 1, 0] },
+    yawn: { wide: [0, 0, 0.15, 0, 0.4, -0.55, 0.64, -0.55, 0.86, 0, 1, 0], tall: [0, 0, 0.15, 0, 0.4, 0.68, 0.64, 0.68, 0.86, 0, 1, 0], open: [0, 0, 0.2, 0, 0.35, 1, 0.66, 1, 0.84, 0, 1, 0], neck: [0, 0, 0.12, -0.05, 0.40, 0.13, 0.64, 0.13, 0.86, -0.12, 1, 0], nod: [0, 0, 0.38, -0.34, 0.64, -0.34, 0.86, 0.14, 1, 0], topL: [0, 0, 0.40, 0.9, 0.68, 0.9, 0.84, 0.4, 0.9, 0.8, 1, 0], topR: [0, 0, 0.40, 0.9, 0.68, 0.9, 0.84, 0.4, 0.9, 0.8, 1, 0], gap: [0, 0, 0.4, 0.05, 0.64, 0.05, 0.86, 0, 1, 0],
+      tiltL: [0, 0, 0.4, 0.24, 0.64, 0.24, 1, 0], tiltR: [0, 0, 0.4, 0.24, 0.64, 0.24, 1, 0], earsL: [0, 0, 0.42, 1, 0.64, 1, 0.86, -0.6, 1, 0], earsR: [0, 0, 0.42, 1, 0.64, 1, 0.86, -0.6, 1, 0], shiver: [0, 0, 0.5, 0.5, 0.64, 0.5, 0.7, 0, 1, 0] },
+    perk: { bend: [0, 0, 0.25, 0.6, 0.6, 0.5, 1, 0], glow: [0, 0, 0.25, 0.3, 0.6, 0.2, 1, 0], neck: [0, 0, 0.1, -0.05, 0.28, 0.13, 0.6, 0.10, 1, 0], earsL: [0, 0, 0.25, 1, 0.6, 0.8, 1, 0], earsR: [0, 0, 0.25, 1, 0.6, 0.8, 1, 0], browL: [0, 0, 0.25, 0.07, 0.6, 0.05, 1, 0], browR: [0, 0, 0.25, 0.07, 0.6, 0.05, 1, 0], irisL: [0, 0, 0.25, 0.4, 0.6, 0.3, 1, 0], irisR: [0, 0, 0.25, 0.4, 0.6, 0.3, 1, 0], topL: [0, 0, 0.2, -0.15, 0.6, -0.15, 1, 0], topR: [0, 0, 0.2, -0.15, 0.6, -0.15, 1, 0] },
+  };
+  const MIMIC_TIME = 2.6, TROUBLE = [3, 7.5];   // seconds: each one with ?expr=all; after a question that failed the face is worried until the first, then sorry until the second
+  const PAIRS = ["tilt", "lift", "top", "bottom", "iris", "brow", "ears"];
+  const QUICK = { top: 32, bottom: 32, look: 20, iris: 9, bend: 14, skew: 14, wave: 14, wide: 16, tall: 16, open: 16, glow: 12, slide: 10, sweep: 40 }, SPRING = 11, DAMP = 0.64;   // how fast a part gets to its new place (rad/s), and how soon it rests there: a little past it and back
+  // a shutter is a lid, not the face: the lower one shows this part of a lens at most, the upper one comes this low, but for who is sleepy, a blink and a yawn
+  const SLIVER = 0.13, HALFWAY = 0.46, DROWSY = { sleepy: 1 }, SHUTS = { blink: 1, slowblink: 1, doubleblink: 1, wink: 1, yawn: 1 };
+  const mimics = new Map(), mimicOf = (name) => mimics.get(name) || (mimics.set(name, mimicMade(name)), mimics.get(name));
+  const mimicMade = (name) => {   // all numbers of an expression, as one list
+    const e = Object.assign({}, REST, MIMIC[name]), out = {};
+    for (const k in REST) {
+      if (k === "look") [out.lookX, out.lookY] = e.look;
+      else if (PAIRS.includes(k)) [out[k + "L"], out[k + "R"]] = Array.isArray(e[k]) ? e[k] : [e[k], e[k]];
+      else out[k] = e[k];
+    }
+    if (!DROWSY[name]) { out.topL = Math.min(out.topL, HALFWAY); out.topR = Math.min(out.topR, HALFWAY); }
+    return Object.assign(out, FLAT, LINE[name]);
+  };
+  const chatter = (t) => 0.35 + 0.3 * Math.sin(t * 9) * Math.sin(t * 2.3);   // a voice that is only shown, not heard
+  const LOOK_V = `varying vec2 vP; void main() { vP = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+  // a lens: dark glass, the iris with its blades (spin: how far their ring has turned) and a scale around it (ring), in the colour of the mechanical eye (eyeCol)
+  // and no other, and a pupil in its light as the human eyes have it (jh-pupil-930), and the two shutters in front
+  const LOOK_F = `
+    uniform vec3 eyeCol; uniform float unit; uniform float red; uniform vec2 gaze; uniform float iris; uniform float spin; uniform float ring; uniform vec3 lids; uniform float flare; varying vec2 vP;   // lids: top, bottom, slope of the top
+    void main() {
+      vec2 p = vP, c = gaze * vec2(0.27, 0.25), q = p - c; float aa = 1.3 / (unit * 88.0), d = length(q), all = length(p), a = atan(q.y, q.x);
+      if (all > 1.0) discard;
+      vec3 col = vec3(0.012, 0.018, 0.034) + vec3(0.03, 0.05, 0.08) * smoothstep(0.3, 1.0, all);
+      float tick = smoothstep(0.16, 0.08, abs(fract((atan(p.y, p.x) + ring) / 6.28319 * 48.0) - 0.5)) * smoothstep(aa, -aa, abs(all - 0.89) - 0.028);
+      col += vec3(0.16, 0.36, 0.42) * tick * 0.7;   // the scale on the edge of the glass
+      float blade = 6.28319 / 8.0, hole = mix(0.19, 0.49, iris), t = mod(a + iris * 1.1 + spin, blade) - blade * 0.5, edge = mix(hole, hole * cos(blade * 0.5) / cos(t), 0.75), r = 0.69;
+      float k = clamp((d - edge) / (r - edge), 0.0, 1.0);
+      vec3 leaf = eyeCol * mix(0.15, 0.56, smoothstep(0.0, 1.0, k)) * (0.80 + 0.20 * sin(t * 4.0)) * (0.74 + 0.34 * smoothstep(0.4, -0.6, q.y));
+      leaf *= 1.0 - 0.45 * smoothstep(0.05, 0.0, abs(t + blade * 0.5 - (d - edge) * 1.3));   // where two blades meet
+      leaf *= 0.78 + 0.34 * red + 0.35 * flare;
+      col = mix(col, leaf, smoothstep(r + aa, r - aa, d));
+      col += eyeCol * 0.42 * exp(-pow((d - r) * 9.0, 2.0)) * step(r, d) * (0.5 + 0.6 * red);
+      float in1 = d / edge;
+      col = mix(col, vec3(0.006, 0.008, 0.016), smoothstep(edge + 0.04 + aa, edge + 0.04 - aa, d));   // the dark rim of the hole
+      col = mix(col, eyeCol * (0.80 - 0.30 * in1 * in1) * (0.45 + 0.50 * red), smoothstep(edge + aa, edge - aa, d));
+      col += vec3(0.20, 0.27, 0.36) * smoothstep(0.0, 0.5, p.y - 0.25 * p.x - 0.28) * smoothstep(0.99, 0.80, all) * 0.34;   // the sky in the glass
+      float top = 1.12 - 1.64 * lids.x + lids.z * p.x - 0.06 * p.x * p.x, low = -1.08 + lids.y - 0.06 * p.x * p.x;
+      float over = p.y - top, cover = max(over, low - p.y);
+      col *= 1.0 - 0.72 * smoothstep(-0.16, 0.0, over) * step(over, 0.0);   // the shadow of the upper one on the glass
+      vec3 plate = vec3(0.27, 0.35, 0.46) * (0.62 + 0.42 * p.y * sign(over) + 0.25 * sqrt(max(0.0, 1.0 - all * all)));
+      plate *= 1.0 - 0.22 * smoothstep(0.018 + aa, 0.018 - aa, abs(mod(cover, 0.20) - 0.13)) * step(0.06, cover);   // its slats
+      plate = mix(plate, vec3(0.62, 0.78, 0.90), smoothstep(0.05 + aa, 0.05 - aa, cover) * 0.75);
+      col = mix(col, plate, smoothstep(-aa, aa, cover));
+      col *= 1.0 - 0.55 * smoothstep(0.90, 1.0, all);
+      gl_FragColor = vec4(col, 1.0);
+    }`;
+  // the light of its voice, which is its mouth: nine lights, each as high and as bright as the line (LINE) has it there; the voice makes them
+  // jump about that line. line: bend, skew, wave, where the lit part is     form: wide, tall, open, glow
+  const VOICE_F = `
+    uniform float level; uniform float time; uniform vec4 line; uniform vec4 form; uniform float sweep; varying vec2 vP;
+    void main() {
+      float x = (vP.x * 0.5 + 0.5) * 10.2 - 0.6, i = clamp(floor(x), 0.0, 8.0) - 4.0, a = i / 4.0, u = abs(x - i - 4.5), side = line.y < 0.0 ? -a : a;
+      float wide = form.x + level * 0.7, far = (a - line.w) / wide, open = form.z * (1.0 - min(1.0, level * 2.5)), run = (a - sweep) * 3.2;
+      float tall = form.y * mix(1.0, sqrt(max(0.0, 1.0 - 0.8 * far * far)), open) + 0.40 * exp(-run * run) + level * 0.75 * (1.0 - 0.13 * abs(i)) * (0.55 + 0.45 * sin(time * (9.0 + 1.7 * i) + i * 2.1));
+      tall = min(tall, 0.84);
+      float y = line.x * (a * a - 0.4) * 0.86 + abs(line.y) * (1.1 * pow(max(0.0, side), 1.4) - 0.28) + line.z * 0.6 * sin(i * 1.5708), room = max(0.0, 0.90 - tall);
+      float off = abs(vP.y - clamp(y, -room, room)), lit = smoothstep(1.0, 0.86, abs(far)), edge = max(0.0, tall - 0.24) * open * step(abs(far), 0.62);
+      float on = smoothstep(0.38, 0.28, u) * smoothstep(tall + 0.07, tall - 0.01, off) * smoothstep(edge - 0.08, edge, off + 0.0001);
+      vec3 cyan = vec3(0.06, 0.92, 1.0);
+      gl_FragColor = vec4(vec3(0.005, 0.02, 0.03) + cyan * on * mix(0.05, form.w + 0.75 * min(1.0, level * 1.6) + 0.3 * exp(-run * run), lit), 1.0);
+    }`;
+
+  const THINKS = { thinking: 1, pondering: 1, focused: 1, doubtful: 1 }, STARTLED = { surprised: 1, afraid: 1, alert: 1 };   // the iris turns on; the iris starts
+  const FOUND = 0.2;   // seconds from the look to its focus
+  const wander = (x) => { const i = Math.floor(x), a = chance(i); return a + (chance(i + 1) - a) * soft(x - i); };   // -1 to 1, softly, never the same twice
+  // the measures of the robot: how far its head leans at most (rad); the links of its neck; the ball of the neck, below the middle of the
+  // head; the axle of the barrels, and how far out on it a barrel stands at rest and at least; the struts of a bar, and their length
+  const BOW = 0.42, LINKS = 5, NAPE = -0.52, AXLE = [0, 0.03, -0.02], OUT = 0.445, NEAR = 0.428, STRUTS = [-0.19, 0.19], STRUT = 0.15;
+  const within = (x, [low, high]) => Math.min(high, Math.max(low, x)), ease = (x, most) => most * Math.tanh(x / most);   // ease: up to most, and slower the nearer it comes
+  // how it acts is in the timing: the eyes lead, one of them a moment before the other, the head follows, then the fins, and the neck comes last (LAG,
+  // seconds). STIFF: how quick a joint is (rad/s); the lower LOOSE, the more it goes past its place and back
+  const LAG = [0, 0.05, 0.10, 0.14, 0.18], LATE = { tiltR: 1, liftR: 1, browR: 1, turn: 2, nod: 2, roll: 2, earsL: 3, earsR: 3, neck: 4, lean: 4, gap: 1 };
+  const STIFF = { tilt: 15, lift: 14, brow: 14, turn: 11, nod: 10, roll: 9, ears: 10, neck: 8, lean: 5.5 }, LOOSE = { ears: 0.40, tilt: 0.60, neck: 0.58 };
+  const hold = (t, every, of) => chance(Math.floor(t / every) + of);   // a place from -1 to 1, kept for a while, and then the next: it does not drift
+  const notch = (x, fast, step = 0.035) => x - 0.8 / (1 + (fast / 0.25) ** 2) * step / (2 * Math.PI) * Math.sin(2 * Math.PI * x / step);   // a slow move of a motor goes in small steps
+  // how fast the motor of a joint can go, a second
+  const PACE = { turn: 3.4, nod: 3.0, roll: 3.0, neck: 0.9, tilt: 3.5, lift: 0.8, gap: 0.5, brow: 0.9, ears: 7, lean: 6, bounce: 6 }, PACES = {}; for (const k in PACE) PACES[k] = [-PACE[k], PACE[k]];
+  const WINDUP = ["turn", "nod", "roll", "neck", "lean", "tiltL", "tiltR", "earsL", "earsR"];
+  const BARE = ["L", "R", "X", "Y"].reduce((a, side) => { for (const k of ["tilt", "lift", "top", "bottom", "iris", "brow", "ears", "look"]) a[k + side] = k; return a; }, {});   // topL: top
+  class Robot {
+    constructor(head) {
+      const T = head.T, U = this.U = head.uniforms, G = this.group = new T.Group(), mirror = head.mirror ? head.mirror.texture : null;
+      this.head = head; this.now = null; this.speed = {}; this.acts = []; this.blinkAt = 0; this.glance = { at: 0, till: 0 }; this.name = ""; this.since = 0; this.tape = { t: new Float64Array(64), n: 0 };
+      this.wheel = { blades: 0, ring: 0, think: 0, start: -9, name: null, focus: -9, ticked: true, x: 0, y: 0 }; this.spin = { L: 0, R: 0 };
+      this.heard = null;   // called with how far the head is going to move, for its sound, and how loud; 0: the eyes have found their focus
+      const std = (color, roughness, metalness, more) => new T.MeshStandardMaterial(Object.assign({ color, roughness, metalness, envMap: mirror, envMapIntensity: 0.42, side: T.DoubleSide }, more));
+      const shell = std(0x6c8ab4, 0.38, 0.35), dark = std(0x1b2431, 0.5, 0.6), steel = std(0x9fb0c2, 0.26, 0.9, { envMapIntensity: 0.6 });
+      const line = this.line = new T.MeshBasicMaterial({ color: 0x12bccb });
+      const add = (to, geometry, material, x = 0, y = 0, z = 0) => { const o = new T.Mesh(geometry, material); o.position.set(x, y, z); o.frustumCulled = false; to.add(o); return o; };
+      // a skin over rings [half width, half height, z, how square]: 2 is an ellipse, more is a square with round corners
+      const bend = (x, e) => Math.sign(x) * Math.abs(x) ** (2 / e);
+      const loft = (rings, seg = 80) => {
+        const g = new T.BufferGeometry(), at = [], index = [];
+        for (const [w, h, z, e = 2] of rings) for (let j = 0; j < seg; j++) { const a = (j + 0.5) / seg * 2 * Math.PI; at.push(w * bend(Math.cos(a), e), h * bend(Math.sin(a), e), z); }
+        for (let i = 0; i + 1 < rings.length; i++) for (let j = 0; j < seg; j++) { const a = i * seg + j, b = i * seg + (j + 1) % seg; index.push(a, b, b + seg, a, b + seg, a + seg); }
+        g.setAttribute("position", new T.Float32BufferAttribute(at, 3)); g.setIndex(index); g.computeVertexNormals();
+        return g;
+      };
+      const upright = (rings, seg) => loft(rings, seg).rotateX(-Math.PI / 2);   // z is then the height
+      // every part is held by another one: joints lists them, [part, what holds it], down to the shoulders. Nothing of it floats, in no expression
+      const joints = this.joints = [], held = (o, by, name) => { o.name = name; joints.push([o, by]); return o; };
+      // and moves only in the joints (moves) below: a group that turns about its own origin, or slides along one axis from where it is mounted,
+      // each within limits. way: { x, y, z: [from, to] in rad, slide: [axis, from, to] }. The parts themselves are rigid and keep their places in it
+      this.moves = [];
+      const move = (to, name, way, x = 0, y = 0, z = 0) => { const o = new T.Group(); o.position.set(x, y, z); to.add(o); o.joint = { name, way, base: o.position.clone() }; this.moves.push(o); return o; };
+      const pole = (r, across) => { const g = new T.CylinderGeometry(r, r, 1, 20, 6, true); g.translate(0, 0.5, 0); return across ? g.rotateZ(-Math.PI / 2) : g; };   // from 0 to 1, along x or up: its length is its scale
+
+      // the shoulders, which fade out at the lower edge as the other heads do
+      const low = std(0x5d7596, 0.42, 0.35, { transparent: true });
+      low.onBeforeCompile = (s) => {
+        s.vertexShader = "varying float vDown;\n" + s.vertexShader.replace("#include <project_vertex>", "#include <project_vertex>\n vDown = (modelMatrix * vec4(transformed, 1.0)).y;");
+        s.fragmentShader = "varying float vDown;\n" + s.fragmentShader.replace("#include <dithering_fragment>", "#include <dithering_fragment>\n gl_FragColor.a *= smoothstep(-1.16, -0.93, vDown);");
+      };
+      const body = add(G, upright(Array.from({ length: 22 }, (_, i) => { const a = i / 21 * Math.PI / 2; return [0.19 + 0.56 * Math.cos(a), 0.17 + 0.28 * Math.cos(a), -1.22 + 0.44 * Math.sin(a), 2.3]; })), low);
+      body.name = "shoulders";
+      const collar = held(add(G, upright([[0.205, 0.175, -0.80], [0.215, 0.185, -0.77], [0.212, 0.182, -0.74], [0.19, 0.165, -0.725], [0.12, 0.11, -0.725]], 48), dark), body, "collar");
+      held(add(G, upright([[0.214, 0.184, -0.762], [0.218, 0.188, -0.756], [0.214, 0.184, -0.750]], 48), line), collar, "collar light");
+
+      // the neck: five tubes which slide into one another, each with a ring around its top and a little play to bend; the uppermost ends in a
+      // ball. The head sits on that ball with its socket, and turns about the middle of it
+      const ring = upright([[0.10, 0.10, -0.014], [0.150, 0.150, -0.016], [0.165, 0.165, -0.007], [0.165, 0.165, 0.007], [0.150, 0.150, 0.016], [0.10, 0.10, 0.014]], 48);
+      this.links = []; let up = G, last = collar;
+      for (let i = 0; i < LINKS; i++) {
+        up = move(up, "link " + i, { x: [-0.08, 0.08], z: [-0.08, 0.08], slide: ["y", i ? 0.036 : 0, i ? 0.112 : 0] }, 0, i ? 0 : -0.69, 0); this.links.push(up);
+        const r = 0.130 - 0.005 * i, tube = held(add(up, upright([[r, r, -0.135], [r, r, 0.012], [0.09, 0.09, 0.012]], 40), dark), last, "tube " + i);
+        last = tube; held(add(up, ring, i % 2 ? steel : shell), tube, "ring " + i);
+      }
+      const ball = held(add(up, new T.SphereGeometry(0.145, 36, 24), steel, 0, 0.075, 0), last, "ball of the neck");
+      const H = this.top = move(up, "ball joint", { x: [-0.28, 0.28], y: [-0.8, 0.8], z: [-0.28, 0.28] }, 0, 0.075, 0); H.rotation.order = "XZY"; H.scale.setScalar(1.16);
+      const face = this.face = new T.Group(); face.position.y = -NAPE; H.add(face);   // everything of the head is measured from its middle
+
+      // the head: on the socket stands a post, up to the hub; a bracket in front of the socket carries the box of the voice, on a pin; behind
+      // the hub is the block with the motors
+      const chin = held(add(face, upright([[0.127, 0.127, NAPE - 0.016], [0.142, 0.142, NAPE - 0.018], [0.150, 0.150, NAPE - 0.006], [0.148, 0.148, NAPE + 0.03], [0.128, 0.124, NAPE + 0.09], [0.10, 0.10, NAPE + 0.14], [0.01, 0.01, NAPE + 0.14]], 48), dark), ball, "socket of the neck");
+      held(add(face, new T.TorusGeometry(0.140, 0.010, 12, 48).rotateX(Math.PI / 2), steel, 0, NAPE - 0.010, 0), chin, "rim of the socket");
+      const post = held(add(face, upright([[0.072, 0.060, -0.395], [0.066, 0.058, -0.33], [0.050, 0.052, -0.26], [0.042, 0.050, -0.18], [0.040, 0.050, 0.03]], 40), shell, 0, 0, 0.035), chin, "post");
+      const hub = held(add(face, loft([[0.001, 0.001, -0.24], [0.046, 0.046, -0.24], [0.046, 0.046, 0.140], [0.070, 0.070, 0.146], [0.080, 0.080, 0.160], [0.070, 0.070, 0.180], [0.045, 0.045, 0.187], [0.001, 0.001, 0.187]], 40), shell, 0, AXLE[1], 0), post, "hub");
+      held(add(face, loft([[0.030, 0.030, 0], [0.024, 0.024, 0.01], [0.001, 0.001, 0.013]], 24), line, 0, AXLE[1], 0.185), hub, "light of the hub");
+      held(add(face, loft([[0.01, 0.01, -0.42, 3], [0.085, 0.11, -0.42, 3], [0.100, 0.13, -0.39, 3], [0.100, 0.13, -0.24, 3], [0.085, 0.11, -0.21, 3], [0.01, 0.01, -0.21, 3]]), dark, 0, AXLE[1], 0), hub, "block");
+      const bracket = held(add(face, loft([[0.055, 0.042, 0.04, 4], [0.055, 0.042, 0.19, 4]]), dark, 0, -0.415, 0), chin, "bracket");
+      const jaw = this.jaw = move(face, "pin of the voice", { z: [-0.07, 0.07] }, 0, -0.395, 0.17);
+      const box = held(add(jaw, loft([[0.01, 0.01, -0.01, 4], [0.19, 0.080, -0.01, 4], [0.215, 0.098, 0.015, 4], [0.215, 0.098, 0.085, 4], [0.200, 0.084, 0.110, 4], [0.182, 0.068, 0.110, 4], [0.180, 0.066, 0.095, 4]]), shell), bracket, "voice");
+      const shade = (fragment, own) => new T.ShaderMaterial({ vertexShader: LOOK_V, fragmentShader: "precision highp float;\n" + fragment, uniforms: Object.assign({}, U, own) });
+      this.voice = { level: { value: 0 }, time: { value: 0 }, line: { value: new T.Vector4() }, form: { value: new T.Vector4() }, sweep: { value: -1.7 } };
+      held(add(jaw, new T.PlaneGeometry(0.360, 0.132), shade(VOICE_F, this.voice), 0, 0, 0.097), box, "light of the voice");
+
+      // the barrels
+      const R = 0.285, barrel = loft([[0.01, 0.01, -0.50], [0.15, 0.15, -0.50], [0.18, 0.18, -0.47], [0.19, 0.19, -0.30], [0.25, 0.245, -0.27, 2.2], [0.335, 0.325, -0.16, 2.7], [0.362, 0.350, -0.10, 2.9], [0.368, 0.356, -0.06, 2.9], [0.368, 0.356, 0.09, 2.9], [0.360, 0.348, 0.115, 2.9], [0.344, 0.332, 0.128, 2.8], [0.325, 0.315, 0.128, 2.5]], 112);
+      const hood = loft([[0.326, 0.316, 0.126, 2.5], [0.312, 0.310, 0.128, 2.2], [0.306, 0.306, 0.150], [0.299, 0.299, 0.156], [0.291, 0.291, 0.150], [0.287, 0.287, 0.10], [0.287, 0.287, 0.04]], 112);
+      const trim = loft([[0.3685, 0.3565, 0.052, 2.9], [0.3715, 0.3595, 0.058, 2.9], [0.3715, 0.3595, 0.070, 2.9], [0.3685, 0.3565, 0.076, 2.9]], 112);
+      const arc = Array.from({ length: 15 }, (_, i) => { const a = (0.22 + 0.56 * i / 14) * Math.PI; return new T.Vector3(0.416 * bend(Math.cos(a), 2.8), 0.402 * bend(Math.sin(a), 2.8), 0.085); });
+      const over = 0.402 * (1 - (STRUTS[1] / 0.416) ** 2.8) ** (1 / 2.8);   // how high the bar is over a strut
+      const bar = new T.TubeGeometry(new T.CatmullRomCurve3(arc), 48, 0.036, 14), knob = new T.SphereGeometry(0.036, 18, 12), fin = new T.SphereGeometry(1, 28, 18), pin = new T.CylinderGeometry(0.052, 0.052, 0.10, 24).rotateZ(Math.PI / 2), strut = pole(0.017).scale(1, STRUT, 1), cuff = new T.CylinderGeometry(0.030, 0.034, 0.05, 18), knuckle = new T.CylinderGeometry(0.044, 0.044, 0.115, 24).rotateX(Math.PI / 2), cheek = new T.BoxGeometry(0.10, 0.075, 0.016),
+        sleeve = pole(0.040, true).scale(0.28, 1, 1), rod = pole(0.031, true).scale(0.28, 1, 1), hinge = new T.CylinderGeometry(0.036, 0.036, 0.52, 20).rotateX(Math.PI / 2), slot = new T.BoxGeometry(0.018, 0.30, 0.13), glass = new T.PlaneGeometry(2 * R, 2 * R);
+      // each on the axle: a sleeve that swings up and down at the hub, in it a rod that slides out, and at the end of that, in the middle of the
+      // barrel, the pin (from the back to the front) on which the barrel tilts. The sleeve goes in through a slot in the side of the barrel
+      this.eyes = [-1, 1].map((side) => {
+        const own = { gaze: { value: new T.Vector2() }, iris: { value: 0.5 }, spin: { value: 0 }, ring: { value: 0 }, lids: { value: new T.Vector3() }, flare: { value: 0 } }, k = side < 0 ? " left" : " right";
+        const arm = move(face, "swing" + k, { z: [-0.32, 0.32] }, ...AXLE), slide = move(arm, "slide" + k, { slide: ["x", side < 0 ? -0.56 : NEAR, side < 0 ? -NEAR : 0.56] }), mount = new T.Group(); mount.rotation.y = -side * 0.05; slide.add(mount);
+        const outer = held(add(arm, sleeve, dark), hub, "sleeve"), inner = held(add(slide, rod, steel), outer, "rod"); outer.rotation.y = side < 0 ? Math.PI : 0; inner.rotation.y = side < 0 ? 0 : Math.PI;
+        const axis = held(add(mount, hinge, steel, 0, 0, -0.255), inner, "pin of the barrel"), eye = move(mount, "tilt" + k, { z: [-0.72, 0.72] });
+        const shellOf = held(add(eye, barrel, shell), axis, "barrel");
+        held(add(eye, slot, dark, -side * 0.362, 0, 0), shellOf, "slot"); const rim = held(add(eye, hood, dark), shellOf, "hood"); held(add(eye, trim, line), shellOf, "trim"); held(add(eye, glass, shade(LOOK_F, own), 0, 0, 0.075), rim, "lens");
+        // the bar above the lens stands on two struts, which slide in cuffs on the barrel; the fin turns on a hinge, between two cheeks on a pin
+        const brow = move(eye, "bar" + k, { slide: ["y", 0, 0.105] }), legs = STRUTS.map((x) => held(add(brow, strut, steel, x, over - STRUT, 0.085), held(add(eye, cuff, dark, x, 0.345, 0.085), shellOf, "cuff"), "strut"));
+        const top = held(add(brow, bar, steel), legs[0], "bar"); joints.push([top, legs[1]]); for (const p of [arc[0], arc[14]]) held(add(brow, knob, steel, p.x, p.y, p.z), top, "end of the bar");
+        const pivot = held(add(eye, pin, dark, side * 0.385, 0.03, -0.02), shellOf, "pin");
+        for (const z of [-0.062, 0.016]) held(add(eye, cheek, dark, side * 0.410, 0.03, z), pivot, "cheek");
+        const ear = move(eye, "fin" + k, { z: side < 0 ? [0.14, 2.3] : [-2.3, -0.14] }, side * 0.425, 0.03, -0.02);
+        const turn = held(add(ear, knuckle, dark), pivot, "hinge"), blade = held(add(ear, fin, shell, 0, 0.155, 0), turn, "fin"); blade.scale.set(0.062, 0.165, 0.034);
+        held(add(ear, fin, line, 0, 0.285, 0), blade, "light of the fin").scale.set(0.036, 0.05, 0.026);
+        return { side, eye, own, brow, ear, arm, slide };
+      });
+
+      // a soft light from the front, and the two lamps of the page (lamps), each on its own side
+      const light = (color, strength, ...at) => { const l = new T.DirectionalLight(color, strength); l.position.set(...at); G.add(l); return l; };
+      light(0xdfeaff, 0.38, 0.6, 1.2, 5);
+      this.lamps = [-1, 1].map((side) => light(0xffffff, 1.0, side * 4, 0.8, 0.4));
+      head.scene.add(G);
+    }
+    act(name, much = 1, side = 1) { this.acts.push({ name, at: null, much, side }); }   // a gesture begins with the next picture
+
+    // one picture. o: t, past (seconds), calm (reduce motion), name (the expression), state, level (the voice), nod (the page's own, on a
+    // stressed word), air (its breath), still (held by setExpression or the address: no glances)
+    move(o) {
+      const { t, past, calm } = o, to = Object.assign(this.to || (this.to = {}), mimicOf(o.name)), first = !this.now, now = this.now || (this.now = Object.assign({}, to));
+      if (o.name !== this.name) {
+        if (this.name && !calm) {
+          if (Math.random() < 0.6) this.act("blink");   // one blinks when the mind changes
+          this.windup = t;
+          if (this.heard) this.heard(Math.abs(to.turn - now.turn) + Math.abs(to.nod - now.nod) + Math.abs(to.roll - now.roll) + Math.abs(to.neck - now.neck));
+        }
+        this.name = o.name; this.since = t;
+      }
+      if (calm) this.acts.length = 0; else this._alive(o, to);
+      if (!calm && !first && t - this.windup < 0.13) for (const k of WINDUP) to[k] = now[k] - 0.22 * (to[k] - now[k]);   // a small step the other way first
+      if (calm || first) this.tape.n = 0; else this._late(t, to);
+      const snap = STARTLED[o.name] && t - this.since < 0.7 ? 1.5 : 1, steps = Math.max(1, Math.ceil(past / 0.012)), h = past / steps;
+      for (const k in to) {
+        if (calm || first) { now[k] = to[k]; this.speed[k] = 0; continue; }
+        const bare = BARE[k] || k, quick = QUICK[bare], w = quick || (STIFF[bare] || SPRING) * snap, damp = quick ? 1 : LOOSE[bare] || DAMP, pace = PACES[BARE[k] || k];
+        for (let i = 0; i < steps; i++) { this.speed[k] = (this.speed[k] || 0) + (w * w * (to[k] - now[k]) - 2 * damp * w * (this.speed[k] || 0)) * h; if (pace) this.speed[k] = within(this.speed[k], pace); now[k] += this.speed[k] * h; }
+      }
+      this._place(now, o);
+    }
+
+    // what each part is told now is what was meant a moment ago
+    _late(t, to) {
+      const T = this.tape, size = T.t.length, i = T.n % size;
+      T.t[i] = t; for (const k in LATE) (T[k] || (T[k] = new Float32Array(size)))[i] = to[k];
+      T.n++;
+      for (let l = 1; l < LAG.length; l++) {
+        let back = 0; while (back < size - 1 && back < T.n - 1 && T.t[(i - back + size) % size] > t - LAG[l]) back++;
+        for (const k in LATE) if (LATE[k] === l) to[k] = T[k][(i - back + size) % size];
+      }
+    }
+    // something on the page moves: it looks down there, now and then
+    notice(t) { const g = this.glance; if (t - (g.seen || -9) > 6) { g.seen = t; g.at = t; g.next = 3; } }
+
+    // what is never still: blinks, glances, a shiver, the beat of the voice, and the gestures
+    _alive(o, to) {
+      const { t } = o, both = (k, d) => { to[k + "L"] += d; to[k + "R"] += d; };
+      if (!this.blinkAt) this.blinkAt = t + 1.5;
+      if (t > this.blinkAt) { this.act("blink"); this.blinkAt = t + (Math.random() < 0.15 ? 0.34 : 2.6 + 3.6 * Math.random()); }
+      const g = this.glance;
+      if (o.state === "idle" && o.name === "neutral" && !o.still) {   // now and then something catches its eye
+        if (!g.at) g.at = t + 2.5 + 4 * Math.random();
+        if (t > g.at) {   // a look, a closer look, or a shy one; or what it noticed
+          const r = Math.random(); g.kind = g.next || (r < 0.45 ? 0 : r < 0.8 ? 1 : 2); g.next = 0; g.from = t; g.blinked = false;
+          g.till = t + (g.kind === 0 ? 1.2 + 1.3 * Math.random() : g.kind === 1 ? 3.6 : g.kind === 2 ? 3.2 : 1.7); g.at = g.till + 3 + 5 * Math.random(); g.side = Math.random() < 0.5 ? -1 : 1; g.up = Math.random() - 0.35;
+          if (this.heard) this.heard(g.kind === 1 || g.kind === 2 ? 0.3 : 0.16, 0.5, true);
+        }
+        if (t < g.till) this._glances(t - g.from, to, g);
+      } else g.at = g.till = 0;
+      if (o.state === "speaking" || o.name === "speaking") {   // the voice: it grows a little, the irises and the brows go with it
+        const v = o.state === "speaking" ? o.level : chatter(t);
+        to.neck += 0.05 * v; both("brow", 0.07 * v); both("iris", 0.35 * (v - 0.35)); both("bottom", 0.10 * v); to.roll += 0.06 * hold(t, 1.3, 7); to.turn += 0.08 * hold(t, 1.9, 23); to.nod += 0.05 * v + 1.6 * (o.nod || 0);
+      }
+      to.roll += 0.030 * to.sway * hold(t, 2.9, 0); to.turn += 0.045 * to.sway * hold(t, 3.7, 50); to.nod += 0.018 * to.sway * hold(t, 4.3, 90);   // it shifts a little, and then keeps still
+      if (o.name === "sleepy") { const x = (t % 4.6) / 4.6, drop = x < 0.7 ? soft(x / 0.7) : 1 - soft((x - 0.7) / 0.3); both("top", 0.20 * drop); to.nod += 0.12 * drop; }   // it nods off, and up again
+      let shuts = !!DROWSY[o.name];
+      for (let i = 0; i < this.acts.length; i++) {
+        const a = this.acts[i];
+        if (a.at === null) a.at = t;
+        const x = (t - a.at) / GESTURES[a.name], move = ROBOT_MOVES[a.name];
+        if (x >= 1) { this.acts.splice(i--, 1); continue; }
+        if (SHUTS[a.name]) shuts = true;
+        if (move) for (const k in move) to[k] += a.much * (SIDED[k] ? a.side : 1) * along(move[k], x);
+        else if (a.name === "blink") { if (x < 0.55) { to.topL = to.topR = 1.3; to.neck -= 0.012; } }
+        else if (x < 0.20) { to.turn = -0.55; to.roll = -0.10; to.lookX = -0.9; to.neck += 0.02; }     // it looks past,
+        else if (x < 0.36) { to.turn = 0.04; to.lookX = 0.1; to.topL = to.topR = 0.34; }               // over the viewer without a thought,
+        else if (x < 0.50) { to.turn = -0.42; to.lookX = -0.6; to.neck = -0.20; to.earsL = to.earsR = -0.3; to.topL = to.topR = 0.6; }   // on, and ducks:
+        else { if (this.wheel.start < a.at) this.wheel.start = t; Object.assign(to, mimicOf("surprised")); to.turn = 0.02; to.lean = 1; to.tiltL = to.tiltR = 0.2; }   // what was that?
+      }
+      if (!shuts) { to.topL = Math.min(to.topL, HALFWAY); to.topR = Math.min(to.topR, HALFWAY); }
+    }
+
+    _glances(x, to, g) {
+      const s = g.side, high = s < 0 ? "L" : "R", low = s < 0 ? "R" : "L";
+      if (g.kind === 0) {   // the eyes dart, the head goes after them; then a second, smaller look
+        const on = x > 0.55 * (g.till - g.from) ? 1 : 0;
+        to.lookX = (0.75 - 0.3 * on) * s; to.lookY = 0.5 * g.up + 0.35 * on; to.turn = 0.20 * s; to.nod = -0.08 * g.up - 0.05 * on; to.roll = 0.07 * s; to.neck += 0.03;
+        to["lift" + high] += 0.06; to["brow" + high] += 0.05; to["ears" + high] += 0.5; to["top" + high] = 0.02;
+      } else if (g.kind === 1) {   // what is that? One eye up, the head tilts, slowly closer; a pause, and it blinks twice
+        to.lookX = 0.35 * s; to.lookY = -0.2; to["lift" + high] += 0.08; to["tilt" + high] -= 0.12; to["brow" + high] += 0.05; to["iris" + high] += 0.25; to["top" + high] = 0.01; to["top" + low] += 0.10;
+        if (x > 0.25) { to.roll = 0.24 * s; to.turn = 0.10 * s; to.wide = 0.38; to.tall = 0.44; to.open = 1; to.slide = 0.25 * s; to["ears" + high] += 0.7; }
+        if (x > 0.8) { to.lean += 1.2; to.nod = 0.05; }
+        if (x > 2.4 && !g.blinked) { g.blinked = true; this.act("doubleblink"); }
+      } else if (g.kind === 2) {   // shy: it makes itself small and looks away, peeks back, and comes up again
+        to.bend = 0.3; to.wide = 0.55; to.glow = 0.3;
+        if (x < 1.5) { to.neck -= 0.09; to.tiltL += 0.24; to.tiltR += 0.24; to.turn = -0.34 * s; to.nod = 0.12; to.lookX = -0.6 * s; to.lookY = -0.45; to.earsL -= 0.6; to.earsR -= 0.6; }
+        else if (x < 2.5) { to.neck -= 0.05; to.tiltL += 0.14; to.tiltR += 0.14; to.turn = -0.22 * s; to.nod = 0.08; to.lookX = 0.65 * s; to.lookY = 0.3; to["lift" + high] += 0.05; to["ears" + high] += 0.4; }
+        else { to.neck += 0.02; to["ears" + high] += 0.4; }
+      } else { to.lookX = 0; to.lookY = -0.85; if (x > 0.15) { to.nod = 0.14; to.lean += 0.6; } to.earsL += 0.35; to.earsR += 0.35; }   // down there
+    }
+
+    // the iris is the shutter of a camera and never quite still. The ring of its blades and the scale around it turn slowly, most while it
+    // thinks; with reduce motion nothing of it moves
+    _wheels(o) {
+      const w = this.wheel, think = THINKS[o.name] || o.state === "thinking" ? 1 : 0;
+      if (o.calm) { w.blades = w.ring = w.think = 0; return; }
+      const past = Math.min(0.1, o.past);
+      w.think += (think - w.think) * (1 - Math.exp(-past * 3));
+      w.blades += past * (0.05 + 0.55 * w.think) * (o.name === "listening" ? 0.2 : 1); w.ring -= past * (0.045 + 0.16 * w.think);
+      if (Math.abs(this.to.lookX - w.x) + Math.abs(this.to.lookY - w.y) > 0.3) { w.x = this.to.lookX; w.y = this.to.lookY; w.focus = o.t; w.ticked = false; }   // the eyes go somewhere, and then find their focus
+      if (!w.ticked && o.t - w.focus > FOUND) { w.ticked = true; if (this.heard) this.heard(0); }
+      if (o.name !== w.name) { if (STARTLED[o.name] && w.name !== null) w.start = o.t; w.name = o.name; }
+    }
+    // how much wider or narrower an iris is now than its expression has it: it hunts for the focus, in bursts; narrows while the shutter
+    // moves and when something startles it, and opens again; follows the voice. Both eyes alike, but for a little. spin: with the gaze too
+    _focus(n, o, s, k) {
+      if (o.calm) { this.spin[k] = 0; return 0; }
+      const { t } = o, own = s * 0.17, hunt = Math.max(0, wander(t * 0.45 + 31)), since = (t - this.wheel.start) / 0.5;
+      const land = (t - this.wheel.focus - FOUND) / 0.45, found = land > 0 && land < 1 ? 1 - land : 0;
+      const voice = o.state === "speaking" ? o.level : o.name === "speaking" ? chatter(t) : 0, blink = Math.min(1, Math.abs(this.speed["top" + k] || 0) / 7), start = since >= 0 && since < 1 ? Math.sin(Math.PI * Math.sqrt(since)) : 0;
+      const breath = 0.035 * wander(t * 0.8 + own) + (0.03 + 0.07 * hunt) * wander(t * 3.1 + own + 7) + 0.008 * wander(t * 2.3 + s * 40);
+      this.spin[k] = this.wheel.blades + 0.42 * n.lookX + 0.26 * n.lookY + 0.22 * voice + 2.2 * breath + 0.3 * blink + 0.5 * start + 0.35 * Math.sin(Math.PI * found);
+      return breath + 0.14 * voice - 0.24 * blink - 0.55 * start - 0.22 * found * Math.sin(2 * Math.PI * land);
+    }
+
+    // a joint goes to where it is told, as far as it can
+    _turn(j, k, x) { j.rotation[k] = within(x, j.joint.way[k]); }
+    _slide(j, x) { const [axis, low, high] = j.joint.way.slide; j.position[axis] = j.joint.base[axis] + Math.min(high, Math.max(low, x)); }
+
+    // from the numbers of an expression to the joints, and nothing else moves
+    _place(n, o) {
+      const { t, calm } = o, U = this.U, hop = calm ? 0 : n.bounce * 0.0175 * (1 - Math.cos((t - this.since) * 10.4)) * Math.max(0.15, 1 - (t - this.since) / 3), shake = calm ? 0 : n.shiver * 0.012 * Math.sin(t * 41);
+      // the neck: the tubes slide, and share the bend; the ball has the rest of it, and all of the turn. Pressed together it bends less
+      const more = n.neck + hop, apart = 0.063 + 0.25 * (more < 0 ? 0.085 * (Math.exp(more / 0.085) - 1) : ease(more, 0.196));
+      const much = Math.hypot(n.nod, n.roll), less = much > 1e-6 ? ease(much, BOW) / much : 1, V = this.speed, nod = notch(n.nod * less, V.nod || 0), roll = notch(n.roll * less, V.roll || 0);
+      let x = 0.62 * nod + 0.15 * n.lean, z = 0.62 * roll; const bend = Math.hypot(x, z), most = Math.min(0.32, LINKS * (apart - 0.034) / 0.17), part = bend > 1e-6 ? ease(bend, most) / bend : 1; x *= part; z *= part;
+      for (let i = 0; i < LINKS; i++) { const l = this.links[i]; if (i) this._slide(l, apart); this._turn(l, "x", x / LINKS); this._turn(l, "z", z / LINKS); }
+      const rest = Math.hypot(nod - x, roll - z), own = rest > 1e-6 ? ease(rest, 0.27) / rest : 1;
+      this._turn(this.top, "x", (nod - x) * own); this._turn(this.top, "z", (roll - z) * own); this._turn(this.top, "y", notch(n.turn, V.turn || 0) + shake);
+
+      this._wheels(o);
+      const level = o.state === "speaking" ? (calm ? 0.4 : o.level) : o.name === "speaking" ? (calm ? 0.4 : chatter(t)) : 0, unit = (x) => Math.min(1, Math.max(0, x));
+      this.voice.level.value = level; this.voice.time.value = calm ? 0 : t;
+      this.voice.line.value.set(n.bend, n.skew, n.wave, n.slide + (calm ? 0 : n.drift * Math.sin(t * 2.4))); this.voice.sweep.value = n.sweep;
+      this.voice.form.value.set(Math.max(0.2, n.wide), Math.max(0.05, n.tall), unit(n.open), Math.max(0.08, n.glow) * (calm ? 1 : 1 - 0.45 * n.pulse * (1 + Math.sin(t * 1.6))));
+      this._turn(this.jaw, "z", 0.06 * n.skew);
+      this.line.color.setRGB(0.05, 0.70, 0.76).multiplyScalar(0.45 + 0.75 * Math.min(1, U.glow.value));
+      for (const { side: s, eye, own, brow, ear, arm, slide } of this.eyes) {
+        const k = s < 0 ? "L" : "R", tilt = n["tilt" + k], ears = n["ears" + k], out = Math.max(NEAR, OUT + n.gap) + 0.10 * Math.abs(tilt), high = n["lift" + k] - 0.05 * Math.max(0, tilt), swing = s * Math.atan2(high, out);
+        this._turn(arm, "z", swing); this._slide(slide, s * Math.hypot(out, high)); this._turn(eye, "z", -s * tilt - swing);
+        own.gaze.value.set(n.lookX - s * 0.06, n.lookY); own.iris.value = unit(n["iris" + k] + this._focus(n, o, s, k)); own.spin.value = this.spin[k]; own.ring.value = this.wheel.ring; own.flare.value = level;
+        const top = Math.min(1.3, Math.max(0, n["top" + k]));
+        own.lids.value.set(top, Math.min(0.08 + 2 * SLIVER, 0.36 + 0.25 * n.lookY, 0.36 * unit(n["bottom" + k])), -s * n.slope * (1 - soft(unit((top - 0.5) / 0.6))));   // the lower one never comes to the iris, wherever that looks
+        this._slide(brow, 0.012 + n["brow" + k]); this._turn(ear, "z", -s * (0.95 - 0.62 * ears + 0.55 * Math.max(0, -ears)));
+      }
+      [U.lampL, U.lampR].forEach((c, i) => this.lamps[i].color.copy(c.value));
+    }
+  }
+
+  // how the robot sounds: an effect on the answer that this page plays itself, made of the browser's own sound nodes. The voice is a little
+  // higher and quicker (TONE, by the player), as from a small loudspeaker, with the hum of a motor and a tin body in it; short tones before
+  // and after it, and a servo when the head moves. from: where the voice comes from, to: where it goes. Words stay clear: most of it is the voice
+  const TONE = 1.15;
+  class RobotVoice {
+    constructor(ctx, from, to) {
+      this.ctx = ctx; this.to = to;
+      const node = (kind, set, more) => { const n = ctx["create" + kind](); for (const k in set) n[k].value = set[k]; return Object.assign(n, more); };
+      const filter = (type, frequency, Q, gain = 0) => node("BiquadFilter", { frequency, Q, gain }, { type });
+      const row = (...list) => list.reduce((a, b) => { a.connect(b); return b; });
+      const first = this.first = filter("highpass", 190, 0.7), body = filter("peaking", 1700, 0.9, 5), end = this.end = filter("lowpass", 5600, 0.6), sum = node("Gain", { gain: 0.6 });
+      const press = node("DynamicsCompressor", { threshold: -20, ratio: 3, attack: 0.004, release: 0.12 });
+      from.connect(first); row(first, press, body);
+      row(body, node("Gain", { gain: 0.62 }), sum);                                            // the clear voice
+      const hum = node("Gain", { gain: 0 }), swing = this.swing = node("Oscillator", { frequency: 68 }, { type: "sine" });   // times a low tone: the motor
+      swing.connect(hum.gain); row(body, hum, node("Gain", { gain: 0.5 }), sum); swing.start();
+      const tin = node("Delay", { delayTime: 0.0065 }), again = node("Gain", { gain: 0.45 });   // a short echo on itself: the tin
+      row(body, tin, node("Gain", { gain: 0.34 }), sum); row(tin, again, tin);
+      const steps = node("WaveShaper", {}, { curve: Float32Array.from({ length: 1025 }, (_, i) => Math.round((i / 512 - 1) * 20) / 20) });   // coarse steps, as of a small chip
+      row(body, steps, node("Gain", { gain: 0.14 }), sum);
+      row(sum, end, to);
+      this.from = from;
+    }
+    // a few short tones: [Hz at its start, at its end, seconds from now, long, loud]
+    _tones(list, type, volume) {
+      const { ctx } = this;
+      for (const [f0, f1, at, long, loud] of list) {
+        const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + at;
+        o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + long);
+        g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(loud * volume, t + Math.min(0.02, long / 4)); g.gain.setValueAtTime(loud * volume, t + long * 0.6); g.gain.linearRampToValueAtTime(0, t + long);
+        o.connect(g); g.connect(this.to); o.start(t); o.stop(t + long + 0.02); o.onended = () => g.disconnect();
+      }
+    }
+    chirp(end, volume = 1) { this._tones(end ? [[1180, 880, 0.05, 0.08, 0.05], [740, 1040, 0.15, 0.11, 0.05]] : [[620, 980, 0, 0.07, 0.06], [1240, 1560, 0.085, 0.06, 0.05]], "triangle", volume); }
+    servo(far, volume = 1) { const long = Math.min(0.5, 0.16 + 0.5 * far), f = 190 + 120 * Math.min(1, far); this._tones([[f, f * 1.5, 0, long * 0.6, 0.010], [f * 1.5, f * 1.15, long * 0.55, long * 0.5, 0.007], [f * 3.02, f * 4.4, 0, long, 0.003]], "triangle", volume); }
+    stop() { try { this.from.disconnect(this.first); } catch (e) { /* the sound is closed */ } this.end.disconnect(); this.swing.stop(); }
+  }
+
   class Head {   // throws when the browser has no WebGL
     constructor(T, canvas, m) {
-      this.T = T; this.m = m;
+      this.T = T; this.m = m; this.swing = HALF;   // how much of a turn and a tilt this look shows
       this.renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: "low-power" });
       this.scene = new T.Scene();
       try { this._build(T, m); } catch (e) { this.gone(); throw e; }   // it is tried again: the browser has only a few places for 3D pictures
     }
     _build(T, m) {
       this.camera = new T.PerspectiveCamera(10, 1, 1, 60);   // from far away, as in a drawing
-      this.group = new T.Group();
-      this.weights = new Float32Array(RIG.length); this._was = new Float32Array(RIG.length).fill(-1);
+      this.group = new T.Group(); this.group.scale.y = TALL;
+      this.weights = new Float32Array(UNITS.length); this._was = new Float32Array(UNITS.length).fill(-1);
       this.uniforms = { glow: { value: 0 }, scan: { value: 9 }, me: { value: 0 }, you: { value: 0 }, aim: { value: 0 }, unit: { value: 1 }, room: { value: new T.Vector2(1, 1) }, look: { value: new T.Vector2() }, red: { value: 0.7 }, iris: { value: 0 }, pupil: { value: PUPIL.idle }, irisMap: { value: new T.CanvasTexture(paintIris()) }, lampL: { value: new T.Color() }, lampR: { value: new T.Color() }, eyeCol: { value: new T.Vector3(...EYES.own) } };
       this.lamps(0);
       const part = (vertexShader, fragmentShader, own, extra) => new T.ShaderMaterial(Object.assign({ vertexShader, fragmentShader: "precision highp float;\n" + fragmentShader, transparent: true, depthWrite: false,
@@ -540,6 +1203,17 @@
       // the left half's lines and their mirror image (step 753); the outline stops just before the middle of the crown and goes on there to its mirror image
       const lefts = strips.filter((s) => s[3][2] === -1), ends = lefts.flatMap((s) => [s[0], s[1]]), last = (i) => onSkin(m.corners, m.ties, i, 1, at) > 0.9 && ends.filter((e) => e === i).length === 1;
       this._pairs = lefts.flatMap((s) => [[...s, 1], [...s, -1], ...[s[0], s[1]].filter(last).map((i) => [i, i, s[2], s[3], 1, -1])]);
+      // the corners of the skin across the face, for the mirrored lines: an expression may be more on one side, and they lie on that side's skin
+      const over = new Map(), across = (v) => {
+        if (!over.has(v)) {
+          let best = v, near = Infinity;
+          for (let i = 0; i < count; i++) { const d = (at[i * 3] + at[v * 3]) ** 2 + (at[i * 3 + 1] - at[v * 3 + 1]) ** 2 + (at[i * 3 + 2] - at[v * 3 + 2]) ** 2; if (d < near) { near = d; best = i; } }
+          over.set(v, best);
+        }
+        return over.get(v);
+      };
+      this._across = Uint32Array.from(m.corners); for (const i of new Set(ends)) for (let c = i * 3; c < i * 3 + 3; c++) this._across[c] = across(m.corners[c]);
+      this.at2 = new Float32Array(m.points * 3);
       this.pairs = add(this._strips(this._pairs.map(([, , tint, [line, halo]]) => [[0, 0, 0], [0, 0, 0], tint, [line, halo, 0]]), part(LINE_V, LINE_F, { show: { value: 1 } }, BRIGHT)), 4);
       this._wiring(m, at, part, add);
       const dots = new T.BufferGeometry(), big = [], tint = [];
@@ -550,7 +1224,7 @@
 
       // the eyes of the normal head: a machine in the dark socket on the left, a human eye on the right
       const eye = add(new T.Mesh(new T.SphereGeometry(1, 40, 28), part(EYE_V, EYE_F, {}, { depthWrite: true, transparent: false, blending: T.NoBlending })), 0);
-      eye.position.set(EYE.x, EYE.y, EYE.z); eye.scale.set(EYE.r, EYE.r, 0.148);
+      eye.position.set(EYE.x, EYE.y, EYE.z); eye.scale.set(EYE.r, EYE.r / TALL, 0.148);
       this._machine(part, add);
       this._lookL = new T.Vector2();   // the left eye of the plain face (step 750), at the place of the machine; it looks the same way as the right one
       const twin = add(new T.Mesh(eye.geometry, part(EYE_V, EYE_F, { look: { value: this._lookL } }, { depthWrite: true, transparent: false, blending: T.NoBlending })), 0);
@@ -567,7 +1241,7 @@
       this.frame = add(this._strips(frame.map(([p0, p1, tint, size]) => [near(p0), near(p1), tint, size]), part(LINE_V, LINE_F, { show: this.uniforms.aim }, BRIGHT)), 5);
 
       // what does not turn with the head: the line in the middle
-      const fixed = [], stands = new T.Group();
+      const fixed = [], stands = new T.Group(); stands.scale.y = TALL;
       for (const [y0, y1, c, a, w, g] of [[-60, 28, [0.40, 0.36, 0.8], 0.45, 1.5, 0], [28, 200, [0.24, 0.62, 0.72], 0.8, 2, 10], [200, 470, [0.30, 0.86, 0.95], 1, 2.6, 18], [470, 679, [0.34, 0.72, 1], 0.9, 2.4, 16], [679, 780, [0.2, 0.5, 0.6], 0.5, 1.5, 0]]) bar(fixed, 603, y0, 603, y1, c, a, w, g);
       add(this._strips(fixed, part(LINE_V, LINE_F, { show: { value: 1 } }, BRIGHT)), 7, stands);
       this.scene.add(this.group, stands);
@@ -586,7 +1260,7 @@
     // mirrors a small studio of three lamps, and the red light of the lens falls on it
     _machine(part, add) {
       const T = this.T, home = new T.Group(), look = this.machine = new T.Group();
-      home.position.set(-EYE.x, EYE.y, EYE.z); this.group.add(home); home.add(look);
+      home.position.set(-EYE.x, EYE.y, EYE.z); home.scale.y = 1 / TALL; this.group.add(home); home.add(look);
       look.position.set(-AHEAD * (EYE.r / 0.161), -0.0142 * (EYE.r / 0.161), 0);   // in the middle of the eye opening, as the human eyes (draw)
       let mirror = null;
       try {
@@ -630,10 +1304,13 @@
     // the view: "normal"; "me", the whole head as the plain face (step 750); "you", the whole head as its left half, with the net, its lines
     // and the machine on both halves (step 753). The same skin and light, only what is shown changes
     show(view) {
+      this.swing = view === "normal" ? HALF : 1;
       if (view === this.view) return;
       this.view = view;
+      if (view === "robot" && !this.robot) this.robot = new Robot(this);   // made when it is asked for first
+      if (this.robot) this.robot.group.visible = view === "robot";
       this.uniforms.me.value = view === "me" ? 1 : 0; this.uniforms.you.value = view === "you" ? 1 : 0;
-      for (const o of this._parts) o.visible = this._shown[view].includes(o);
+      for (const o of this._parts) o.visible = (this._shown[view] || []).includes(o);
       for (const n of this._nets) n.o.geometry.setIndex(view === "you" ? n.whole : n.half);
       this._was.fill(-1);   // what is not shown was not moved meanwhile: the next pose() does
     }
@@ -756,9 +1433,10 @@
     // the units of the rig, by name, 0 to MOST; the skin, the lines and the landmarks follow. Nearly the same face is not worked out twice,
     // but a unit that goes back to nothing always gets there
     pose(want) {
+      if (this.view === "robot") return;   // the skin is not seen
       let same = true;
-      for (let i = 0; i < RIG.length; i++) {
-        const v = this.weights[i] = Math.min(MOST, Math.max(0, want[RIG[i]] || 0));
+      for (let i = 0; i < UNITS.length; i++) {
+        const v = this.weights[i] = Math.min(MOST, Math.max(0, want[UNITS[i]] || 0));
         if (Math.abs(v - this._was[i]) > SEEN || (!v && this._was[i])) same = false;
       }
       if (same) return;
@@ -775,25 +1453,28 @@
       if (this.view === "me") return;   // only the skin and the eyes are seen
       const p = this.at, s = m.at;
       for (let i = 0; i < m.points; i++) for (let c = 0; c < 3; c++) p[i * 3 + c] = onSkin(m.corners, m.ties, i, c, s, o) + m.ties[i * 5 + 2 + c];
+      const q = this.view === "you" ? this.at2 : p;   // the mirrored lines: where they are at rest, moved with the skin of their own side
+      if (q !== p) for (let i = 0; i < m.points; i++) for (let c = 0; c < 3; c++) { const rest = onSkin(m.corners, m.ties, i, c, s) + m.ties[i * 5 + 2 + c]; q[i * 3 + c] = rest + (c ? 1 : -1) * onSkin(this._across, m.ties, i, c, o); }
       const [lines, tied] = this.view === "you" ? [this.pairs, this._pairs] : [this.lines, this._tied], from = lines.geometry.getAttribute("position"), to = lines.geometry.getAttribute("to");
       for (let i = 0; i < tied.length; i++) {
         const stroke = tied[i], side = stroke[4] || 1;   // [5]: the side of its end, when that is another one
-        for (let k = 0; k < 4; k++) for (let c = 0; c < 3; c++) { from.array[(i * 4 + k) * 3 + c] = strokeEnd(p, stroke[0], c, side); to.array[(i * 4 + k) * 3 + c] = strokeEnd(p, stroke[1], c, stroke[5] || side); }
+        for (let k = 0; k < 4; k++) for (let c = 0; c < 3; c++) { from.array[(i * 4 + k) * 3 + c] = strokeEnd(side < 0 ? q : p, stroke[0], c, side); to.array[(i * 4 + k) * 3 + c] = strokeEnd((stroke[5] || side) < 0 ? q : p, stroke[1], c, stroke[5] || side); }
       }
       from.needsUpdate = to.needsUpdate = true;
       if (this.view !== "normal") return;   // the landmarks and the links between them are on the normal head only
       this.dots.array.set(p.subarray(0, m.nodes * 3)); this.dots.needsUpdate = true;
       for (let k = 0; k < this.wires.size; k++) this._ends(k);
     }
-    size(w, h) {
+    size(w, h, under) {
       if (!w || !h) return;
-      const ratio = Math.min(2, window.devicePixelRatio || 1), k = scale(w, h);
+      const ratio = Math.min(2, window.devicePixelRatio || 1), k = scale(w, h, under), all = h + under;
       this.renderer.setPixelRatio(ratio);
-      this.renderer.setSize(w, h, false);
-      this.camera.aspect = w / h;
+      this.renderer.setSize(w, all, false);
+      this.camera.aspect = w / all;
+      this.camera.fov = Math.atan(all / h * Math.tan(Math.PI / 36)) * 360 / Math.PI;   // from as far away as without what is under the stage
       this.camera.position.z = 0.5 + h / k / 324 / 2 / Math.tan(Math.PI / 36);
       this.camera.updateProjectionMatrix();
-      this.uniforms.room.value.set(w * ratio, h * ratio);
+      this.uniforms.room.value.set(w * ratio, all * ratio);
       this.uniforms.unit.value = ratio * k;
     }
     // two coloured lamps in the room, one to each side of the head: they stand still, their colour goes round the hue circle.
@@ -829,8 +1510,8 @@
 
   // behind the head: circuit traces, streaks of light and specks, and arrows with ones and zeros. All of it stands still: only the head moves.
   // Drawn once per size, the same each time, on the sheet of the head
-  const drawBack = (back, w, h, ratio) => {
-    const k = scale(w, h), X0 = 603 - w / 2 / k, X1 = 603 + w / 2 / k, Y0 = 348.5 - h / 2 / k, Y1 = 348.5 + h / 2 / k;
+  const drawBack = (back, w, h, ratio, under) => {
+    const k = scale(w, h, under), X0 = 603 - w / 2 / k, X1 = 603 + w / 2 / k, Y0 = 348.5 - h / 2 / k, Y1 = 348.5 + h / 2 / k;
     let seed = 7;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     back.width = Math.round(w * ratio); back.height = Math.round(h * ratio);
@@ -887,7 +1568,7 @@
 
   // ---------------------------------------------------------------------------------------------------------------- the page
   const CSS = `
-    :host { display: block; min-width: 0; color: var(--text); font-family: var(--font-body); }
+    :host { --wave: 44px; display: block; min-width: 0; color: var(--text); font-family: var(--font-body); }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
     .page { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); grid-template-areas: "face" "say" "log"; }
@@ -900,8 +1581,9 @@
         radial-gradient(ellipse 45% 60% at 62% 42%, rgba(20, 150, 170, calc(0.01 + 0.09 * var(--glow, 0))) 0%, transparent 100%), linear-gradient(to bottom, transparent 55%, rgba(2, 4, 8, 0.6) 100%), radial-gradient(ellipse 75% 80% at 50% 36%, #1b2430 0%, #111923 55%, #090e15 100%); }
     .stage { position: relative; flex: 1 1 0; min-height: 0; }
     .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .stage .head { height: calc(100% + var(--wave) / 2); }
     .stage p { position: absolute; inset: 0; margin: 0; display: flex; align-items: center; justify-content: center; padding: 20px; text-align: center; font-size: 13px; color: var(--text-dim); }
-    .wave { flex: 0 0 auto; width: 100%; height: 44px; display: block; filter: drop-shadow(0 0 6px rgba(0, 242, 254, 0.8)); }
+    .wave { flex: 0 0 auto; width: 100%; height: var(--wave); display: block; filter: drop-shadow(0 0 6px rgba(0, 242, 254, 0.8)); }
     .state { flex: 0 0 auto; padding: 2px 0 14px; text-align: center; font-family: var(--font-display); font-size: 14px; font-weight: 700; letter-spacing: 0.42em; text-indent: 0.42em;
       text-transform: uppercase; color: var(--cyan); text-shadow: 0 0 12px var(--cyan-glow); }
     .me, .you, .me:hover:not(:disabled), .you:hover:not(:disabled) { position: absolute; top: 0; right: 0; z-index: 1; min-width: 0; width: 44px; height: 44px; padding: 8px 8px 0 0; align-items: flex-start; justify-content: flex-end; background: none; border: 0; }   /* the finger's room; what is seen is half of it */
@@ -912,6 +1594,7 @@
     .me[aria-pressed="true"] span, .you[aria-pressed="true"] span { background: rgba(0, 242, 254, 0.24); border-color: var(--cyan); }
     .me:focus-visible, .you:focus-visible { outline: none; }
     .me:focus-visible span, .you:focus-visible span { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    .state, .wave { -webkit-tap-highlight-color: transparent; }
     .play { flex: 0 0 auto; align-self: center; height: 44px; padding: 0 22px; margin: 0 0 8px; }
     .state[data-s="idle"] { color: var(--cyan-dim); text-shadow: none; }
     .state.loading { color: var(--red); text-shadow: none; }
@@ -937,6 +1620,7 @@
     .small.hot { color: var(--red); border-color: var(--red); }
     .small.on.rest { border-style: dashed; opacity: 0.6; }
     .small.on.asleep { background: none; border-style: dotted; opacity: 0.55; }
+    .small.on.starting { border-style: dashed; }
     .small.on.other { color: #ffb020; border-color: #ffb020; }
     .aloud { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.05); }
     .aloud input, .aloud select { height: 44px; font-size: 16px; }
@@ -1002,7 +1686,7 @@
     }
     @media (max-width: 1023px) and (max-height: 499px) {   /* a phone on its side: the head stays readable, the rest is scrolled to */
       .face { max-width: none; max-height: none; aspect-ratio: auto; height: min(82vh, 520px); }
-      .wave { height: 30px; }
+      :host { --wave: 30px; }
       .state { padding-bottom: 8px; }
       .log { height: max(260px, 84vh); }
     }`;
@@ -1052,6 +1736,12 @@
       this._talk = null;      // what he is saying: its sentences, their words and which one is now
       this._move = { nod: 0, tilt: 0, side: 1 }; this._nodAt = -9; this._lift = -9; this._slow = 0;
       this._stick = true;
+      this._mimic = "";       // the expression that setExpression holds, until _mimicTill (seconds)
+      this._mien = null;      // step 955: see _mienNow
+      const ask = new URLSearchParams(location.search), asked = (ask.get("expr") || "").toLowerCase(), look = ask.get("look") || "";
+      this._demo = asked === "all" ? asked : nameOf(asked);
+      this._demoLook = look === "normal" || Object.prototype.hasOwnProperty.call(VIEWS, look) ? look : "robot";
+      this._trouble = -9;     // when a question failed, seconds
       this._pipes = null; this._eye = null; this._eyeWant = EYES.own;
       this._eyes = null;      // {pipeline: colour name}, the choices; null until the server has sent them
       this._eyesSent = false; // the server has sent them; a log that was refused says nothing
@@ -1067,6 +1757,7 @@
         if (Date.now() - (this.panel._wakeUnmuted || 0) < 1000) { this.panel._wakeUnmuted = 0; return; }   // the press woke the microphone
         this.panel._wakeSet(!this.panel._wakeOn, undefined, true);
       });
+      this.$("#chat-input").addEventListener("input", () => { const robot = this._head && this._head.view === "robot" && this._head.robot; if (robot) robot.notice(performance.now() / 1000); });
       const box = this.$("#chat-input"), again = () => { if (this.panel._wakeOn) setTimeout(() => this.panel._wakeSync(), 0); };   // Hey JARVIS rests while a question is typed
       for (const n of ["focus", "blur", "input"]) box.addEventListener(n, again);
       this.$(".say").addEventListener("pointerdown", (e) => { if (this.panel._wakeRest && e.target.closest("button")) this.panel._wakeGrace = Date.now() + 1000; }, true);
@@ -1077,6 +1768,7 @@
       this.$(".stop").addEventListener("click", () => this.interrupt());
       this.$(".play").addEventListener("click", () => this._replay());
       for (const view in VIEWS) this.$("." + view).addEventListener("click", () => this._viewPress(view));
+      for (const s of [".state", ".wave"]) this.$(s).addEventListener("click", (e) => this._robotPress(e));
       this.$(".stage").addEventListener("click", () => { if (this._failed) this._start3d(); });
       this.$(".list").addEventListener("scroll", (e) => { this._stick = e.currentTarget.scrollTop < 40; }, { passive: true });   // at the top = following the newest
     }
@@ -1133,7 +1825,7 @@
       this._sizes.disconnect();
       clearTimeout(this._again); this._again = 0; this._failed = 0;
       if (this._head) this._drop();
-      if (this._audioCtx) { this._audioCtx.close().catch(() => {}); this._audioCtx = this._ear = null; }
+      if (this._audioCtx) { this._audioCtx.close().catch(() => {}); this._audioCtx = this._ear = this._robotVoice = null; }
       this._player = null; this._tapped = false;
       this._sats = null;
       cancelAnimationFrame(this._fitting); this._fitting = 0; this._size = "";
@@ -1195,6 +1887,7 @@
       mic.classList.toggle("on", rec); mic.setAttribute("aria-pressed", String(rec));
       if (s !== this._state) {
         if (this._state === "speaking") this._moodEnd = performance.now() / 1000 + 2.5;
+        this._turned(this._state, s);
         this._state = s;
         this._gaze.next = 0;   // the eyes find their place for this state at once
         if (s === "speaking") this._talkStart();
@@ -1203,7 +1896,7 @@
         el.dataset.s = s;
       }
       // step 748: the model of the asked assistant is still loading
-      const el = this.$(".state"), loading = !!(this._run && this._run.loading), label = loading ? "Loading model" : STATES[s];
+      const el = this.$(".state"), loading = !!(this._run && this._run.loading), label = (this._demo && this._demoName) || (loading ? "Loading model" : STATES[s]);
       el.classList.toggle("loading", loading);
       if (el.textContent !== label) el.textContent = label;
       this._wake();
@@ -1267,18 +1960,197 @@
     _drop() { this._head.gone(); this._head = null; this._canvas(); this._viewShow(); }
 
     // ME (step 750) and YOU (step 753): the choice of this login, one of the two at most; without a 3D head there is nothing to switch
-    get _headView() { return Object.keys(VIEWS).find((view) => this.panel && this.panel._jhPrefGet(VIEWS[view]) === true) || "normal"; }
+    get _headView() { return this._demo && !this._chosen ? this._demoLook : this.panel && this.panel._jhPrefGet(ROBOT) === true ? "robot" : this._faceView; }
+    get _faceView() { return Object.keys(VIEWS).find((view) => this.panel && this.panel._jhPrefGet(VIEWS[view]) === true) || "normal"; }
     _viewPress(view) {   // on, which releases the other one, or off again
       const on = this._headView !== view;
       for (const each in VIEWS) this.panel._jhPrefSet(VIEWS[each], on && each === view);   // both are saved: another device may have saved the other one
+      this._robotSet(false);
       this._viewShow();
     }
+    // the robot (step 950): a press on the word of the state, or within a finger's width of it, and again for the view from before
+    _robotPress(e) {
+      const word = document.createRange(), near = 14;
+      word.selectNodeContents(this.$(".state"));
+      const r = word.getBoundingClientRect();
+      if (!this._head || !r.width || e.clientX < r.left - near || e.clientX > r.right + near || e.clientY < r.top - near || e.clientY > r.bottom + near) return;
+      this._robotSet(this._headView !== "robot");
+      this._viewShow();
+    }
+    _robotSet(on) {
+      if (this._demo) { this._chosen = true; this._demoName = ""; }   // the address showed it without saving
+      if (this.panel._jhPrefGet(ROBOT) === true || on) this.panel._jhPrefSet(ROBOT, on);
+      if (this._demo) this._show();
+    }
+    // for whoever knows more than the state, the same for every look: a name of FACES is shown for some seconds (Infinity: until another
+    // name, or "" for the state's own again), one of GESTURES is done once. An unknown name changes nothing and gives false
+    setExpression(name, seconds = HOLD) {
+      const word = nameOf(name);
+      if (name && !word) return false;
+      if (GESTURES[word]) this._act(word);
+      else {
+        this._mimic = word; this._mimicTill = performance.now() / 1000 + seconds;
+        clearTimeout(this._mimicEnd);
+        if (word && seconds < 86400) this._mimicEnd = setTimeout(() => this._wake(), seconds * 1000 + 50);   // with reduce motion nothing else draws the way back
+      }
+      this._wake();
+      return true;
+    }
+    static get expressions() { return NAMES.slice(); }
+    static answers(sentence) { return answers(sentence); }
+    static heard(words) { return HEARD[hint(words).word] || ""; }
+    static robotVoice(ctx, from, to) { return Object.assign(new RobotVoice(ctx, from, to), { tone: TONE }); }
+    _demoNow(t) {   // ?expr=: what the address asks for
+      const all = this._demo === "all", step = all ? Math.floor((t - (this._demoFrom || (this._demoFrom = t))) / MIMIC_TIME) : Math.floor(t / 4), name = all ? NAMES[step % NAMES.length] : this._demo;
+      if (this._demoStep !== step) { this._demoStep = step; if (GESTURES[name]) this._act(name); }
+      if (this._demoName !== name) { this._demoName = name; this._show(); }   // what is seen is named, on such an address only
+      if (all && this._still) { clearTimeout(this._demoNext); this._demoNext = setTimeout(() => this._wake(), MIMIC_TIME * 1000); }
+      return GESTURES[name] ? "neutral" : name;
+    }
+
+    // ------------------------------------------------------------------------------------------------ the mien (step 955)
+    // at: how the head is carried now, speed: of it; acts: the short movements under way; flash: an expression for a moment; word, since: the
+    // one worn now and from when; state, from: of the page; next, last: the small things at rest; drift: where the head rests, a little elsewhere each time
+    _mienNow() {
+      if (this._mien) return this._mien;
+      const none = () => Object.fromEntries(CARRIED.map((k) => [k, 0]));
+      return (this._mien = { at: none(), speed: none(), to: none(), acts: [], flash: "", till: 0, word: null, since: 0, state: "", from: 0, next: 0, last: "", drift: { turn: 0, nod: 0, roll: 0 }, rest: { turn: 0, nod: 0, roll: 0 }, moved: 0, heard: 0, spoke: false, agreed: 0, acted: -9 });
+    }
+    // the expression of this moment, for every look. In this order: asked for by the address or setExpression, a moment's reaction, the state,
+    // the sentence he says or the mood of an answer just given, a question that failed
+    _wear(t, held, p) {
+      const s = this._state, m = this._mienNow();
+      if (m.state !== s) { m.state = s; m.from = t; }
+      if (this._demo && !this._chosen) return this._demoNow(t);
+      if (this._mimic) { if (t < this._mimicTill) return this._mimic; this._mimic = ""; }
+      if (m.flash) { if (t < m.till) return m.flash; m.flash = ""; }
+      if (s === "listening") return s;
+      if (s === "thinking") { const n = Math.floor((t - m.from) / LONG) % 3; return n === 1 ? "pondering" : n ? "focused" : s; }   // it takes long
+      if (s === "idle" && t - this._trouble < TROUBLE[1]) return t - this._trouble < TROUBLE[0] ? "worried" : "sorry";
+      const word = held ? (p && p.word) || this._mood : "";
+      return s === "speaking" && (!word || word === "neutral" || !isFace(word)) ? s : word;
+    }
+    _flash(word, seconds, fidget = false) { const m = this._mienNow(); m.flash = word; m.fidget = fidget; m.till = performance.now() / 1000 + seconds; this._wake(); }
+    _act(name, much = 1) {   // a short movement, on whatever look is there
+      const head = this._head, m = this._mienNow();
+      if (!head || this._still || this._away || document.hidden) return;   // nothing is drawn there: it would all wait, and be done at once on the return
+      const side = Math.random() < 0.5 ? -1 : 1, size = much * (0.88 + 0.24 * Math.random());   // never quite the same again
+      m.acted = performance.now() / 1000;
+      if (head.view === "robot") head.robot.act(name, size, side); else m.acts.push({ name, at: null, much: size, side, long: GESTURES[name] * (0.92 + 0.2 * Math.random()) });
+      for (const list of [m.acts, head.robot && head.robot.acts]) if (list && list.length > ACTS) list.splice(0, list.length - ACTS);   // the oldest go
+      this._wake();
+    }
+    _hears(words) {   // the face reacts to what was said to it, before the thinking
+      const word = HEARD[hint(words).word];
+      if (!word) return;
+      this._flash(word, 1.8);
+      if (WITH[word]) this._act(WITH[word], 0.8);
+    }
+    _turned(from, to) {   // another state
+      if (to === "listening") { this._mienNow().flash = ""; this._act("perk"); }
+      else if (to === "thinking" && from === "listening") this._act("nod", 0.5);   // heard
+      else if (to === "idle" && from === "speaking") this._act("slowblink", 1);
+    }
+    _begins(p, i) {   // a sentence: yes and no are said with the head too
+      const yes = i ? 0 : answers(p.text);
+      if (yes) this._act(yes > 0 ? "nod" : "shake", 0.75);
+    }
+    _felt(word, t) {   // another expression than before: what goes with it
+      const m = this._mienNow(), act = WITH[word], before = m.word;
+      m.word = word; m.since = t;
+      if (before === null || this._still) return;
+      if (Math.random() < 0.6 && !this._moving) this._blink = t + 0.001;   // one blinks when the mind changes
+      if (!act || this._demo || this._mimic || m.flash || t - m.acted < 2.5) return;
+      if (this._state === "speaking") this._act(act === "doubletake" ? "perk" : act, 0.7); else this._act(act, 0.9);
+    }
+    _rests(t) {   // at rest: now and then something small, at no fixed time
+      const m = this._mien, list = night() ? NIGHT : IDLE;
+      let what = m.last;
+      for (let i = 0, from = Math.floor(Math.random() * list.length); i < list.length && what === m.last; i++) what = list[(from + i) % list.length];
+      m.last = what;
+      m.next = t + 5 + 11 * Math.random();
+      if (GESTURES[what]) this._act(what, 0.8); else this._flash(what, 1.6 + 1.6 * Math.random(), true);
+    }
+    // the head and the eyes follow the expression, the short movements go over it, and what is small and never still
+    _carry(t, past, word, now, p) {
+      const m = this._mienNow(), s = this._state, want = POSTURE[word], to = m.to, half = this._head ? this._head.swing : 1;
+      const posed = !!(this._demo || this._mimic), free = !posed && (s === "idle" || s === "listening");
+      if (s === "idle" && !word && !posed && !document.hidden) { if (!m.next) m.next = t + 5 + 8 * Math.random(); else if (t > m.next && !m.acts.length) this._rests(t); } else if (s !== "idle") m.next = 0;
+      if (t > m.moved) { m.moved = t + 4 + 7 * Math.random(); for (const k in m.rest) m.rest[k] = free ? (Math.random() - 0.5) * (k === "turn" ? 0.05 : 0.024) : 0; }
+      for (const k in m.drift) m.drift[k] += (m.rest[k] - m.drift[k]) * (1 - Math.exp(-past / 1.6));
+      const run = this._run;
+      if (s === "listening" && run && run.mic) {   // he listens here: when the voice pauses, a small nod
+        if ((run.level || 0) > 0.12) { m.heard = t; m.spoke = true; }
+        else if (m.spoke && t - m.heard > 0.5) { m.spoke = false; if (t - m.agreed > 2.4) { m.agreed = t; this._act(Math.random() < 0.7 ? "nod" : "perk", 0.42); } }
+      } else m.spoke = false;
+      for (const k of CARRIED) to[k] = (want && want[k]) || 0;
+      if (s === "speaking" && !posed) {   // the head goes a little to one side with each sentence, and settles at its end
+        to.turn += 0.02 * this._move.side;
+        const k = this._talk;
+        if (p && k && k.pos > k.from + k.speech) to.nod += 0.022;
+      }
+      const steps = past > 0.034 ? 3 : 1, h = past / steps;
+      for (const k of CARRIED) {
+        const w = GAZE[k] ? GAZES : FOLLOW, aim = to[k];
+        for (let i = 0; i < steps; i++) { m.speed[k] += (w * w * (aim - m.at[k]) - 2 * w * m.speed[k]) * h; m.at[k] += m.speed[k] * h; }
+        if (!aim && Math.abs(m.at[k]) < 1e-5 && Math.abs(m.speed[k]) < 1e-4) m.at[k] = m.speed[k] = 0;
+        to[k] = m.at[k];
+      }
+      if (to.lookY < 0) now.closed = Math.min(1, now.closed - 6 * to.lookY); else now.open += 6 * to.lookY;   // the lids go with the eyes
+      for (const k in m.drift) to[k] += m.drift[k];
+      for (let i = 0; i < m.acts.length; i++) {
+        const a = m.acts[i], move = MOVES[a.name];
+        if (a.at === null) a.at = t;
+        const x = (t - a.at) / a.long;
+        if (x >= 1) { m.acts.splice(i--, 1); continue; }
+        for (const k in move) {
+          const v = along(move[k], x);
+          if (to[k] !== undefined) to[k] += a.much * (SIDED[k] ? a.side : 1) * v;
+          else if (LIDS[k]) now[k] = Math.max(now[k] || 0, v);
+          else if (!(s === "speaking" && SPEECH[k])) now[k] = (now[k] || 0) + a.much * v;   // the words have the mouth
+        }
+      }
+      if (now.closed + now.squint > 1.05) now.squint = Math.max(0, 1.05 - now.closed);
+      to.turn *= half; to.roll *= half;
+    }
+    _robotMove(t, past, calm, air) {
+      const robot = this._head.robot;
+      robot.heard = robot.heard || ((far, loud = 1, fidget = false) => { const v = this._robotVoice; if (!v || fidget || !this._answers() || night() || this._state === "listening" || this._muted || this._audioCtx.state !== "running") return; if (far > 0.05) v.servo(far, loud * this._player.volume); else if (!far) v._tones([[2300, 1900, 0, 0.018, 0.004]], "triangle", this._player.volume); });
+      robot.move({ t, past, calm, air, name: this._worn || "neutral", state: this._state, level: this._level, nod: this._move.nod, still: !!(this._demo || this._mimic) });
+    }
+    // whether what moves now answers something: a state, a mood just given, a question that failed, a reaction or a call of setExpression.
+    // At rest with none of these the robot is silent
+    _answers() {
+      const m = this._mienNow(), t = performance.now() / 1000;
+      return this._state !== "idle" || !!this._mimic || !!(m.flash && !m.fidget) || t < (this._moodEnd || 0) || t - this._trouble < TROUBLE[1];
+    }
+    // the robot's voice is in the way of the sound only while the robot is there; on the other faces the sound goes as it always did
+    _robotTune() {
+      const on = this._headView === "robot" && !!this._head, a = this._player;
+      if (a && (on || this._toned)) { a.defaultPlaybackRate = a.playbackRate = on ? TONE : 1; a.preservesPitch = a.webkitPreservesPitch = !on; this._toned = on; }   // default: a new answer keeps it
+      if (!this._ear || on === !!this._robotVoice) return;
+      if (on) { this._ear.disconnect(); this._robotVoice = new RobotVoice(this._audioCtx, this._ear, this._audioCtx.destination); }
+      else { this._robotVoice.stop(); this._robotVoice = null; this._ear.connect(this._audioCtx.destination); }
+    }
+    // what this page makes him say elsewhere, on a speaker or a voice satellite: the server is told while something of this page is being
+    // asked, and only with the robot chosen (robot_voice.py). who: the question, or the text for the speakers; over: it is done
+    _robotSays(who, over) {
+      const asking = this._asking || (this._asking = new Set());
+      if (over) asking.delete(who); else if (who) asking.add(who);
+      const on = asking.size > 0 && this._headView === "robot" && !!this._head;   // only while the robot is really shown
+      if (on === !!this._robotTold && !(on && who && !over)) return;   // a new question says it again: the connection may be a new one
+      this._robotTold = on;
+      try { Promise.resolve(this._hass.callWS({ type: "jarvis/virtual_ai_robot", on })).catch(() => {}); } catch (e) { /* the normal voice */ }
+    }
+    _chirp(end) { if (this._robotVoice && !this._muted && this._audioCtx.state === "running") this._robotVoice.chirp(end, this._player.volume); }
     _viewShow() {   // the head and its buttons follow the choice
       const view = this._headView, head = this._head;
       if (view === this._viewWas && head === this._viewHead) return;   // asked with every change in the home
       this._viewWas = view; this._viewHead = head;
       for (const name in VIEWS) { const b = this.$("." + name); b.hidden = !head; b.setAttribute("aria-pressed", String(name === view)); }
       if (head) { head.show(view); this._wake(); }
+      this._robotTune();
+      this._robotSays();
     }
 
     _fit() {
@@ -1289,8 +2161,8 @@
       const size = [w, h, ww, wh, ratio].join();
       if (size !== this._size) {   // the canvases are drawn and sized again only when something about them changed
         this._size = size;
-        if (this._head) this._head.size(w, h);
-        drawBack(this.$(".back"), w, h, ratio);
+        if (this._head) this._head.size(w, h, wh / 2);
+        drawBack(this.$(".back"), w, h, ratio, wh / 2);
         this._wave.width = Math.round(ww * ratio); this._wave.height = Math.round(wh * ratio);
       }
       this._tail();
@@ -1298,7 +2170,7 @@
     }
 
     _wake() { if (this._on && !this._away && !this._frame) this._frame = requestAnimationFrame((t) => this._tick(t)); }
-    _rest() { cancelAnimationFrame(this._frame); this._frame = 0; clearTimeout(this._step); }
+    _rest() { cancelAnimationFrame(this._frame); this._frame = 0; clearTimeout(this._step); clearTimeout(this._demoNext); clearTimeout(this._mimicEnd); clearTimeout(this._expiry); }
 
     _tick(ms) {
       this._frame = 0;
@@ -1328,7 +2200,7 @@
       this._level += (level - this._level) * (calm ? 1 : 0.35);
       const glow = GLOW[s] + (s === "speaking" ? 0.65 : 0.3) * this._level;
       this._glow += (glow - this._glow) * (calm ? 1 : 0.12);
-      const mouth = s === "speaking" && !calm ? this._level : 0;
+      const mouth = calm ? 0 : s === "speaking" ? this._level : this._worn === "speaking" ? chatter(t) : 0;   // the second: shown only, by the address or setExpression
       this._mouth += (mouth - this._mouth) * (calm ? 1 : 0.5);
       const lit = Math.round(this._glow * 100);
       if (lit !== this._lit) { this._lit = lit; this._box.style.setProperty("--glow", (lit / 100).toFixed(2)); }
@@ -1337,11 +2209,16 @@
         this._aim += ((s === "listening" || s === "thinking" ? 1 : 0) - this._aim) * (calm ? 1 : 1 - Math.exp(-past / 0.1));   // the frame around the right eye
         this._look[0] = this._gaze.x; this._look[1] = this._gaze.y;
         this._head.pose(this._express(t, past, calm));
+        const held = this._head.view === "robot" ? NOTHING : this._mien.to;   // the robot has its own way to carry its head (_robotMove)
+        this._look[0] += held.lookX; this._look[1] += held.lookY;
+        this._head.group.position.z = held.lean;
         this._head.rewire(past * LINES_PACE, calm);
         this._head.lamps(calm ? 0 : t, this._lamps);
         this._head.eye(this._eyeNow(past, calm));
-        this._head.uniforms.pupil.value = this._widen(t, past, calm);
-        this._head.draw(this._glow, scan, 0.42 + this._aim * (calm ? 0.58 : 0.5 + 0.08 * Math.sin(t * 6)), calm ? 0 : 0.07 * Math.sin(t * 0.45), calm ? 0 : 0.015 * Math.sin(t * 0.31) + this._move.nod, this._look, this._breath(t, past, calm), this._iris, this._move.tilt, this._air(past, calm));
+        this._head.uniforms.pupil.value = this._widen(t, past, calm) + held.pupil;
+        const air = this._air(past, calm);
+        if (this._head.view === "robot") this._robotMove(t, past, calm, air);
+        this._head.draw(this._glow, scan, 0.42 + this._aim * (calm ? 0.58 : 0.5 + 0.08 * Math.sin(t * 6)), (calm ? 0 : 0.07 * Math.sin(t * 0.45)) + held.turn, (calm ? 0 : 0.015 * Math.sin(t * 0.31) + this._move.nod) + held.nod, this._look, Math.max(0, this._breath(t, past, calm) + held.lamp), this._iris, this._move.tilt + held.roll, air);
       }
       this._drawWave(t, calm);
       if ((!calm || this._moving) && !document.hidden) this._wake();   // with reduce motion only the mouth goes on
@@ -1386,6 +2263,7 @@
         if (i !== talk.cur || !talk.started) {
           if (i && Math.random() < 0.7) this._blink = t + 0.001;
           talk.cur = i; talk.started = true; this._lift = t; this._move.side = -this._move.side;
+          this._begins(talk.plan[i], i);
         }
         talk.left = ends[i] - pos;
         talk.pos = pos; talk.from = i ? ends[i - 1] : 0; talk.to = ends[i];
@@ -1397,10 +2275,11 @@
     // the face of this moment: the expression of the state or of the sentence he says, the mouth on the voice, blinking and small movements
     _express(t, past, calm) {
       const s = this._state, held = s === "speaking" || t < (this._moodEnd || 0), p = held ? this._sentence(t) : null;
-      const word = s === "listening" || s === "thinking" ? s : held ? (p && p.word) || this._mood : "", want = FACES[word] || FACES.neutral, now = this._now;
+      const word = this._wear(t, held, p), want = FACES[word] || FACES.neutral, now = this._now;
       const much = p ? p.strength : 1, g = this._gaze, move = this._move;
-      this._worn = word;   // his breath follows it (_air)
-      for (const u of RIG) {
+      this._worn = word;   // his breath and the robot follow it (_air, _robotMove)
+      if (this._mienNow().word !== word) this._felt(word, t);
+      for (const u of UNITS) {
         const from = this._face[u] || 0, to = (want[u] || 0) * much, tau = to > from ? ATTACK : u === "smile" ? SMILE_RELEASE : RELEASE;
         now[u] = this._face[u] = from + (to - from) * (calm ? 1 : 1 - Math.exp(-past / tau));
       }
@@ -1408,16 +2287,22 @@
       const said = this._lipsNow(now, p, t, past);   // how far into the words of the sentence, else -1
       if (calm) {
         g.x = g.y = move.nod = move.tilt = 0;
-        clearTimeout(this._step);   // nothing is drawn by itself: woken for the next sentence
+        for (const k of CARRIED) this._mien.at[k] = this._mien.speed[k] = this._mien.to[k] = 0;
+        this._mien.acts.length = 0;
+        clearTimeout(this._step);   // nothing is drawn by itself: woken for the next sentence, and for the end of a passing expression
+        clearTimeout(this._expiry);
+        const next = Math.min(...[this._mien.flash && this._mien.till, this._mimic && this._mimicTill, ...TROUBLE.map((x) => this._trouble + x)].filter((x) => x > t));
+        if (next - t < 86400) this._expiry = setTimeout(() => this._wake(), (next - t) * 1000 + 50);
         if (p && (s === "speaking" || this._talk.quiet) && this._talk.cur < this._talk.plan.length - 1) this._step = setTimeout(() => this._wake(), Math.max(0, this._talk.left) * 1000 + 30);
         return now;
       }
       const rise = (t - this._lift) / 0.6;
       if (p && rise >= 0 && rise < 1) { const up = 0.35 * much * Math.sin(Math.PI * rise); now.browLeft += up; now.browRight += up; }
       this._slow += (this._level - this._slow) * (1 - Math.exp(-past / 0.25));
-      if (s === "speaking" && this._level - this._slow > ONSET && t - this._nodAt > 0.5) this._nodAt = t;   // at most two nods a second
+      if (s === "speaking" && this._level - this._slow > ONSET && t - this._nodAt > 0.5) { this._nodAt = t; this._nodBy = 0.65 + 0.7 * Math.random(); }   // at most two nods a second, no two alike
       const down = (t - this._nodAt) / 0.35;
-      move.nod = down >= 0 && down < 1 ? NOD * much * Math.sin(Math.PI * down) : 0;
+      move.nod = down >= 0 && down < 1 ? NOD * much * (this._nodBy || 1) * Math.sin(Math.PI * down) : 0;
+      if (move.nod > 0 && this._nodBy > 1.05) { now.liftLeft += 0.35 * Math.sin(Math.PI * down); now.liftRight += 0.35 * Math.sin(Math.PI * down); }   // the strong ones with the brows
       move.tilt += ((p && s === "speaking" ? TILT * move.side : 0) - move.tilt) * (1 - Math.exp(-past / 0.35));
       if (said >= 0) {
         const [a, b] = p.track.stress, x = (said - a) / (b - a);
@@ -1433,8 +2318,9 @@
         const near = s === "speaking" ? 0.5 : 1;
         g.next = t + (0.8 + 2.5 * Math.random()) * near; g.to = [0.014 * near * (Math.random() - 0.5), 0.01 * near * (Math.random() - 0.5)];
       }
-      if (s === "thinking" || (s === "speaking" && p && p.word === "thinking" && t - this._lift < 0.8)) g.to = THINKING_LOOK;
+      if (word === "thinking" && s !== "speaking" || (s === "speaking" && p && p.word === "thinking" && t - this._lift < 0.8)) g.to = THINKING_LOOK;
       g.x += (g.to[0] - g.x) * Math.min(1, past * 18); g.y += (g.to[1] - g.y) * Math.min(1, past * 18);
+      this._carry(t, past, word, now, p);
       return now;
     }
 
@@ -1457,6 +2343,7 @@
           lips[u] = (lips[u] || 0) + (to - (lips[u] || 0)) * ease;
         } else lips[u] = voice[u];
       }
+      if (words) { now.jaw *= 0.4; now.round *= 0.4; now.pucker *= 0.4; now.grin *= 0.5; now.tight *= 1 - Math.min(1, 2.5 * (lips.jaw + lips.round + lips.pucker)); }   // the words have the mouth
       if (words) now.press *= 1 - Math.min(1, 2.5 * (lips.jaw + lips.round + lips.pucker));   // a pressed expression gives way to an open mouth
       let moved = 0;
       for (const u of MOUTH) { now[u] += lips[u]; moved = Math.max(moved, lips[u]); }
@@ -1858,11 +2745,14 @@
       const words = this.$(".words"), message = words.value.trim(), speaker = this.$(".aloud select").value, b = this.$(".aloud button");
       if (!message || b.disabled) { words.focus(); return; }
       b.disabled = true;
+      const said = {};
+      this._robotSays(said);
       try {
         const r = await this._hass.callWS(Object.assign({ type: "jarvis/announce", message, to: this.$(".to").value.trim() }, speaker ? { speakers: [speaker] } : {}));
         words.value = "";
         this._note((r && r.note) || "Spoken.");
       } catch (e) { this._note("Not spoken: " + ((e && e.message) || e)); }
+      this._robotSays(said, true);
       b.disabled = false;
     }
 
@@ -1940,6 +2830,7 @@
       if (this._run !== run || run.ended) return;
       if (held && !run.own.pic) run.own.t = Date.now();   // asked now: the server stores it with this time (_rows finds its twin by it)
       this._arm(run);   // from here an answer is awaited; the wait for Home Assistant to start does not count
+      if (msg.start_stage !== "tts") this._robotSays(run);   // before the question, on the same connection
       const unsub = await this._hass.connection.subscribeMessage((ev) => { if (run.late) this._lateEvent(run, ev); else if (this._run === run && !run.ended) this._event(run, ev); }, msg, { resubscribe: false });   // a lost connection never asks it a second time
       if ((this._run !== run && !run.late) || run.ended) Promise.resolve().then(unsub).catch(() => {}); else run.unsub = unsub;
     }
@@ -1967,6 +2858,7 @@
         }
         if (this._audioCtx.state === "suspended") this._audioCtx.resume().catch(() => {});
       } catch (e) { this._ear = null; }
+      this._robotTune();
     }
 
     // A time limit on every wait for JARVIS (as the former Chat tab had): without it a lost answer kept the face on Thinking, and
@@ -2025,6 +2917,7 @@
       const mine = () => this._run === run;
       if (text !== null) this._keep(own);
       this._show();
+      if (text !== null) this._hears(text);
       if (this.panel && this.panel._wakeSync) { try { this.panel._wakeSync(); } catch (e) { /* Hey JARVIS looks again itself */ } }
       try {
         if (text === null) run.rec = run.mic = await this._record(conn, run);   // asked for while the button is pressed
@@ -2068,6 +2961,7 @@
         own.wait = true;
         this._keep(own);
         this._to(run, "thinking");
+        this._hears(own.q);
         this._ready(run);   // the spoken question goes to the assistant now
       } else if (ev.type === "intent-end") {
         const out = d.intent_output || {};
@@ -2095,13 +2989,13 @@
       let near = false;
       try { near = /^data:/.test(url) || new URL(url, location.href).origin === location.origin; } catch (e) { /* not tapped */ }
       const tap = !!(near && this._ear && this._audioCtx.state === "running");
-      if (!this._player || (this._tapped && !tap)) { this._player = new Audio(); this._tapped = false; }   // tapped for a sound path that rests now: it would be silent
+      if (!this._player || (this._tapped && !tap)) { this._player = new Audio(); this._tapped = false; this._robotTune(); }   // tapped for a sound path that rests now: it would be silent
       const audio = run.audio = this._player;
       run.playing = false;
       this._arm(run);   // the voice may still stall while it loads: the limit ends when it is heard
       try { if (tap && !this._tapped) { this._audioCtx.createMediaElementSource(audio).connect(this._ear); this._tapped = true; } } catch (e) { /* plays without the picture of the voice */ }
       run.heard = this._tapped;
-      const over = () => { if (run.audio !== audio) return false; run.audio = null; run.heard = false; this._finish(run); return true; };
+      const over = () => { if (run.audio !== audio) return false; run.audio = null; run.heard = false; if (audio.ended) this._chirp(true); this._finish(run); return true; };
       const stuck = () => {
         if (!over()) return;
         if (pressed) { this._note("The answer could not be played; it is in the log."); return; }
@@ -2112,7 +3006,7 @@
       audio.onended = over;
       audio.onerror = stuck;
       audio.onpause = () => { if (!audio.ended) stuck(); };   // stopped by the phone itself, for a call for instance
-      audio.onplaying = () => { if (run.audio === audio) { pressed = false; run.playing = true; clearTimeout(run.timer); this._to(run, "speaking"); } };   // the face follows the sound, not the question's end; it may speak as long as it likes
+      audio.onplaying = () => { if (run.audio === audio) { pressed = false; if (!run.playing) this._chirp(false); run.playing = true; clearTimeout(run.timer); this._to(run, "speaking"); } };   // the face follows the sound, not the question's end; it may speak as long as it likes
       audio.src = url;
       try { Promise.resolve(audio.play()).catch(stuck); } catch (e) { stuck(); }
     }
@@ -2138,6 +3032,7 @@
 
     _fail(run, text) {
       run.own.wait = false;
+      this._trouble = performance.now() / 1000; this._mienNow().flash = "";
       const back = (run.todo || []).some((x) => x.row === run.own);   // it was never asked: not logged again
       this._giveBack(run);
       if ((run.own.q || run.own.pic) && !run.own.a && !back) { run.own.bad = text; this._keep(run.own); } else if (!run.replay) this._note(text);   // a replayed answer is in the log already
@@ -2149,7 +3044,7 @@
     }
     _holdAgain(run) { if (run.replay) this._hold({ own: run.own, path: run.replay }); }   // a replay that was given up: the button stays the way to hear it
 
-    _unsubscribe(run) { const u = run.unsub; run.unsub = null; if (u) Promise.resolve().then(u).catch(() => {}); }
+    _unsubscribe(run) { this._robotSays(run, true); const u = run.unsub; run.unsub = null; if (u) Promise.resolve().then(u).catch(() => {}); }
 
     _finish(run) {
       if (this._run !== run) return;
@@ -2159,6 +3054,7 @@
       if (!run.late) this._unsubscribe(run);
       run.own.wait = false;
       this._run = null;
+      if (this.panel && this.panel._wakeFree) { try { this.panel._wakeFree(); } catch (e) { /* Hey JARVIS looks again itself */ } }   // his voice has ended (step 970)
       this._show();
       this._paint();
     }
